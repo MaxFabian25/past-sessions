@@ -47,18 +47,24 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
             log.folder = s.folder.clone()
             log.items = s.items
             log.own_from = s.own_from
+            log.parent = s.parent.clone()
             if !s.parent.is_empty() { log.subagent = true }
         }
         return
     }
     let top = std.json.Cursor.new(line)
-    let kind = past.json.text_in(top, "type")?
-    if kind.is_empty() || is_silent(kind) { return }
-    if log.own_from > 0 {
-        let ordinal = past.json.whole_in(top, "ordinal")? ?? std.i64.MAX
-        if ordinal >= 0 && ordinal.to_u64() < log.own_from { return }
+    let kind = ""
+    let time = ""
+    let ordinal = std.i64.MAX
+    // This goes through the whole line, so a line that was cut off fails here.
+    let rest = top
+    while rest.next_field()? is .Some(f) {
+        if f.key_eq("type") { kind = past.json.text(f.value)? }
+        else if f.key_eq("timestamp") { time = past.json.text(f.value)? }
+        else if f.key_eq("ordinal") { ordinal = (try f.value.as_i64()).ok() ?? std.i64.MAX }
     }
-    let time = past.json.text_in(top, "timestamp")?
+    if kind.is_empty() || is_silent(kind) { return }
+    if ordinal >= 0 && ordinal.to_u64() < log.own_from { return }
     let .Some(p) = past.json.field(top, "payload")? else { return }
     if kind == "event_msg" { event(p, number, time, want, mut log)? }
     else if kind == "response_item" { if !log.items && want.ran() || !log.items && want.touched() { call(p, number, time, want, mut log)? } }

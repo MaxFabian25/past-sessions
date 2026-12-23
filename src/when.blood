@@ -1,0 +1,36 @@
+/// Reads the time in `--since`.
+namespace past.when
+
+const SECOND: i64 = 1_000_000_000
+const HOUR: i64 = 3600 * SECOND
+
+/// The first moment that `text` allows, written as the logs write it. A date means the start of that day here.
+pub fn since(text: str) -> Option<str> needs { std.sys.Clock } {
+    let digits: u64 = 0
+    let bytes: [u8] = text
+    while digits < bytes.len() && std.text.is_ascii_digit(bytes[digits]) { digits += 1 }
+    if digits > 0 && digits + 1 == bytes.len() && digits <= 6 {
+        let count = (try std.num.parse_i64(text[0..digits])).ok() ?? 0
+        let unit = match bytes[digits] { 'h' => HOUR, 'd' => 24 * HOUR, _ => return .None }
+        // A million days are more than a time in nanoseconds can hold.
+        if count > 100_000 { return .None }
+        return .Some(written(std.time.Timestamp { ns: std.sys.Clock.wall().ns - count * unit }))
+    }
+    let date = (try std.time.parse_date(text)).ok() ?? return .None
+    let days = std.time.days_from_civil(date)
+    if days < -100_000 || days > 100_000 { return .None }
+    let start = days * 24 * HOUR
+    // The clock can change on that day, so ask for the seconds from UTC at that moment.
+    let east = seconds_east(start)
+    east = seconds_east(start - east * SECOND)
+    .Some(written(std.time.Timestamp { ns: start - east * SECOND }))
+}
+
+fn seconds_east(ns: i64) -> i64 needs { std.sys.Clock } {
+    try { std.sys.Clock.zone_offset(std.time.Timestamp { ns })? } catch { _ => 0 }
+}
+
+/// `2026-12-02T14:40:00.000Z`
+pub fn written(t: std.time.Timestamp) -> str {
+    std.time.format_civil(std.time.utc(t), "%FT%T.000Z")
+}

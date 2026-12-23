@@ -2,5 +2,5 @@
 Package {
     name: "past"
     version: "0.1.0"
-    entry: "past.main"
+    entry: "past.main.main"
 }

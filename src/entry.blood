@@ -72,6 +72,8 @@ pub struct Log {
     pub folder: str
     /// Whether this is a subagent's log, so that its prompts come from another agent.
     pub subagent: bool
+    /// Codex: the session that started this one as a subagent, or empty.
+    pub parent: str = ""
     pub pending: Vec<Pending>
     pub found: Vec<Entry>
     /// Codex: whether files, messages and commands come as finished items. Its older logs have them in other events.

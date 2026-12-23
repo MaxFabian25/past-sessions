@@ -149,7 +149,7 @@ pub fn excerpt(text: str, at: u64) -> str {
 }
 
 /// The first `most` characters of `text`, without the word that would be cut.
-fn head(text: str, most: u64) -> str {
+pub fn head(text: str, most: u64) -> str {
     let at: u64 = 0
     let space: u64 = 0
     for _ in 0..most {
@@ -160,7 +160,7 @@ fn head(text: str, most: u64) -> str {
         at += next.len
     }
     if at >= text.len() { return text.clone() }
-    text[0..if space > 0 { space } else { at }]
+    text[0..if space > 0 { space } else { at }].clone()
 }
 
 /// The last `most` characters of `text`, without the word that would be cut.
@@ -171,7 +171,7 @@ fn tail(text: str, most: u64) -> str {
     for _ in 0..count - most { at += std.text.decode_char(text, at).len }
     let bytes: [u8] = text
     let space = std.bytes.find_byte(bytes, at, bytes.len(), ' ')
-    if space + 1 < text.len() { text[space + 1..text.len()] } else { text[at..text.len()] }
+    text[if space + 1 < text.len() { space + 1 } else { at }..].clone()
 }
 
 /// `word` as one word of a shell command.

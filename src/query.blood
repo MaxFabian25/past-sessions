@@ -135,3 +135,14 @@ pub fn Query.may_fit(q: Query, what: past.entry.What, folder: str) -> bool {
         .Said { .. } => true,
     }
 }
+
+/// Whether a line that can't be read as a record has all the words that a match needs.
+pub fn Query.may_be_in(q: Query, line: [u8]) -> bool {
+    if q.place is .Some(p) { return past.seek.find(line, 0, past.text.Needle.new(p.name, true).run) < line.len() }
+    for n in q.needles { if !n.run.is_empty() && past.seek.find(line, 0, n.run) == line.len() { return false } }
+    true
+}
+
+pub fn Query.is_in_project(q: Query, folder: str) -> bool {
+    q.project.is_empty() || std.text.lower(folder).contains(std.text.lower(q.project))
+}
