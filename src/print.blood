@@ -17,7 +17,8 @@ pub struct Card {
     /// The last part of the session's folder.
     pub project: str
     pub subagent: bool
-    /// The command that continues the session. For a subagent, that is the session that started it.
+    /// The command that continues the session. For a subagent, that is the session that started it. Its words are quoted,
+    /// so it can be printed as it is, and a person can paste it.
     pub open: str
     /// Whether the folder in that command is no longer there.
     pub gone: bool
@@ -70,7 +71,7 @@ pub fn header(style: Style, app: past.entry.App, card: Card) -> str {
 
 pub fn open_line(style: Style, card: Card) -> str {
     let gone = if card.gone { "  (that folder is gone)" } else { "" }
-    "  ${painted(style, "2", "open again:")} ${past.text.clean(card.open, true)}$gone\n"
+    "  ${painted(style, "2", "open again:")} ${card.open}$gone\n"
 }
 
 /// `2026-12-02 15:42` in the time zone of this computer.

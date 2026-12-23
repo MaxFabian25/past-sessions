@@ -45,6 +45,20 @@ fn fold(text: str) -> str {
     out
 }
 
+/// `text` in lower case with every character at the byte where it was. One whose lower case takes more or fewer bytes
+/// stays as it is, so that a place in the result is a place in `text`.
+pub fn lower_in_place(text: str) -> str {
+    let out = std.text.with_capacity(text.len())
+    for c in text.chars() {
+        let lower = std.text.lower_char(c)
+        out.push_char(if width(lower) == width(c) { lower } else { c })
+    }
+    out
+}
+
+/// How many bytes `c` takes in UTF-8.
+fn width(c: u32) -> u64 { if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 } }
+
 /// Where `needle` first occurs in `text`, or `.None`.
 pub fn Needle.find(needle: Needle, text: str) -> Option<u64> {
     if needle.ascii { return (try std.text.find_fold_from(text, needle.folded, 0)).ok() }
@@ -174,8 +188,9 @@ fn tail(text: str, most: u64) -> str {
     text[if space + 1 < text.len() { space + 1 } else { at }..].clone()
 }
 
-/// `word` as one word of a shell command.
+/// `word` as one word of a shell command, without anything that a terminal would act on.
 pub fn quoted(word: str) -> str {
+    for c in word.chars() { if is_control(c) { return escaped(word) } }
     let bytes: [u8] = word
     let plain = bytes.len() > 0
     for b in bytes {
@@ -185,6 +200,30 @@ pub fn quoted(word: str) -> str {
     if plain { return word.clone() }
     let out = "'"
     out.push(word.replace("'", "'\\''"))
+    out.push("'")
+    out
+}
+
+const HEX: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+
+/// `word` as `$'…'`, which bash, zsh and ksh read. It can name a control character, and other quotes can't.
+fn escaped(word: str) -> str {
+    let out = "$'"
+    for c in word.chars() {
+        if is_control(c) {
+            let one: str = ""
+            one.push_char(c)
+            let bytes: [u8] = one
+            for b in bytes {
+                out.push("\\x")
+                out.push(HEX[b.to_u64() >> 4])
+                out.push(HEX[b.to_u64() & 15])
+            }
+        } else {
+            if c == '\'' || c == '\\' { out.push("\\") }
+            out.push_char(c)
+        }
+    }
     out.push("'")
     out
 }

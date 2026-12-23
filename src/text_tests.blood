@@ -65,4 +65,13 @@ test "a word is quoted for the shell" {
     assert quoted("a'; rm -r ~") == "'a'\\''; rm -r ~'"
     assert quoted("$(id)") == "'$(id)'"
     assert quoted("") == "''"
+    // Two spaces belong to the name. Controls and signs that turn the text around are named and not printed.
+    assert quoted("a  b") == "'a  b'"
+    assert quoted("it's\n\\\t\x1b\u{202E}é") == "$'it\\'s\\x0a\\\\\\x09\\x1b\\xe2\\x80\\xaeé'"
+}
+
+test "lower case keeps each character at its byte" {
+    assert lower_in_place("Src/BÆR.ts") == "src/bær.ts"
+    // The lower case of the first is a byte longer, and that of the last two bytes shorter.
+    assert lower_in_place("Ⱥ B \u{212A} C") == "Ⱥ b \u{212A} c"
 }

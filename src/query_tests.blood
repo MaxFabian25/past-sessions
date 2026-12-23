@@ -16,6 +16,11 @@ test "a command names a file by any end of its path" {
     assert named_in("src/", "cat src/a/b.ts")
 }
 
+test "the place of a file in a command counts from the command as it was written" {
+    let command = "cat ȺȺ bær.ts \u{212A}"
+    assert Place.new("bær.ts", "/").in_command(command, "/") == .Some(command.find("bær.ts")?)
+}
+
 test "a command that names another file is no match" {
     assert !named_in("pool.ts", "cat src/carpool.ts")
     assert !named_in("pool.ts", "cat src/pool.tsx")

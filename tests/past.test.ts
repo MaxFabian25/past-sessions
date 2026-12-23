@@ -417,6 +417,29 @@ describe("what a person sees", () => {
     ]);
   });
 
+  test.each([
+    "two  spaces",
+    "a tab\tand a line\nbreak",
+    "it's \\ $(id) `id`",
+    "\u001b['; exit 3 #",
+    "\u001b]'\u0007'; exit 3; '",
+    "turned \u202eround",
+  ])("the command that opens a session goes to its folder %j", (name) => {
+    const folder = path.join(root, "odd", name);
+    fs.mkdirSync(folder, { recursive: true });
+    const home = homeOf(story([{ you: "pool" }], { folder }));
+    const open = (args: ReadonlyArray<string>, mark: RegExp) =>
+      mark.exec(run(home, args).stdout)?.[1] ?? "";
+    const printed = open(["said", "pool"], /open again: (.*)\n/);
+    expect(printed).not.toMatch(/[\p{Cc}\p{Cf}]/u);
+    // The shell reads what a person would paste.
+    const { stdout } = Bun.spawnSync(
+      ["bash", "-c", `claude() { pwd; }; ${printed}`],
+      { cwd: "/" },
+    );
+    expect(stdout.toString()).toBe(`${folder}\n`);
+  });
+
   test("a subagent's match names its log, and opens the session that started it", () => {
     const home = homeOf(
       story([{ you: "Go" }], { folder: root }),
