@@ -6,13 +6,14 @@
 $ past ran deploy staging
 payments-api · Codex · Release version 2.4 to staging.
   01a19c3e-77aa:12  2026-12-02 15:42  ok      bun run deploy --to staging
-  01a19c3e-77aa:5   2026-12-02 15:40  exit 1  bun run deploy --to staging
+  01a19c3e-77aa:7   2026-12-02 15:40  exit 1  bun run deploy --to staging
   open again: cd /home/ada/payments-api && codex resume 01a19c3e-77aa-7d10-8f52-6b1d0c9e4f20
 
 2 matches in 1 of 4 sessions.
 ```
 
 > [!WARNING]
+>
 > - **Logs can hold secrets.** A password that an agent once printed is in its log, and `past` shows it when it matches. Look before you paste its output anywhere.
 > - **`past` is written in [Blood](https://github.com/anomalyco/blood), which is pre-alpha.** It only reads your logs. It writes no file and uses no network.
 
@@ -23,7 +24,7 @@ payments-api · Codex · Release version 2.4 to staging.
 ```console
 $ past said "connection pool" queue
 payments-api · Claude Code · Keep the connection pool small
-  7c1e52d0:28  2026-11-18 10:05  agent  …iled query never gave its client back. We keep the connection pool at 20 and let requests wait in a queue, because the database allows 100 connections and five …
+  7c1e52d0:20  2026-11-18 10:05  agent  …query never gave its client back. We keep the connection pool at 20 and let requests wait in a queue, because the database allows 100 connections and five…
   open again: cd /home/ada/payments-api && claude --resume 7c1e52d0-4b0e-4c55-9d0a-2f6f3d1f8a11
 
 1 match in 1 of 4 sessions.
@@ -34,8 +35,8 @@ payments-api · Claude Code · Keep the connection pool small
 ```console
 $ past ran --failed --output "timed out"
 payments-api · Claude Code · Keep the connection pool small
-  7c1e52d0:10  2026-11-18 10:03  exit 1  bun test pool
-      …2 pass 1 fail timed out waiting for a client
+  7c1e52d0:9  2026-11-18 10:03  exit 1  bun test pool
+      2 pass 1 fail timed out waiting for a client
   open again: cd /home/ada/payments-api && claude --resume 7c1e52d0-4b0e-4c55-9d0a-2f6f3d1f8a11
 
 1 match in 1 of 4 sessions.
@@ -46,12 +47,12 @@ payments-api · Claude Code · Keep the connection pool small
 ```console
 $ past touched src/pool.ts
 payments-api · Codex · The connection pool warning is back. Look at src/pool.ts.
-  01a1b8f0-2c4d:11  2026-12-14 17:06  in a command  2×  rg -n 'max:' src/pool.ts
+  01a1b8f0-2c4d:10  2026-12-14 17:06  in a command  2×  rg -n 'max:' src/pool.ts
   open again: cd /home/ada/payments-api && codex resume 01a1b8f0-2c4d-7e31-9a77-5e6f7a8b9c10
 
 payments-api · Claude Code · Keep the connection pool small
-  7c1e52d0:14  2026-11-18 10:03  changed  /home/ada/payments-api/src/pool.ts
-  7c1e52d0:6   2026-11-18 10:02  read     /home/ada/payments-api/src/pool.ts
+  7c1e52d0:13  2026-11-18 10:03  changed  src/pool.ts
+  7c1e52d0:5   2026-11-18 10:02  read     src/pool.ts
   open again: cd /home/ada/payments-api && claude --resume 7c1e52d0-4b0e-4c55-9d0a-2f6f3d1f8a11
 
 3 matches in 2 of 4 sessions.
@@ -59,16 +60,16 @@ payments-api · Claude Code · Keep the connection pool small
 
 **What was I working on?** `sessions` lists your sessions, newest first. The command after `open again:` continues one.
 
-`past show 7c1e52d0` prints one session from start to end. `past show 7c1e52d0:28` prints what happened around line 28 of its log.
+`past show 7c1e52d0` prints one session from start to end. `past show 7c1e52d0:20` prints what happened around line 20 of its log.
 
 ## Install
 
 Download the program for your computer from the [latest release](https://github.com/MaxFabian25/past-sessions/releases/latest).
 
-| Computer | File |
-| --- | --- |
-| Linux on Intel or AMD | `past-linux-x64.tar.gz` |
-| Linux on ARM | `past-linux-arm64.tar.gz` |
+| Computer               | File                      |
+| ---------------------- | ------------------------- |
+| Linux on Intel or AMD  | `past-linux-x64.tar.gz`   |
+| Linux on ARM           | `past-linux-arm64.tar.gz` |
 | Mac with Apple silicon | `past-macos-arm64.tar.gz` |
 
 On Linux, for example:
@@ -87,13 +88,13 @@ Linux needs glibc 2.27 or later, and a Mac needs macOS 15 or later. There is no 
 
 ## Commands
 
-| Command | What it finds |
-| --- | --- |
-| `past said TEXT...` | Messages, yours and the agent's |
-| `past ran TEXT...` | Shell commands, with how each one ended |
-| `past touched FILE` | Files that were read, changed, created, deleted or named in a command |
-| `past sessions` | Sessions, newest first |
-| `past show SESSION[:LINE]` | One session, or the ten entries around a line |
+| Command                    | What it finds                                                         |
+| -------------------------- | --------------------------------------------------------------------- |
+| `past said TEXT...`        | Messages, yours and the agent's                                       |
+| `past ran TEXT...`         | Shell commands, with how each one ended                               |
+| `past touched FILE`        | Files that were read, changed, created, deleted or named in a command |
+| `past sessions`            | Sessions, newest first                                                |
+| `past show SESSION[:LINE]` | One session, or the ten entries around a line                         |
 
 Upper and lower case count as the same. Every `TEXT` has to occur in the same message or command. Put quotes around words that belong together, such as `"connection pool"`.
 
@@ -101,14 +102,14 @@ Upper and lower case count as the same. Every `TEXT` has to occur in the same me
 
 `SESSION` is the start of a session's ID, as the results show it.
 
-| Option | What it does |
-| --- | --- |
-| `--project TEXT` | Only sessions whose folder has this text in its path |
-| `--since WHEN` | Only what happened since a date (`2026-12-01`) or in the last days or hours (`7d`, `12h`) |
-| `--limit N` | Show the newest N matches, up to 1,000. The default is 20 |
-| `--json` | One JSON object per match, for scripts and agents |
-| `--failed` | With `ran`: only commands that failed |
-| `--output` | With `ran`: also search what the commands printed. With `show`: print it |
+| Option           | What it does                                                                              |
+| ---------------- | ----------------------------------------------------------------------------------------- |
+| `--project TEXT` | Only sessions whose folder has this text in its path                                      |
+| `--since WHEN`   | Only what happened since a date (`2026-12-01`) or in the last days or hours (`7d`, `12h`) |
+| `--limit N`      | Show the newest N matches, up to 1,000. The default is 20                                 |
+| `--json`         | One JSON object per match, for scripts and agents                                         |
+| `--failed`       | With `ran`: only commands that failed                                                     |
+| `--output`       | With `ran`: also search what the commands printed. With `show`: print it                  |
 
 `past` ends with 0 when it found something, 1 when it found nothing, and 2 when a call was wrong or a log could not be read.
 
@@ -123,19 +124,19 @@ To find what was said, run or changed in an earlier session, use `past said TEXT
 
 Each line of `--json` has these fields, and the ones that don't apply are left out:
 
-| Field | Meaning |
-| --- | --- |
-| `app` | `claude` or `codex` |
-| `session`, `line` | The session's ID, and the line in its log |
-| `project`, `title` | The folder the session ran in, and its title |
-| `time` | When it happened, in UTC |
-| `role` | `you`, `agent`, or `lead agent` for the task that an agent gave a subagent |
-| `text` | The message, or the start of it when `cut` is `true` |
+| Field                       | Meaning                                                                                                    |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `app`                       | `claude` or `codex`                                                                                        |
+| `session`, `line`           | The session's ID, and the line in its log                                                                  |
+| `project`, `title`          | The folder the session ran in, and its title                                                               |
+| `time`                      | When it happened, in UTC                                                                                   |
+| `role`                      | `you`, `agent`, or `lead agent` for the task that an agent gave a subagent                                 |
+| `text`                      | The message, or the start of it when `cut` is `true`                                                       |
 | `command`, `result`, `exit` | The command, how it ended (`ok`, `failed`, `background`, `unknown`), and its exit status if the log has it |
-| `output` | The part of the output that matched |
-| `file`, `how`, `times` | The file, what happened to it, and how often in that session |
-| `log` | The log file |
-| `open` | The command that continues the session |
+| `output`                    | The part of the output that matched                                                                        |
+| `file`, `how`, `times`      | The file, what happened to it, and how often in that session                                               |
+| `log`                       | The log file                                                                                               |
+| `open`                      | The command that continues the session                                                                     |
 
 ## What it can't find
 

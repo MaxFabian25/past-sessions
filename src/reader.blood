@@ -11,6 +11,7 @@ pub const LONGEST: u64 = 16 * 1024 * 1024
 /// The largest window of a compressed log. Codex uses 2 MiB, and 8 MiB is what every decoder should accept.
 const WINDOW: u64 = 8 * 1024 * 1024
 
+@derive(Copy)
 pub enum Problem {
     /// The file is gone, or can't be opened or read.
     Unreadable { kind: std.sys.IoKind }

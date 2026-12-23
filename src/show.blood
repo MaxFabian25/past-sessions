@@ -4,6 +4,7 @@ namespace past.show
 /// How many entries come before the asked line, and how many from it on.
 const AROUND: u64 = 5
 
+@derive(Copy)
 pub struct Order {
     pub style: past.print.Style
     pub output: bool
@@ -20,6 +21,7 @@ struct Progress {
     closed: bool = false
 }
 
+@derive(Copy)
 pub struct Outcome {
     pub shown: u64
     /// Lines that couldn't be read.
@@ -53,12 +55,11 @@ pub fn session(file: past.logs.File, card: past.print.Card, order: Order, mut ro
 fn one(line: [u8], number: u64, last: bool, file: past.logs.File, mut p: Progress) {
     if line.is_empty() { return }
     let had = p.log.found.len()
-    try {
-        if file.app is .Codex { past.codex.read(line, number, .All, mut p.log)? } else { past.claude.read(line, number, .All, mut p.log)? }
-    } catch { _ => {
+    let read = if file.app is .Codex { try past.codex.read(line, number, .All, mut p.log) } else { try past.claude.read(line, number, .All, mut p.log) }
+    if read.is_err() {
         p.log.found.truncate(had)
         if !last { p.broken += 1 }
-    } }
+    }
     p.log.strange.clear()
 }
 
@@ -101,5 +102,5 @@ fn print(file: past.logs.File, card: past.print.Card, order: Order, e: past.entr
 
 fn say(text: str, mut p: Progress) needs { std.sys.Stdio } {
     if p.closed { return }
-    try { std.sys.Stdio.write_out(text)? } catch { _ => { p.closed = true } }
+    p.closed = (try std.sys.Stdio.write_out(text)).is_err()
 }

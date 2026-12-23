@@ -163,7 +163,10 @@ function claudeLines(story: Story): Array<string> {
     } else if ("agent" in step)
       assistant({ type: "text", text: step.agent }, now);
     else if ("thinks" in step)
-      assistant({ type: "thinking", thinking: step.thinks, signature: "x" }, now);
+      assistant(
+        { type: "thinking", thinking: step.thinks, signature: "x" },
+        now,
+      );
     else if ("run" in step) {
       const id = tool(
         "Bash",

@@ -31,10 +31,17 @@ function settled(home: string, to: string) {
   const before = Date.now() - 600_000;
   let bytes = 0;
   let count = 0;
-  for (const root of [".claude/projects", ".codex/sessions", ".codex/archived_sessions"]) {
+  for (const root of [
+    ".claude/projects",
+    ".codex/sessions",
+    ".codex/archived_sessions",
+  ]) {
     const folder = path.join(home, root);
     if (!fs.existsSync(folder)) continue;
-    for (const name of fs.readdirSync(folder, { recursive: true, encoding: "utf8" })) {
+    for (const name of fs.readdirSync(folder, {
+      recursive: true,
+      encoding: "utf8",
+    })) {
       if (!/\.jsonl(\.zst)?$/.test(name)) continue;
       const about = fs.statSync(path.join(folder, name));
       if (about.mtimeMs > before) continue;
@@ -62,7 +69,10 @@ const program = Effect.gen(function* () {
     for (const [i, q] of QUESTIONS.entries()) {
       const want = wanted[i] ?? [];
       const words = argumentsOf(q).slice(0, -3);
-      const said = /^(\d+) match/.exec(run(home, words).stdout.split("\n").at(-2) ?? "")?.[1] ?? "0";
+      const said =
+        /^(\d+) match/.exec(
+          run(home, words).stdout.split("\n").at(-2) ?? "",
+        )?.[1] ?? "0";
       const same = Number(said) === want.length;
       // The program prints at most 1,000 matches, so each of those has to be among the ones that the reader found.
       const all = new Map<string, number>();
@@ -74,12 +84,25 @@ const program = Effect.gen(function* () {
         if (left === 0) strange += 1;
         else all.set(key, left - 1);
       }
-      if (!same || strange > 0 || keys.length !== Math.min(1000, want.length)) different += 1;
-      yield* Console.log(`${words.join(" ")}: program ${said}, reader ${String(want.length)}, unlike ${String(strange)} of ${String(keys.length)}`);
+      if (!same || strange > 0 || keys.length !== Math.min(1000, want.length))
+        different += 1;
+      yield* Console.log(
+        `${words.join(" ")}: program ${said}, reader ${String(want.length)}, unlike ${String(strange)} of ${String(keys.length)}`,
+      );
     }
-    yield* Console.log(different === 0 ? "No difference." : `${String(different)} questions differ.`);
+    yield* Console.log(
+      different === 0
+        ? "No difference."
+        : `${String(different)} questions differ.`,
+    );
     if (different > 0) process.exitCode = 1;
-  }).pipe(Effect.ensuring(Effect.sync(() => { fs.rmSync(home, { recursive: true, force: true }); })));
+  }).pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        fs.rmSync(home, { recursive: true, force: true });
+      }),
+    ),
+  );
 });
 
 await Effect.runPromise(program);

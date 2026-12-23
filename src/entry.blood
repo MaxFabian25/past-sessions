@@ -95,7 +95,7 @@ const MOST_PENDING: u64 = 64
 pub fn Log.wait(mut log: Log, move p: Pending) {
     if log.pending.len() >= MOST_PENDING {
         let oldest = log.pending.try_remove(0)
-        if move oldest is .Some(p) { log.found.push(Entry { line: p.line, time: p.time, what: p.what }) }
+        if move oldest is .Some(old) { log.found.push(Entry { line: old.line, time: old.time, what: old.what }) }
     }
     log.pending.push(p)
 }

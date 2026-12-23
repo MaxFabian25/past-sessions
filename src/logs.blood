@@ -122,18 +122,20 @@ fn add(move file: File, mut found: Found) needs { std.sys.Fs } {
 fn codex_names(path: str) -> Map<str, str> needs { std.sys.Fs } {
     let names: Map<str, str> = Map.new()
     let bytes = std.bytes.Bytes.new()
-    try { std.sys.Fs.read_into(path, mut bytes)? } catch { _ => return names }
+    if (try std.sys.Fs.read_into(path, mut bytes)).is_err() { return names }
     let all = bytes.view_of()
     let at: u64 = 0
     while at < all.len() {
         let end = std.bytes.find_byte(all, at, all.len(), '\n')
-        try {
-            let line = std.json.Cursor.new(all[at..end])
-            names.insert(past.json.text_in(line, "id")?, past.json.text_in(line, "thread_name")?)
-        } catch { _ => () }
+        if (try name_in(all[at..end])).ok() is .Some((id, name)) { names.insert(id, name) }
         at = end + 1
     }
     names
+}
+
+fn name_in(line: [u8]) -> (str, str) fails { std.json.Bad } {
+    let top = std.json.Cursor.new(line)
+    (past.json.text_in(top, "id")?, past.json.text_in(top, "thread_name")?)
 }
 
 /// The ID that the app itself knows the session by. A continued session of Codex can have a second log, whose name
@@ -209,14 +211,12 @@ pub fn about(file: File, names: Map<str, str>, mut room: past.reader.Room) -> Ab
             let end = std.bytes.find_byte(bytes, at, bytes.len(), '\n')
             let row = bytes[at..end]
             if file.app is .Codex && number == 1 {
-                try { if past.codex.session(row)? is .Some(s) { out.parent = s.parent.clone() } } catch { _ => () }
+                if (try past.codex.session(row)).ok() is .Some(.Some(s)) { out.parent = s.parent.clone() }
             }
             if file.app is .Claude { title_in(row, mut title) }
             log.found.clear()
-            try {
-                if file.app is .Claude { past.claude.read(row, number, .Said, mut log)? } else { past.codex.read(row, number, .Said, mut log)? }
-            } catch { _ => () }
-            if first.is_empty() { first = first_message(log.found) }
+            let whole = if file.app is .Claude { try past.claude.read(row, number, .Said, mut log) } else { try past.codex.read(row, number, .Said, mut log) }
+            if first.is_empty() && whole.is_ok() { first = first_message(log.found) }
             at = end + 1
             number += 1
         }
@@ -238,16 +238,18 @@ fn first_message(found: Vec<past.entry.Entry>) -> str {
     ""
 }
 
+fn read_end(path: str, mut into: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd)?
+    let from = if size > NEAR { size - NEAR } else { 0 }
+    let _ = std.sys.Fs.read_at(fd, from, size - from, mut into)?
+}
+
 /// Claude Code adds its titles to the end of the log again and again.
 fn title_at_end(file: File, mut title: Title) needs { std.sys.Fs } {
     let bytes = std.bytes.Bytes.new()
-    try {
-        let fd = std.sys.Fs.open(file.path, std.sys.OpenHow.Read)?
-        defer std.sys.Fs.close_quiet(move fd)
-        let size = std.sys.Fs.size(fd)?
-        let from = if size > NEAR { size - NEAR } else { 0 }
-        let _ = std.sys.Fs.read_at(fd, from, size - from, mut bytes)?
-    } catch { _ => return }
+    if (try read_end(file.path, mut bytes)).is_err() { return }
     let all = bytes.view_of()
     let at = std.bytes.find_byte(all, 0, all.len(), '\n') + 1
     while at < all.len() {
@@ -260,14 +262,16 @@ fn title_at_end(file: File, mut title: Title) needs { std.sys.Fs } {
 /// Takes the title from `line` if it has one.
 fn title_in(line: [u8], mut title: Title) {
     if past.seek.find(line, 0, "title\"") == line.len() && past.seek.find(line, 0, "\"summary\"") == line.len() { return }
-    try {
-        let top = std.json.Cursor.new(line)
-        let kind = past.json.text_in(top, "type")?
-        let new = if kind == "custom-title" { past.json.text_in(top, "customTitle")? }
-            else if kind == "ai-title" { past.json.text_in(top, "aiTitle")? }
-            else if kind == "summary" { past.json.text_in(top, "summary")? }
-            else { "" }
-        let given = kind == "custom-title"
-        if !new.is_empty() && (given || !title.given) { title = Title { text: new, given } }
-    } catch { _ => () }
+    let new = (try title_of(line)).ok() ?? return
+    if !new.text.is_empty() && (new.given || !title.given) { title = new }
+}
+
+fn title_of(line: [u8]) -> Title fails { std.json.Bad } {
+    let top = std.json.Cursor.new(line)
+    match past.json.text_in(top, "type")? {
+        "custom-title" => Title { text: past.json.text_in(top, "customTitle")?, given: true },
+        "ai-title" => Title { text: past.json.text_in(top, "aiTitle")? },
+        "summary" => Title { text: past.json.text_in(top, "summary")? },
+        _ => Title {},
+    }
 }

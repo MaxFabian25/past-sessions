@@ -204,8 +204,8 @@ fn started(id: str, command: str, number: u64, time: str, want: past.entry.Want,
 /// `{"output":"…","metadata":{"exit_code":1}}`, `Exit code: 1` and `Process exited with code 1`.
 pub fn parted(printed: str) -> (past.entry.Ending, str) {
     if printed.starts_with("{") {
-        let read = try { from_json(printed)? } catch { _ => .None }
-        if move read is .Some(both) { return both }
+        let read = (try from_json(printed)).ok()
+        if move read is .Some(.Some(both)) { return both }
     }
     let ending = past.entry.NO_ENDING
     let head_end = printed.find("\nOutput:\n") ?? printed.len()

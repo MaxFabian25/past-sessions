@@ -4,27 +4,39 @@ import { Schema } from "effect";
 import { answer, keyOf } from "./oracle.ts";
 import type { Question, Session } from "./oracle.ts";
 
-export const PROGRAM = process.env["PAST"] ?? path.resolve(import.meta.dirname, "../dist/past");
+export const PROGRAM =
+  process.env["PAST"] ?? path.resolve(import.meta.dirname, "../dist/past");
 
+/** Every field that a line of `--json` can have. */
 const Answer = Schema.fromJsonString(
   Schema.Struct({
     app: Schema.String,
     session: Schema.String,
-    line: Schema.Number,
+    parent: Schema.optional(Schema.String),
+    line: Schema.Finite,
+    project: Schema.optional(Schema.String),
+    title: Schema.optional(Schema.String),
+    log: Schema.String,
+    open: Schema.String,
     time: Schema.optional(Schema.String),
     role: Schema.optional(Schema.String),
     text: Schema.optional(Schema.String),
     command: Schema.optional(Schema.String),
     result: Schema.optional(Schema.String),
-    exit: Schema.optional(Schema.Number),
+    exit: Schema.optional(Schema.Finite),
+    output: Schema.optional(Schema.String),
     file: Schema.optional(Schema.String),
     how: Schema.optional(Schema.String),
-    times: Schema.optional(Schema.Number),
+    times: Schema.optional(Schema.Finite),
     cut: Schema.optional(Schema.Boolean),
   }),
 );
 
-export function run(home: string, args: ReadonlyArray<string>, env: Readonly<Record<string, string>> = {}) {
+export function run(
+  home: string,
+  args: ReadonlyArray<string>,
+  env: Readonly<Record<string, string>> = {},
+) {
   const { exitCode, stdout, stderr } = Bun.spawnSync([PROGRAM, ...args], {
     env: { HOME: home, TZ: "Europe/Copenhagen", PWD: "/", ...env },
   });
@@ -39,6 +51,7 @@ export function argumentsOf(q: Question): Array<string> {
     ...(q.failed === true ? ["--failed"] : []),
     ...(q.output === true ? ["--output"] : []),
     ...(q.project === undefined ? [] : ["--project", q.project]),
+    ...(q.since === undefined ? [] : ["--since", q.since.slice(0, 10)]),
     "--json",
     "--limit",
     "1000",
@@ -51,12 +64,22 @@ export function keysOf(stdout: string): Array<string> {
     .split("\n")
     .slice(0, -1)
     .map((line) => {
-      const { cut, time = "", text, command, ...rest } = Schema.decodeSync(Answer)(line);
+      const {
+        cut,
+        time = "",
+        text,
+        command,
+        ...rest
+      } = Schema.decodeSync(Answer, {
+        onExcessProperty: "error",
+      })(line);
       return keyOf({
         ...rest,
         time,
         ...(text === undefined ? {} : { text: cut === true ? LONG : text }),
-        ...(command === undefined ? {} : { command: cut === true ? LONG : command }),
+        ...(command === undefined
+          ? {}
+          : { command: cut === true ? LONG : command }),
       });
     });
 }
@@ -70,8 +93,13 @@ export interface Comparison {
   readonly extra: ReadonlyArray<string>;
 }
 
-export function compare(home: string, sessions: ReadonlyArray<Session>, q: Question, env?: Readonly<Record<string, string>>): Comparison {
-  const { stdout } = run(home, argumentsOf(q), env);
+export function compare(
+  home: string,
+  sessions: ReadonlyArray<Session>,
+  q: Question,
+  env?: Readonly<Record<string, string>>,
+): Comparison {
+  const { stdout } = run(home, argumentsOf(q), { TZ: "UTC", ...env });
   const left = answer(sessions, q).map(keyOf);
   const matches = left.length;
   const extra = keysOf(stdout).filter((key) => {

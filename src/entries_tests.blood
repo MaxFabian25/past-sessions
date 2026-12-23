@@ -1,0 +1,113 @@
+/// Single records of both apps, as the logs have them.
+namespace past.entries
+
+fn claude(line: str) -> Vec<str> fails { std.json.Bad } {
+    let log = past.entry.Log.new(false)
+    past.claude.read(line, 7, .All, mut log)?
+    log.settle()
+    told(log)
+}
+
+fn codex(meta: str, lines: Vec<str>) -> Vec<str> fails { std.json.Bad } {
+    let log = past.entry.Log.new(false)
+    past.codex.read(meta, 1, .All, mut log)?
+    for i in 0..lines.len() { past.codex.read(lines[i], i + 2, .All, mut log)? }
+    log.settle()
+    told(log)
+}
+
+/// `You` of `Role.You`.
+fn last(name: str) -> str { name[(name.find(".") ?? 0) + 1..].clone() }
+
+fn told(log: past.entry.Log) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in log.found {
+        out.push(match e.what {
+            .Said { role, text } => "${last(std.text.show(role))} $text",
+            .Ran { command, ending, output } => {
+                let exit = match ending.exit { .Some(n) => "$n", .None => "-" }
+                "ran $command, ${last(std.text.show(ending.result))}, $exit, $output"
+            }
+            .Touched { file, how, command } => "${last(std.text.show(how))} $file$command",
+        })
+    }
+    for kind in log.strange { out.push("strange $kind") }
+    out
+}
+
+test "Claude Code: what a person typed, and what the app wrote" {
+    assert claude("{\"type\":\"user\",\"message\":{\"content\":\"Hello\"}}")? == ["You Hello"]
+    assert claude("{\"type\":\"user\",\"isMeta\":true,\"message\":{\"content\":\"Hello\"}}")?.is_empty()
+    assert claude("{\"type\":\"user\",\"origin\":{\"kind\":\"task-notification\"},\"message\":{\"content\":\"Done\"}}")?.is_empty()
+    assert claude("{\"type\":\"user\",\"message\":{\"content\":\"<command-name>/review</command-name><command-args>the pool</command-args>\"}}")? == ["You /review the pool"]
+    assert claude("{\"type\":\"user\",\"message\":{\"content\":\"<command-name>/clear\"}}")? == ["You /clear"]
+    assert claude("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"image\"},{\"type\":\"text\",\"text\":\"See this\"}]}}")? == ["You See this"]
+}
+
+test "Claude Code: questions, answers and plans" {
+    assert claude("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"AskUserQuestion\",\"input\":{\"questions\":[{\"question\":\"Which?\",\"options\":[{\"label\":\"A\",\"description\":\"first\"},{\"label\":\"B\"}]}]}}]}}")? == ["Agent Which?\n- A: first\n- B"]
+    assert claude("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t\"}]},\"toolUseResult\":{\"answers\":{\"Which?\":\"A\"}}}")? == ["You Which?\nA"]
+    assert claude("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"ExitPlanMode\",\"input\":{\"plan\":\"1. Test\"}}]}}")? == ["Agent 1. Test"]
+}
+
+test "Claude Code: files that a command changed" {
+    assert claude("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t\"}]},\"toolUseResult\":{\"bashEditDiff\":{\"changedFiles\":[\"/a\",\"/b\",\"/c\"],\"createdFiles\":[\"/b\"],\"deletedFiles\":[\"/c\"]}}}")? == ["Changed /a", "Created /b", "Deleted /c"]
+}
+
+test "Claude Code: a command without an end, and an unknown record" {
+    assert claude("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}")? == ["InCommand ls", "ran ls, Unknown, -, "]
+    assert claude("{\"type\":\"brand-new\"}")? == ["strange brand-new"]
+    assert claude("{\"type\":\"last-prompt\",\"lastPrompt\":\"Hello\"}")?.is_empty()
+}
+
+test "a record with fields of other types is no crash" {
+    for line in ["{}", "{\"type\":7}", "{\"type\":\"user\"}", "{\"type\":\"user\",\"message\":7}",
+        "{\"type\":\"user\",\"message\":{\"content\":{\"a\":1}}}", "{\"type\":\"assistant\",\"message\":{\"content\":[7,null,[]]}}"] {
+        assert claude(line)?.is_empty()
+    }
+    for line in ["{", "", "[]", "7", "null", "{\"type\":\"user\",\"message\":{\"content\":\"Hel"] { assert (try claude(line)) is .Err(_) }
+}
+
+const NEW: str = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"a\",\"cwd\":\"/w\",\"history_mode\":\"paginated\"}}"
+const OLD: str = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"a\",\"cwd\":\"/w\"}}"
+
+fn item(text: str) -> str { "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":$text}}" }
+
+test "Codex: finished items" {
+    assert codex(NEW, [item("{\"type\":\"CommandExecution\",\"command\":[\"rg\",\"it's\"],\"exit_code\":2,\"status\":\"failed\",\"aggregated_output\":\"no\"}")])? == ["InCommand rg 'it'\\''s'", "ran rg 'it'\\''s', Failed, 2, no"]
+    assert codex(NEW, [item("{\"type\":\"CommandExecution\",\"command\":[\"rm\"],\"status\":\"declined\"}")])? == ["InCommand rm", "ran rm, Failed, -, "]
+    assert codex(NEW, [item("{\"type\":\"FileChange\",\"status\":\"completed\",\"changes\":{\"a\":{\"type\":\"update\",\"move_path\":\"b\"},\"c\":{\"type\":\"delete\"}}}")])? == ["Changed a", "Created b", "Deleted c"]
+    assert codex(NEW, [item("{\"type\":\"FileChange\",\"status\":\"declined\",\"changes\":{\"a\":{\"type\":\"add\"}}}")])?.is_empty()
+    assert codex(NEW, [item("{\"type\":\"Plan\",\"text\":\"1. Test\"}"), item("{\"type\":\"ImageView\",\"path\":\"/a.png\"}")])? == ["Agent 1. Test", "Read /a.png"]
+}
+
+test "Codex: messages in a newer log count once" {
+    let event = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"Hello\"}}"
+    assert codex(NEW, [event.clone(), item("{\"type\":\"UserMessage\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}")])? == ["You Hello"]
+    assert codex(OLD, [event])? == ["You Hello"]
+}
+
+test "Codex: a subagent's log starts with a copy of its parent's records" {
+    let meta = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"b\",\"parent_thread_id\":\"a\",\"history_mode\":\"paginated\",\"subagent_history_start_ordinal\":5}}"
+    let said = "{\"ordinal\":4,\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"UserMessage\",\"content\":[{\"text\":\"Old\"}]}}}"
+    assert codex(meta, [said, said.replace("4", "5").replace("Old", "New")])? == ["LeadAgent New"]
+}
+
+test "Codex: how a command of an older log ended" {
+    for (printed, exit, output) in [
+        ("{\"output\":\"no\",\"metadata\":{\"exit_code\":1}}", "1", "no"),
+        ("Exit code: 1\nWall time: 1 seconds\nOutput:\nno", "1", "no"),
+        ("Wall time: 1 seconds\nProcess exited with code -1\nOutput:\nExit code: 0", "-1", "Exit code: 0"),
+        ("Process running with session ID 7\nOutput:\n", "Background", ""),
+        ("Output:\nExit code: x", "Unknown", "Output:\nExit code: x"),
+        ("{", "Unknown", "{"),
+    ] {
+        let (ending, rest) = past.codex.parted(printed)
+        assert (match ending.exit { .Some(n) => "$n", .None => last(std.text.show(ending.result)) }) == exit
+        assert rest == output
+    }
+}
+
+test "text in an escape sequence never reaches the terminal" {
+    assert past.text.clean("a\x1b[31mred\x1b[0m\x07 b\x1b]0;title\x07c\u{202e}d", true) == "ared bcd"
+}

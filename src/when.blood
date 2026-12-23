@@ -27,7 +27,7 @@ pub fn since(text: str) -> Option<str> needs { std.sys.Clock } {
 }
 
 fn seconds_east(ns: i64) -> i64 needs { std.sys.Clock } {
-    try { std.sys.Clock.zone_offset(std.time.Timestamp { ns })? } catch { _ => 0 }
+    (try std.sys.Clock.zone_offset(std.time.Timestamp { ns })).ok() ?? 0
 }
 
 /// `2026-12-02T14:40:00.000Z`

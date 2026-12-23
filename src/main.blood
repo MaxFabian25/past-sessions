@@ -9,7 +9,7 @@ Examples:
   past ran deploy --since 7d            deploys of the last seven days
   past ran --failed --output "timed out"
   past touched src/pool.ts
-  past show 7c1e52d0:28                 what happened around line 28
+  past show 7c1e52d0:20                 what happened around line 20
 
 Exit status: 0 when something was found, 1 when nothing was, and 2 when the call
 was wrong or a log could not be read.
@@ -160,7 +160,7 @@ fn search(q: past.query.Query, which: Which) -> u8
         if found.files[i].modified >= from.ns { recent.push(found.files[i].clone()); places.push(i) }
     }
     let tally = past.scan.all(recent, q, which.limit)
-    for h in 0..tally.hits.len() { tally.hits[h].file = places[tally.hits[h].file] }
+    for hit in mut tally.hits { hit.file = places[hit.file] }
     let style = style(which.json)
     let room = past.reader.Room.new()
     let done: Set<u64> = Set.new()
@@ -196,7 +196,7 @@ fn any_unreadable(remarks: Vec<past.scan.Remark>) -> bool {
 
 /// False when nobody reads the results any more, as after `past ran git | head -1`.
 fn say(text: str) -> bool needs { std.sys.Stdio } {
-    try { std.sys.Stdio.write_out(text)?; true } catch { _ => false }
+    (try std.sys.Stdio.write_out(text)).is_ok()
 }
 
 fn counted(n: u64, one: str, more: str) -> str { if n == 1 { "1 $one" } else { "$n $more" } }
@@ -262,14 +262,10 @@ fn sessions(which: Which) -> u8
     let project = std.text.lower(which.project ?? "")
     let room = past.reader.Room.new()
     let shown: u64 = 0
-    let more = false
-    for i in order {
+    let more = for i in order {
         let card = past.print.card(found, i, mut room)
         if card.subagent || !std.text.lower(card.about.folder).contains(project) { continue }
-        if shown == which.limit {
-            more = true
-            break
-        }
+        if shown == which.limit { break true }
         shown += 1
         let file = found.files[i]
         let time = past.when.written(std.time.Timestamp { ns: file.modified })
@@ -277,7 +273,7 @@ fn sessions(which: Which) -> u8
             "${past.print.header(style, file.app, card)}  ${short[i]}  ${past.print.when(time)}\n${past.print.open_line(style, card)}\n"
         }
         if !say(text) { return 0 }
-    }
+    } else { false }
     if !style.json && !found.files.is_empty() {
         let _ = say(if more { "The newest $shown sessions. --limit shows more.\n" } else if shown == 0 { "No sessions.\n" } else { "${counted(shown, "session", "sessions")}.\n" })
     }

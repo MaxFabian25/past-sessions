@@ -204,27 +204,28 @@ fn row(
     mut s: State,
 ) {
     if line.is_empty() { return }
-    let had = s.log.folder.is_empty()
-    try {
-        if file.app is .Codex {
-            past.codex.read(line, number, q.want, mut s.log)?
-        } else if past.seek.find(line, 0, "\"forkedfrom\"") < line.len() && known.contains(past.claude.copied_from(line)?) {
-            // The person continued another session as this one, and that one's log has this line too.
-            if had { s.log.folder = past.json.text_in(std.json.Cursor.new(line), "cwd")? }
-        } else {
-            past.claude.read(line, number, q.want, mut s.log)?
-        }
-    } catch { _ => {
+    let unknown = s.log.folder.is_empty()
+    if (try entries(line, number, file, q.want, known, mut s.log)).is_err() {
         s.log.found.clear()
         if !last && q.may_be_in(line) { s.remarks.push(Remark { file: index, line: number, note: .Broken }) }
-    } }
-    if had && !s.log.folder.is_empty() && !q.is_in_project(s.log.folder) { s.elsewhere = true }
+    }
+    if unknown && !s.log.folder.is_empty() && !q.is_in_project(s.log.folder) { s.elsewhere = true }
     if !s.log.strange.is_empty() {
         if q.may_be_in(line) { s.remarks.push(Remark { file: index, line: number, note: .Strange(s.log.strange[0].clone()) }) }
         s.log.strange.clear()
     }
     let folder = s.log.folder.clone()
     s.log.pending.retain { p => q.may_fit(p.what, folder) }
+}
+
+fn entries(line: [u8], number: u64, file: past.logs.File, want: past.entry.Want, known: Set<str>, mut log: past.entry.Log) fails { std.json.Bad } {
+    if file.app is .Codex { return past.codex.read(line, number, want, mut log)? }
+    if past.seek.find(line, 0, "\"forkedfrom\"") < line.len() && known.contains(past.claude.copied_from(line)?) {
+        // The person continued another session as this one, and that one's log has this line too.
+        if log.folder.is_empty() { log.folder = past.json.text_in(std.json.Cursor.new(line), "cwd")? }
+        return
+    }
+    past.claude.read(line, number, want, mut log)?
 }
 
 /// Turns the entries that were found into matches.
