@@ -623,6 +623,25 @@ describe("past show", () => {
     expect(shown(1)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
     expect(shown(9999)).toEqual([7, 8, 9, 10, 11]);
   });
+  test("a session of many pieces, to its end", () => {
+    const said = Array.from({ length: 40 }, (_, i): Step => ({
+      you: `${String(i)} ${"and so on ".repeat(2000)}`,
+    }));
+    const { stdout } = run(homeOf(story(said)), ["show", ID, "--json"]);
+    expect(keysOf(stdout).length).toBe(said.length);
+  });
+  test("the short IDs in the results fit one session each", () => {
+    const home = homeOf(
+      story([{ you: "pool" }]),
+      story([{ you: "pool" }], { id: `${ID.slice(0, -1)}0` }),
+      story([{ you: "pool" }], { id: `${ID.slice(0, 20)}0000-000000000000` }),
+    );
+    const { stdout } = run(home, ["said", "pool"]);
+    const places = [...stdout.matchAll(/^ {2}([0-9a-f-]+:\d+) /gm)];
+    expect(places.length).toBe(3);
+    for (const [, place = ""] of places)
+      expect(run(home, ["show", place]).exitCode).toBe(0);
+  });
   test("an ID that fits two sessions", () => {
     const home = homeOf(
       story([{ you: "a" }]),
@@ -719,8 +738,10 @@ test("sessions of Codex: subagents belong to the one that started them, and --pr
     stdout
       .trim()
       .split("\n")
-      .map((line) => line.match(/"(?:session|parent)":"[^"]*"/g)?.join())
-      .toSorted((a = "", b = "") => a.localeCompare(b));
+      .map(
+        (line) => line.match(/"(?:session|parent)":"[^"]*"/g)?.join() ?? line,
+      )
+      .toSorted((a, b) => a.localeCompare(b));
   expect(sessionsIn(run(home, ["sessions", "--json"]).stdout)).toEqual([
     `"session":"${ids[0]}"`,
     `"session":"${ID}"`,
