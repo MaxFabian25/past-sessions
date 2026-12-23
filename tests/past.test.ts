@@ -189,6 +189,10 @@ describe("logs that aren't whole", () => {
         bytes: encoder.encode("pool"),
       },
       {
+        path: `.claude/projects/-home-ada-web/${ID}/subagents/agent-a1.meta.json`,
+        bytes: encoder.encode("pool\n"),
+      },
+      {
         path: ".codex/sessions/2026/12/01/rollout-é.jsonl",
         bytes: encoder.encode("pool"),
       },

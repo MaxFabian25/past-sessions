@@ -72,6 +72,13 @@ test "Claude Code: a command without an end, and an unknown record" {
     assert claude("{\"type\":\"last-prompt\",\"lastPrompt\":\"Hello\"}")?.is_empty()
 }
 
+test "Claude Code: a command that failed and printed nothing" {
+    let log = past.entry.Log.new(false)
+    past.claude.read("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"Bash\",\"input\":{\"command\":\"false\"}}]}}", 1, .All, mut log)?
+    past.claude.read("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t\",\"is_error\":true,\"content\":\"Exit code 1\"}]}}", 2, .All, mut log)?
+    assert told(log) == ["InCommand false", "ran false, Failed, 1, "]
+}
+
 test "Claude Code: the exit status at the start of a text" {
     assert past.claude.leading_number("1") == .Some(1)
     assert past.claude.leading_number("-1") == .Some(-1)
