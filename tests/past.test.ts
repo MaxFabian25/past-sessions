@@ -230,6 +230,17 @@ describe("logs that aren't whole", () => {
     ]);
   });
 
+  test("a log that is there in both forms counts once", () => {
+    const codex = story([{ you: "pool" }], {
+      app: "codex",
+      id: "01a19c3e-77aa-7d10-8f52-6b1d0c9e4f20",
+    });
+    const home = homeOf(codex, { ...codex, compressed: true });
+    expect(last(run(home, ["said", "pool"]).stdout)).toBe(
+      "1 match in 1 of 1 session.",
+    );
+  });
+
   test("a damaged packed log gives what comes before the damage, and a note", () => {
     const steps = Array.from({ length: 4000 }, (_, i): Step => ({
       you: `pool ${String(i * 7919)} ${String(i * 104_729)}`,
@@ -370,6 +381,16 @@ describe("what a person sees", () => {
     expect(
       open(homeOf(story([{ you: "pool" }], { folder: root })), "said", "pool"),
     ).toEqual([`open again: cd ${root} && claude --resume ${ID}`]);
+    // The ID comes from a log too, and people paste this command.
+    const odd = {
+      app: "codex",
+      id: codex,
+      parent: "x; rm -r y",
+      folder: root,
+    } as const;
+    expect(open(homeOf(story([{ you: "pool" }], odd)), "said", "pool")).toEqual(
+      [`open again: cd ${root} && codex resume 'x; rm -r y'`],
+    );
     expect(
       open(
         homeOf(
@@ -433,6 +454,13 @@ describe("what a person sees", () => {
     expect(
       last(run(homeWith([log(copy, other)]), ["said", "pool"]).stdout),
     ).toBe("1 match in 1 of 1 session.");
+  });
+
+  test("a line of JSON has no empty fields", () => {
+    const { title: _, ...untitled } = story([{ run: "ls", prints: "" }]);
+    const { stdout } = run(homeOf(untitled), ["ran", "ls", "--json"]);
+    expect(stdout).toContain(`"command":"ls","result":"unknown"`);
+    expect(stdout).not.toContain(`""`);
   });
 
   test("the limit keeps the newest", () => {
@@ -543,7 +571,25 @@ describe("past show", () => {
     expect(run(home, ["show", "7c1e", "--output"]).stdout).toContain(
       "exit 1  echo 1\n    printed 1\n",
     );
+    expect(stdout).toContain(
+      `  open again: cd /home/ada/web && claude --resume ${ID}`,
+    );
+    const json = run(home, ["show", "7c1e", "--json"]).stdout;
+    expect(keysOf(json).length).toBe(steps.length + 3);
   });
+  test("a line that was cut off is named, and the unfinished last one isn't", () => {
+    const cut = typed("two").slice(0, -4);
+    const show = (text: string) => run(homeWith([log(text)]), ["show", ID]);
+    const { stdout, stderr } = show(
+      `${typed("one")}\n${cut}\n${typed("three")}\n`,
+    );
+    expect(stdout).toMatch(/one\n[^]*three\n/);
+    expect(stderr).toMatch(
+      /^past: left out 1 line of .* that can't be read\n$/,
+    );
+    expect(show(`${typed("one")}\n${cut}`).stderr).toBe("");
+  });
+
   test("the ten entries around a line", () => {
     const home = homeOf(story(steps));
     const lines = keysOf(run(home, argumentsOf({ ran: ["echo"] })).stdout)

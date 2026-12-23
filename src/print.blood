@@ -41,7 +41,7 @@ pub fn card(found: past.logs.Found, index: u64, mut room: past.reader.Room) -> C
     if subagent && file.id != found.files[index].id && !top.title.is_empty() { about.title = top.title.clone() }
     let folder = if top.folder.is_empty() { about.folder.clone() } else { top.folder.clone() }
     // The parent's log can be gone already. Its ID is still the one to open.
-    let id = if top.parent.is_empty() { file.session() } else { top.parent.clone() }
+    let id = past.text.quoted(if top.parent.is_empty() { file.session() } else { top.parent.clone() })
     let resume = if file.app is .Claude { "claude --resume $id" } else { "codex resume $id" }
     if file.archived { resume = "codex unarchive $id && $resume" }
     let gone = !folder.is_empty() && (try std.sys.Fs.exists(folder)).ok() == .Some(false)

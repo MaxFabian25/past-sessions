@@ -88,13 +88,13 @@ The Linux programs run on every x86-64 or ARM64 processor, with glibc 2.17 or la
 
 ## Commands
 
-| Command                    | What it finds                                                         |
-| -------------------------- | --------------------------------------------------------------------- |
-| `past said TEXT...`        | Messages, yours and the agent's                                       |
-| `past ran TEXT...`         | Shell commands, with how each one ended                               |
+| Command                    | What it finds                                                          |
+| -------------------------- | ---------------------------------------------------------------------- |
+| `past said TEXT...`        | Messages, yours and the agent's                                        |
+| `past ran TEXT...`         | Shell commands, with how each one ended                                |
 | `past touched FILE`        | Files that were read, changed, created, deleted, or named in a command |
-| `past sessions`            | Sessions, newest first                                                |
-| `past show SESSION[:LINE]` | One session, or the ten entries around a line                         |
+| `past sessions`            | Sessions, newest first                                                 |
+| `past show SESSION[:LINE]` | One session, or the ten entries around a line                          |
 
 Upper and lower case count as the same. Every `TEXT` has to occur in the same message or command. Put quotes around words that belong together, such as `"connection pool"`.
 

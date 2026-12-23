@@ -14,7 +14,7 @@ Verify changes with `bun run verify`. The first run downloads the pinned compile
 | `src/logs.blood`                      | Finds the logs, and what a session is called                                |
 | `src/reader.blood`                    | Gives a log in pieces of whole lines, in a fixed amount of memory           |
 | `src/scan.blood`, `src/seek.blood`    | Search all logs at once. Only lines that can match are read as JSON         |
-| `src/claude.blood`, `src/codex.blood` | Turn a line into messages, commands, and files                               |
+| `src/claude.blood`, `src/codex.blood` | Turn a line into messages, commands, and files                              |
 | `src/query.blood`                     | Decides whether one of those is a match                                     |
 | `src/print.blood`, `src/show.blood`   | The output                                                                  |
 | `tests/oracle.ts`                     | A second, simple reader. Its answers have to be the same as the program's   |

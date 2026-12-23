@@ -44,6 +44,16 @@ test "Claude Code: what a person typed, and what the app wrote" {
     assert claude("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"image\"},{\"type\":\"text\",\"text\":\"See this\"}]}}")? == ["You See this"]
 }
 
+test "Claude Code: what a person typed while the agent was at work" {
+    let line = "{\"type\":\"attachment\",\"attachment\":{\"type\":\"queued_command\",\"commandMode\":\"prompt\",\"prompt\":\"Hello\"}}"
+    assert claude(line)? == ["You Hello"]
+    assert claude(line.replace("queued_command", "other"))?.is_empty()
+    assert claude(line.replace("\"prompt\",\"prompt\"", "\"task-notification\",\"prompt\""))?.is_empty()
+    assert claude(line.replace("{\"type\":\"attachment\"", "{\"isMeta\":true,\"type\":\"attachment\""))?.is_empty()
+    assert claude(line.replace("\"Hello\"", "\"Hello\",\"isMeta\":true"))?.is_empty()
+    assert claude(line.replace("\"Hello\"", "\"Hello\",\"origin\":{\"kind\":\"coordinator\"}"))?.is_empty()
+}
+
 test "Claude Code: questions, answers and plans" {
     assert claude("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"AskUserQuestion\",\"input\":{\"questions\":[{\"question\":\"Which?\",\"options\":[{\"label\":\"A\",\"description\":\"first\"},{\"label\":\"B\"}]}]}}]}}")? == ["Agent Which?\n- A: first\n- B"]
     assert claude("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t\"}]},\"toolUseResult\":{\"answers\":{\"Which?\":\"A\"}}}")? == ["You Which?\nA"]

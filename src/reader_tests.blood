@@ -48,6 +48,10 @@ test "a line over the limit is left out, and the next one is read" {
     provide { std.sys.MemFs } {
         written("/a", "x\n${std.text.repeat("y", LONGEST + STEP)}\nz\n")?
         assert lines_of("/a", false)? == ["1: x", "3: z", "2: too long"]
+        // What comes after it can fill several pieces.
+        let row = "${std.text.repeat("z", STEP - 1)}\n"
+        written("/c", "${std.text.repeat("y", LONGEST + STEP)}\n$row$row$row")?
+        assert lines_of("/c", false)? == ["2: ${STEP - 1} bytes", "3: ${STEP - 1} bytes", "4: ${STEP - 1} bytes", "1: too long"]
         written("/b", std.text.repeat("y", LONGEST + 5 * STEP))?
         assert lines_of("/b", false)? == ["1: too long"]
     }
