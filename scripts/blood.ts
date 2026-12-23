@@ -16,20 +16,27 @@ const ZIG = "0.17.1";
 
 interface Archive {
   readonly folder: string;
-  readonly url: string;
+  /** Tried in this order. The checksum says whether what came is right. */
+  readonly urls: ReadonlyArray<string>;
   readonly sha256: string;
   readonly stripComponents: 0 | 1;
 }
 
 const blood = (target: string, sha256: string): Archive => ({
   folder: `blood-${BLOOD}`,
-  url: `https://github.com/anomalyco/blood/releases/download/v${BLOOD}/blood-${BLOOD}-${target}.tar.gz`,
+  urls: [
+    `https://github.com/anomalyco/blood/releases/download/v${BLOOD}/blood-${BLOOD}-${target}.tar.gz`,
+  ],
   sha256,
   stripComponents: 0,
 });
 const zig = (target: string, sha256: string): Archive => ({
   folder: `zig-${ZIG}`,
-  url: `https://ziglang.org/download/${ZIG}/zig-${target}-${ZIG}.tar.xz`,
+  // Zig's own server can take ten minutes. The first one is on the project's list of mirrors.
+  urls: [
+    `https://pkg.hexops.org/zig/zig-${target}-${ZIG}.tar.xz`,
+    `https://ziglang.org/download/${ZIG}/zig-${target}-${ZIG}.tar.xz`,
+  ],
   sha256,
   stripComponents: 1,
 });
@@ -122,6 +129,23 @@ const run = (
     catch: problem,
   });
 
+const download = Effect.fn("download")(function* (url: string, sha256: string) {
+  yield* Console.error(`Downloading ${url}`);
+  const client = HttpClient.filterStatusOk(yield* HttpClient.HttpClient);
+  const bytes = new Uint8Array(
+    yield* client.get(url).pipe(
+      Effect.flatMap((answer) => answer.arrayBuffer),
+      Effect.mapError(problem),
+    ),
+  );
+  const found = createHash("sha256").update(bytes).digest("hex");
+  if (found !== sha256)
+    return yield* new ToolchainError({
+      message: `${url} has the SHA-256 ${found}, not the pinned one`,
+    });
+  return bytes;
+});
+
 /** Downloads, checks and unpacks an archive once. An interrupted try leaves no folder that looks complete. */
 const install = Effect.fn("install")(function* (archive: Archive) {
   const folder = path.join(CACHE, archive.folder);
@@ -129,20 +153,10 @@ const install = Effect.fn("install")(function* (archive: Archive) {
   fs.mkdirSync(CACHE, { recursive: true });
   const work = fs.mkdtempSync(`${folder}-`);
   yield* Effect.gen(function* () {
-    yield* Console.error(`Downloading ${archive.url}`);
-    const file = path.join(work, path.posix.basename(archive.url));
-    const client = HttpClient.filterStatusOk(yield* HttpClient.HttpClient);
-    const bytes = new Uint8Array(
-      yield* client.get(archive.url).pipe(
-        Effect.flatMap((answer) => answer.arrayBuffer),
-        Effect.mapError(problem),
-      ),
+    const bytes = yield* Effect.firstSuccessOf(
+      archive.urls.map((url) => download(url, archive.sha256)),
     );
-    const found = createHash("sha256").update(bytes).digest("hex");
-    if (found !== archive.sha256)
-      return yield* new ToolchainError({
-        message: `${archive.url} has the SHA-256 ${found}, not the pinned one`,
-      });
+    const file = path.join(work, "archive");
     yield* Effect.try({
       try: () => {
         fs.writeFileSync(file, bytes);

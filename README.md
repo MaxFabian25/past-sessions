@@ -82,7 +82,17 @@ tar -xzf past-linux-x64.tar.gz
 install -D past ~/.local/bin/past
 ```
 
-On a Mac, take `past-macos-arm64.tar.gz` and check it with `shasum -a 256 --check --ignore-missing SHA256SUMS`. Then copy `past` to a folder on your `PATH`.
+On a Mac:
+
+```bash
+curl -fLO https://github.com/MaxFabian25/past-sessions/releases/latest/download/past-macos-arm64.tar.gz
+curl -fLO https://github.com/MaxFabian25/past-sessions/releases/latest/download/SHA256SUMS
+shasum -a 256 --check --ignore-missing SHA256SUMS
+tar -xzf past-macos-arm64.tar.gz
+mkdir -p ~/.local/bin && mv past ~/.local/bin/
+```
+
+`~/.local/bin` has to be on your `PATH`. Use `curl` on a Mac and not a browser, because macOS blocks a program from a browser when no registered developer has signed it.
 
 The Linux programs run on every x86-64 or ARM64 processor, with glibc 2.17 or later. Alpine Linux has another C library, so they don't run there. The Mac program needs macOS 15 or later. There is none for Windows or for Intel Macs. On Windows, `past` runs inside WSL and finds the logs that are kept there.
 
