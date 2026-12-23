@@ -42,7 +42,7 @@ payments-api · Claude Code · Keep the connection pool small
 1 match in 1 of 4 sessions.
 ```
 
-**Which session touched this file?** `touched` lists the sessions that read, changed, created or deleted it, or named it in a command.
+**Which session touched this file?** `touched` lists the sessions that read, changed, created, or deleted it, or named it in a command.
 
 ```console
 $ past touched src/pool.ts
