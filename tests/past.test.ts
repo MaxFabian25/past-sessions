@@ -111,6 +111,8 @@ describe("logs that aren't whole", () => {
       `past: line 2 of ${home}/${log("").path} has your text but isn't whole, so it was left out\n`,
     );
     expect(run(home, ["said", "three"]).stderr).toBe("");
+    // That line has only one of these words.
+    expect(run(home, ["said", "pool", "one"]).stderr).toBe("");
   });
 
   test("a line that the app is still writing is no reason for a note", () => {
@@ -391,6 +393,7 @@ describe("what a person sees", () => {
       story([{ you: "Go" }], { folder: root }),
       story([{ you: "Look at the pool" }], {
         id: "a51c0f3e9b",
+        title: "Its own",
         parent: ID,
         folder: root,
       }),
@@ -616,4 +619,38 @@ test("the examples in the README are what the program prints", () => {
       `${call}\n${run(home, args).stdout.replaceAll(home, "/home/ada")}`,
     ).toBe(`${call}\n${printed}`);
   }
+});
+
+test("sessions of Codex: subagents belong to the one that started them, and --project looks at the folder", () => {
+  const ids = [
+    "01a19c3e-77aa-7d10-8f52-6b1d0c9e4f20",
+    "01a19c3f-77aa-7d10-8f52-6b1d0c9e4f21",
+    "01a19c40-77aa-7d10-8f52-6b1d0c9e4f22",
+  ] as const;
+  const codex = (id: string, more: Partial<Story>) =>
+    story([{ you: "Look at the pool" }], {
+      app: "codex",
+      id,
+      folder: root,
+      ...more,
+    });
+  const home = homeOf(
+    codex(ids[0], {}),
+    codex(ids[1], { parent: ids[0] }),
+    codex(ids[2], { parent: ids[1] }),
+    story([{ you: "Go" }], { folder: "/srv/Other" }),
+  );
+  const all = run(home, ["sessions"]).stdout;
+  expect(last(all)).toBe("2 sessions.");
+  expect(all).not.toContain(ids[1]);
+  const { stdout } = run(home, ["said", "pool"]);
+  expect(last(stdout)).toBe("3 matches in 1 of 2 sessions.");
+  expect(stdout.split(`codex resume ${ids[0]}`).length).toBe(4);
+  expect(last(run(home, ["sessions", "--project", "other"]).stdout)).toBe(
+    "1 session.",
+  );
+  expect(run(home, ["sessions", "--project", "nowhere"]).exitCode).toBe(1);
+  expect(last(run(home, ["sessions", "--limit", "1"]).stdout)).toBe(
+    "The newest 1. --limit shows more.",
+  );
 });

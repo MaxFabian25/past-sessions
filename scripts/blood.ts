@@ -181,9 +181,33 @@ const install = Effect.fn("install")(function* (archive: Archive) {
 });
 
 /** Blood takes a path without arguments for each tool, so each one is a small program that calls Zig. */
-function zigTool(folder: string, tool: string, ...args: Array<string>) {
-  const file = path.join(folder, `blood-${tool}`);
-  const script = `#!/bin/sh\nexec "${path.join(folder, "zig")}" ${[tool, ...args].join(" ")} "$@"\n`;
+const zigTool = (folder: string, tool: string, ...args: Array<string>) =>
+  smallProgram(
+    path.join(folder, `blood-${tool}`),
+    `exec "${path.join(folder, "zig")}" ${[tool, ...args].join(" ")} "$@"`,
+  );
+
+/**
+ * A compiler for programs that other computers run. It links with Zig's own files for glibc 2.17, where Clang would
+ * take the ones of this computer and make a program that needs a glibc as new. Zig doesn't know all of Blood's
+ * options for the linker, and one of them needs glibc 2.36.
+ */
+const portableCc = (folder: string, clang: string, target: string) =>
+  smallProgram(
+    path.join(folder, "blood-portable-cc"),
+    `for a; do [ "$a" = "-c" ] && exec "${clang}" "$@"; done
+for a; do
+  shift
+  case "$a" in
+    -Wl,--push-state|-Wl,--pop-state|-Wl,--as-needed|-Wl,-z,pack-relative-relocs) ;;
+    *) set -- "$@" "$a" ;;
+  esac
+done
+exec "${path.join(folder, "zig")}" cc -target ${target}.2.17 "$@"`,
+  );
+
+function smallProgram(file: string, body: string): string {
+  const script = `#!/bin/sh\n${body}\n`;
   if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== script) {
     const draft = `${file}.${String(process.pid)}`;
     fs.writeFileSync(draft, script, { mode: 0o755 });
@@ -222,13 +246,25 @@ export const toolchain = Effect.gen(function* () {
           `--target=${machine.target}`,
           `"--ld-path=${zigTool(linker, "ld.lld")}"`,
         ];
+  const clang = zigTool(linker, "clang", ...forLinux);
   const env = {
     ...(yield* macSdk),
-    BLOOD_CC: zigTool(linker, "clang", ...forLinux),
+    BLOOD_CC: clang,
     BLOOD_WASM_LD: zigTool(linker, "wasm-ld"),
   };
-  return (args: ReadonlyArray<string>) =>
-    run([path.join(compiler, "blood"), ...args], env);
+  const portable =
+    machine.target === undefined
+      ? {}
+      : {
+          BLOOD_CC: portableCc(linker, clang, machine.target),
+          // Also for processors without AVX2.
+          BLOOD_CPU: "generic",
+        };
+  return (args: ReadonlyArray<string>, isPortable = false) =>
+    run([path.join(compiler, "blood"), ...args], {
+      ...env,
+      ...(isPortable ? portable : {}),
+    });
 });
 
 /** Ends the process with 1 and the reason when a step fails. */

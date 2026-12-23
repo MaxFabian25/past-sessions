@@ -85,8 +85,8 @@ const blood = process.env["BLOOD"]?.split(" ") ?? ["bun", "scripts/blood.ts"];
 const judge = Effect.fn("judge")(function* (folder: string) {
   fs.rmSync(path.join(folder, "past"), { force: true });
   const build = ["build", "past.main.main", "-o", "past"];
-  if ((yield* run(folder, [...blood, ...build], 300)).code !== 0)
-    return "refused by the compiler" as const;
+  const built = yield* run(folder, [...blood, ...build], 300);
+  if (built.code !== 0) return "refused by the compiler" as const;
   const outside = ["bun", "test", "--bail"];
   if ((yield* run(folder, outside, 150)).code !== 0) return "noticed" as const;
   const inside = yield* run(folder, [...blood, "test"], 150);
@@ -114,6 +114,11 @@ const program = Effect.gen(function* () {
     .slice(0, Number(count))
     .map(([, m]) => m);
   const work = fs.mkdtempSync(path.join(tmpdir(), "past-mistakes-"));
+  // Blood refuses a link in its package. Bun also finds the modules one folder above.
+  fs.symlinkSync(
+    path.join(ROOT, "node_modules"),
+    path.join(work, "node_modules"),
+  );
   const tally = new Map<Outcome, number>();
   const one = Effect.fn("one")(function* (k: number) {
     const folder = path.join(work, String(k));
@@ -121,10 +126,12 @@ const program = Effect.gen(function* () {
       recursive: true,
       filter: (from) => !/\/(\.git|dist|node_modules)$/.test(from),
     });
-    fs.symlinkSync(
-      path.join(ROOT, "node_modules"),
-      path.join(folder, "node_modules"),
-    );
+    // Without this, a broken setup would look like tests that notice everything.
+    const untouched = yield* judge(folder);
+    if (untouched !== "NOT NOTICED")
+      return yield* Effect.die(
+        new Error(`The untouched copy was ${untouched}`),
+      );
     for (let m = chosen.pop(); m !== undefined; m = chosen.pop()) {
       const outcome = yield* attempt(folder, m);
       tally.set(outcome, (tally.get(outcome) ?? 0) + 1);

@@ -14,14 +14,9 @@ const build = Effect.acquireUseRelease(
     Effect.gen(function* () {
       const blood = yield* toolchain;
       const built = path.join(work, "past");
-      yield* blood([
-        "build",
-        "past.main.main",
-        "--db",
-        path.join(work, "store"),
-        "-o",
-        built,
-      ]);
+      const store = path.join(work, "store");
+      const build = ["build", "past.main.main", "--db", store, "-o", built];
+      yield* blood(build, true);
       fs.mkdirSync(DIST, { recursive: true });
       const draft = path.join(DIST, `past.${String(process.pid)}`);
       fs.copyFileSync(built, draft);

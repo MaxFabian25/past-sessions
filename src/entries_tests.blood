@@ -76,6 +76,8 @@ fn item(text: str) -> str { "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"paylo
 test "Codex: finished items" {
     assert codex(NEW, [item("{\"type\":\"CommandExecution\",\"command\":[\"rg\",\"it's\"],\"exit_code\":2,\"status\":\"failed\",\"aggregated_output\":\"no\"}")])? == ["InCommand rg 'it'\\''s'", "ran rg 'it'\\''s', Failed, 2, no"]
     assert codex(NEW, [item("{\"type\":\"CommandExecution\",\"command\":[\"rm\"],\"status\":\"declined\"}")])? == ["InCommand rm", "ran rm, Failed, -, "]
+    assert codex(NEW, [item("{\"type\":\"CommandExecution\",\"command\":[\"ls\"],\"status\":\"completed\"}")])? == ["InCommand ls", "ran ls, Ok, -, "]
+    assert codex(NEW, [item("{\"type\":\"CommandExecution\",\"command\":[\"ls\"],\"status\":\"in_progress\"}")])? == ["InCommand ls", "ran ls, Unknown, -, "]
     assert codex(NEW, [item("{\"type\":\"FileChange\",\"status\":\"completed\",\"changes\":{\"a\":{\"type\":\"update\",\"move_path\":\"b\"},\"c\":{\"type\":\"delete\"}}}")])? == ["Changed a", "Created b", "Deleted c"]
     assert codex(NEW, [item("{\"type\":\"FileChange\",\"status\":\"declined\",\"changes\":{\"a\":{\"type\":\"add\"}}}")])?.is_empty()
     assert codex(NEW, [item("{\"type\":\"Plan\",\"text\":\"1. Test\"}"), item("{\"type\":\"ImageView\",\"path\":\"/a.png\"}")])? == ["Agent 1. Test", "Read /a.png"]
@@ -109,5 +111,7 @@ test "Codex: how a command of an older log ended" {
 }
 
 test "text in an escape sequence never reaches the terminal" {
-    assert past.text.clean("a\x1b[31mred\x1b[0m\x07 b\x1b]0;title\x07c\u{202e}d", true) == "ared bcd"
+    assert past.text.clean("a\x1b[31mred\x1b[0m\x07 b\x1b]0;title\x07c\u{202e}\u{2060}\u{2069}\u{200b}\u{feff}d", true) == "ared bcd"
+    assert past.text.clean("a\x1b]0;title\x1b\\b\x1bcc\x1b[", true) == "abc"
+    assert past.text.clean("a\x1b]0;never ends", true) == "a"
 }

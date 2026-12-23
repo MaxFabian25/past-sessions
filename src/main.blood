@@ -275,7 +275,7 @@ fn sessions(which: Which) -> u8
         if !say(text) { return 0 }
     } else { false }
     if !style.json && !found.files.is_empty() {
-        let _ = say(if more { "The newest $shown sessions. --limit shows more.\n" } else if shown == 0 { "No sessions.\n" } else { "${counted(shown, "session", "sessions")}.\n" })
+        let _ = say(if more { "The newest $shown. --limit shows more.\n" } else if shown == 0 { "No sessions.\n" } else { "${counted(shown, "session", "sessions")}.\n" })
     }
     if shown > 0 { 0 } else if found.troubles.is_empty() { 1 } else { 2 }
 }

@@ -1,6 +1,6 @@
 # past-sessions
 
-`past` finds what Claude Code or Codex said, ran and changed in your past sessions. It reads the log files that both apps already keep on your computer. It is one program of about 1 MB, with no index to build and nothing else to install.
+`past` finds what Claude Code or Codex said, ran and changed in your past sessions. It reads the logs that both apps already keep on your computer. It is one program of 1.4 MB. There is no index to build and nothing else to install.
 
 ```console
 $ past ran deploy staging
@@ -14,7 +14,7 @@ payments-api · Codex · Release version 2.4 to staging.
 
 > [!WARNING]
 >
-> - **Logs can hold secrets.** A password that an agent once printed is in its log, and `past` shows it when it matches. Look before you paste its output anywhere.
+> - **Logs can hold secrets.** When an agent once printed a password, it is in the log, and `past` shows it when it matches. Look at the output before you paste it anywhere.
 > - **`past` is written in [Blood](https://github.com/anomalyco/blood), which is pre-alpha.** It only reads your logs. It writes no file and uses no network.
 
 ## Four questions
@@ -60,7 +60,7 @@ payments-api · Claude Code · Keep the connection pool small
 
 **What was I working on?** `sessions` lists your sessions, newest first. The command after `open again:` continues one.
 
-`past show 7c1e52d0` prints one session from start to end. `past show 7c1e52d0:20` prints what happened around line 20 of its log.
+`past show 7c1e52d0` prints a whole session, and `past show 7c1e52d0:20` prints the ten entries around line 20 of its log.
 
 ## Install
 
@@ -82,9 +82,9 @@ tar -xzf past-linux-x64.tar.gz
 install -D past ~/.local/bin/past
 ```
 
-On a Mac, take `past-macos-arm64.tar.gz`, check it with `shasum -a 256 --check --ignore-missing SHA256SUMS`, and copy `past` to a folder on your `PATH`.
+On a Mac, take `past-macos-arm64.tar.gz` and check it with `shasum -a 256 --check --ignore-missing SHA256SUMS`. Then copy `past` to a folder on your `PATH`.
 
-Linux needs glibc 2.27 or later, and a Mac needs macOS 15 or later. There is no program for Windows or for Intel Macs. On Windows it runs inside WSL and finds the logs kept there.
+SYSTEMS
 
 ## Commands
 
@@ -107,11 +107,11 @@ Upper and lower case count as the same. Every `TEXT` has to occur in the same me
 | `--project TEXT` | Only sessions whose folder has this text in its path                                      |
 | `--since WHEN`   | Only what happened since a date (`2026-12-01`) or in the last days or hours (`7d`, `12h`) |
 | `--limit N`      | Show the newest N matches, up to 1,000. The default is 20                                 |
-| `--json`         | One JSON object per match, for scripts and agents                                         |
+| `--json`         | One JSON object per line, for scripts and agents                                          |
 | `--failed`       | With `ran`: only commands that failed                                                     |
 | `--output`       | With `ran`: also search what the commands printed. With `show`: print it                  |
 
-`past` ends with 0 when it found something, 1 when it found nothing, and 2 when a call was wrong or a log could not be read.
+`past` ends with 0 when it found something and with 1 when it found nothing. It ends with 2 when the call was wrong, or when it found nothing and could not read all of the logs.
 
 ### For agents
 
@@ -122,36 +122,41 @@ To find what was said, run or changed in an earlier session, use `past said TEXT
 `past ran TEXT --json` or `past touched FILE --json`. `past --help` lists the options.
 ```
 
-Each line of `--json` has these fields, and the ones that don't apply are left out:
+Each line of `--json` has the fields below. Those that don't apply are left out.
 
 | Field                       | Meaning                                                                                                    |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | `app`                       | `claude` or `codex`                                                                                        |
-| `session`, `line`           | The session's ID, and the line in its log                                                                  |
-| `project`, `title`          | The folder the session ran in, and its title                                                               |
+| `session`, `line`           | The ID of the session or subagent, and the line in its log                                                 |
+| `parent`                    | For a subagent, the session that started it                                                                |
+| `project`, `title`          | The folder that the session started in, and its title                                                      |
 | `time`                      | When it happened, in UTC                                                                                   |
 | `role`                      | `you`, `agent`, or `lead agent` for the task that an agent gave a subagent                                 |
-| `text`                      | The message, or the start of it when `cut` is `true`                                                       |
+| `text`                      | The message                                                                                                |
 | `command`, `result`, `exit` | The command, how it ended (`ok`, `failed`, `background`, `unknown`), and its exit status if the log has it |
-| `output`                    | The part of the output that matched                                                                        |
+| `output`                    | The part of the output that matched. With `show`, all of it                                                |
 | `file`, `how`, `times`      | The file, what happened to it, and how often in that session                                               |
+| `cut`                       | `true` when a text or a command is longer than 8,000 bytes. Then only the part around the match is there   |
 | `log`                       | The log file                                                                                               |
 | `open`                      | The command that continues the session                                                                     |
 
-## What it can't find
+## Limits
 
-- **Sessions that are gone.** Claude Code deletes its logs after 30 days, unless you set [`cleanupPeriodDays`](https://docs.claude.com/en/docs/claude-code/settings) to more.
-- **What the agent only thought.** `past` leaves out Claude's thinking, and Codex encrypts its own.
-- **Files that a command changed without naming them,** when the app didn't record the change.
-- **Conversations in the cloud,** and those of other agents. For more than 20 other agents, look at the tools in the [comparison](docs/comparison.md).
+- **Deleted sessions are gone.** Claude Code deletes its logs after 30 days, unless you set [`cleanupPeriodDays`](https://docs.claude.com/en/docs/claude-code/settings) to more.
+- **Thinking is left out.** `past` skips Claude's, and Codex encrypts its own.
+- **Some changed files are missing.** When a command changes a file without naming it, only the app can have noted that.
+- **Only Claude Code and Codex on this computer are searched.** For other agents, look at the tools in the [comparison](docs/comparison.md).
+- **A line of more than 16 MiB is skipped,** with a note.
 
-The logs are looked for in `~/.claude` and `~/.codex`, or where `CLAUDE_CONFIG_DIR` and `CODEX_HOME` point.
+`past` looks for the logs in `~/.claude` and `~/.codex`, or where `CLAUDE_CONFIG_DIR` and `CODEX_HOME` point.
 
-## How it works
+## Reading the logs
 
-`past` reads the logs afresh each time, on up to 8 processor cores, and keeps a small part of them in memory at once. It picks out the lines that can match before it reads them as JSON. It also reads the logs that Codex has compressed. Both apps may change their formats. When a line with your text has a form that `past` doesn't know, it says so instead of leaving it out silently.
+`past` reads the logs afresh each time, on up to 8 processor cores, and holds a small part of them in memory. MEASURED It picks out the lines that can match before it reads them as JSON, and it unpacks the logs that Codex has packed.
 
-[docs/comparison.md](docs/comparison.md) compares it with seven other tools and with `rg`, and [docs/measurements.md](docs/measurements.md) has the times and the memory use.
+Both apps may change their formats. When a line with your text has a form that `past` doesn't know, `past` names that line instead of leaving it out silently.
+
+[docs/measurements.md](docs/measurements.md) has the times, the memory and how the answers were checked. [docs/comparison.md](docs/comparison.md) compares `past` with eight other tools and with `rg`.
 
 ## Build it yourself
 
@@ -164,6 +169,8 @@ bun install
 bun run build   # writes dist/past
 bun run test
 ```
+
+BUILDNEEDS
 
 ## Licence
 
