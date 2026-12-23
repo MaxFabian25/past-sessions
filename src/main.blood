@@ -1,7 +1,7 @@
 /// The command line of `past`.
 namespace past.main
 
-/// Finds what Claude Code and Codex said, ran and changed in your past sessions.
+/// Finds what Claude Code and Codex said, ran, and changed in your past sessions.
 @derive(cli.Command)
 @cli.Command(name: "past", version: "0.1.0", after_help: """
 Examples:
@@ -21,7 +21,7 @@ pub enum Call {
     Said { of: Said }
     @cli.Command(help: "Find shell commands and how each one ended")
     Ran { of: Ran }
-    @cli.Command(help: "Find who read, changed, created, deleted or named a file")
+    @cli.Command(help: "Find who read, changed, created, deleted, or named a file")
     Touched { of: Touched }
     @cli.Command(help: "List sessions, newest first")
     Sessions { of: Sessions }

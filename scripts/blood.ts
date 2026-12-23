@@ -199,7 +199,7 @@ const portableCc = (folder: string, clang: string, target: string) =>
 for a; do
   shift
   case "$a" in
-    -Wl,--push-state|-Wl,--pop-state|-Wl,--as-needed|-Wl,-z,pack-relative-relocs) ;;
+    -Wl,--push-state|-Wl,--pop-state|-Wl,--as-needed|-Wl,-z,*pack-relative-relocs) ;;
     *) set -- "$@" "$a" ;;
   esac
 done
