@@ -467,6 +467,19 @@ describe("what a person sees", () => {
     expect(stdout).not.toContain(`""`);
   });
 
+  test("a line of JSON says when its text was cut", () => {
+    const home = homeOf(
+      story([{ you: "pool" }, { you: `pool ${"and so on ".repeat(900)}` }]),
+    );
+    const lines = run(home, ["said", "pool", "--json"])
+      .stdout.trim()
+      .split("\n");
+    expect(lines.map((line) => line.includes('"cut":true'))).toEqual([
+      true,
+      false,
+    ]);
+  });
+
   test("the limit keeps the newest", () => {
     const home = homeOf(
       story(
@@ -619,6 +632,7 @@ describe("past show", () => {
     expect(exitCode).toBe(2);
     expect(stderr).toContain(ID);
     expect(run(home, ["show", "7c1e5"]).exitCode).toBe(0);
+    expect(run(homeWith([log("")]), ["show", ID]).exitCode).toBe(1);
   });
 });
 
@@ -701,6 +715,21 @@ test("sessions of Codex: subagents belong to the one that started them, and --pr
     "1 session.",
   );
   expect(run(home, ["sessions", "--project", "nowhere"]).exitCode).toBe(1);
+  const sessionsIn = (stdout: string) =>
+    stdout
+      .trim()
+      .split("\n")
+      .map((line) => line.match(/"(?:session|parent)":"[^"]*"/g)?.join())
+      .toSorted((a = "", b = "") => a.localeCompare(b));
+  expect(sessionsIn(run(home, ["sessions", "--json"]).stdout)).toEqual([
+    `"session":"${ids[0]}"`,
+    `"session":"${ID}"`,
+  ]);
+  expect(sessionsIn(run(home, ["said", "pool", "--json"]).stdout)).toEqual([
+    `"session":"${ids[0]}"`,
+    `"session":"${ids[1]}","parent":"${ids[0]}"`,
+    `"session":"${ids[2]}","parent":"${ids[1]}"`,
+  ]);
   expect(last(run(home, ["sessions", "--limit", "1"]).stdout)).toBe(
     "The newest 1. --limit shows more.",
   );

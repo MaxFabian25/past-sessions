@@ -125,6 +125,14 @@ test "Codex: a subagent's log starts with a copy of its parent's records" {
     assert codex(meta, [said, said.replace("4", "5").replace("Old", "New")])? == ["LeadAgent New"]
 }
 
+test "Codex: the tools of an older log that run commands" {
+    let called = "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"TOOL\",\"call_id\":\"c\",\"arguments\":\"{\\\"command\\\":[\\\"ls\\\"]}\"}}"
+    for tool in ["shell", "shell_command", "exec_command", "container.exec"] {
+        assert codex(OLD, [called.replace("TOOL", tool)])? == ["InCommand ls", "ran ls, Unknown, -, "]
+    }
+    assert codex(OLD, [called.replace("TOOL", "update_plan")])?.is_empty()
+}
+
 test "Codex: how a command of an older log ended" {
     for (printed, exit, output) in [
         ("{\"output\":\"no\",\"metadata\":{\"exit_code\":1}}", "1", "no"),
