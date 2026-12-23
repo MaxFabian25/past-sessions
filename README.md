@@ -162,7 +162,7 @@ Each line of `--json` has the fields below. Those that don't apply are left out.
 
 ## Reading the logs
 
-`past` reads the logs afresh each time, on up to 8 processor cores, and holds a small part of them in memory. Searching 1.5 GB of logs took about 0.4 seconds and 20 MB of memory. It picks out the lines that can match before it reads them as JSON, and it unpacks the logs that Codex has packed.
+`past` reads the logs afresh each time, on up to 8 processor cores, and holds a small part of them in memory. Searching 1.6 GB of logs took about 0.3 seconds and 20 MB of memory. It picks out the lines that can match before it reads them as JSON, and it unpacks the logs that Codex has packed.
 
 Both apps may change their formats. When a line with your text has a form that `past` doesn't know, `past` names that line instead of leaving it out silently.
 

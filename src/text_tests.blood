@@ -26,6 +26,7 @@ test "clean text can't drive a terminal" {
     assert clean("a\x1b]8;;http://x\x1b\\b", true) == "ab"
     assert clean("a\x07b\u{202E}c\u{9b}d\u{200B}e\u{2028}f", true) == "abcdef"
     assert clean("a\x1b[0 qb", true) == "ab"
+    assert clean("a\x1béb\x1b\x1b[31mc", true) == "aébc"
     assert clean("  a \n\t b\r\n", true) == "a b"
     assert clean("a\n  b\r\n", false) == "a\n  b\n"
     assert clean("ends in \x1b", true) == "ends in"
