@@ -169,12 +169,12 @@ describe("logs that aren't whole", () => {
 
   test("an unknown record with the text is named", () => {
     const home = homeWith([
-      log(`${typed("hello")}\n{"type":"brand-new","text":"the pool"}\n`),
+      log(`${typed("hello")}\n{"type":"brand\\nnew","text":"the pool"}\n`),
     ]);
     const { exitCode, stderr } = run(home, ["said", "pool"]);
     expect([exitCode, stderr]).toEqual([
       1,
-      `past: line 2 of ${home}/${log("").path} has your text in a record of the unknown type 'brand-new'\n`,
+      `past: line 2 of ${home}/${log("").path} has your text in a record of the unknown type 'brand new'\n`,
     ]);
     expect(run(home, ["said", "hello"]).stderr).toBe("");
   });
@@ -203,6 +203,10 @@ describe("logs that aren't whole", () => {
     ]);
     fs.mkdirSync(
       path.join(home, ".claude/projects/-home-ada-web/folder.jsonl"),
+    );
+    fs.symlinkSync(
+      "deleted.jsonl",
+      path.join(home, ".claude/projects/-home-ada-web/link.jsonl"),
     );
     const { exitCode, stderr } = run(home, ["said", "pool"]);
     expect([exitCode, stderr.split("\n").length]).toEqual([2, 2]);
@@ -507,6 +511,7 @@ describe("what a person sees", () => {
       ["said", ""],
       ["found", "x"],
       ["said", "pool", "--since", "soon"],
+      ["said", "pool", "--since", "999999d"],
       ["said", "pool", "--limit", "0"],
       ["said", "pool", "--limit", "1001"],
       ["touched"],

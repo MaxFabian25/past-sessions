@@ -24,7 +24,8 @@ test "the run of a needle leaves out what JSON escapes" {
 test "clean text can't drive a terminal" {
     assert clean("\x1b[31mred\x1b[0m and \x1b]0;title\x07plain", true) == "red and plain"
     assert clean("a\x1b]8;;http://x\x1b\\b", true) == "ab"
-    assert clean("a\x07b\u{202E}c\u{9b}d\u{200B}e", true) == "abcde"
+    assert clean("a\x07b\u{202E}c\u{9b}d\u{200B}e\u{2028}f", true) == "abcdef"
+    assert clean("a\x1b[0 qb", true) == "ab"
     assert clean("  a \n\t b\r\n", true) == "a b"
     assert clean("a\n  b\r\n", false) == "a\n  b\n"
     assert clean("ends in \x1b", true) == "ends in"
@@ -34,6 +35,7 @@ test "clean text can't drive a terminal" {
 test "an excerpt keeps the match and says what it left out" {
     assert excerpt("short text", 6) == "short text"
     assert excerpt("two\nlines", 4) == "two lines"
+    assert excerpt("three\nmore\nlines", 6) == "three more lines"
     let long = ""
     for i in 0..100 { long.push("word$i ") }
     let at = long.find("word50")?
@@ -49,8 +51,15 @@ test "an excerpt keeps the match and says what it left out" {
     assert excerpt(wide, 3000).char_count() <= EXCERPT + 2
 }
 
+test "the head of a text ends with a whole word, unless all of it fits" {
+    assert head("ab cd", 5) == "ab cd"
+    assert head("ab cde", 5) == "ab"
+    assert head("abcdef", 5) == "abcde"
+}
+
 test "a word is quoted for the shell" {
     assert quoted("/home/ada/payments-api") == "/home/ada/payments-api"
+    assert quoted("a@b:c%d,e=f+g_h-ø") == "a@b:c%d,e=f+g_h-ø"
     assert quoted("/home/ada/my work") == "'/home/ada/my work'"
     assert quoted("a'; rm -r ~") == "'a'\\''; rm -r ~'"
     assert quoted("$(id)") == "'$(id)'"

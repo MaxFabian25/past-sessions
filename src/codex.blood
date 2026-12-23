@@ -65,10 +65,13 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
     }
     if kind.is_empty() || is_silent(kind) { return }
     if ordinal >= 0 && ordinal.to_u64() < log.own_from { return }
+    if kind != "event_msg" && kind != "response_item" {
+        log.strange.push(kind.clone())
+        return
+    }
     let .Some(p) = past.json.field(top, "payload")? else { return }
     if kind == "event_msg" { event(p, number, time, want, mut log)? }
-    else if kind == "response_item" { if !log.items && want.ran() || !log.items && want.touched() { call(p, number, time, want, mut log)? } }
-    else { log.strange.push(kind.clone()) }
+    else if !log.items && (want.ran() || want.touched()) { call(p, number, time, want, mut log)? }
 }
 
 fn add(move what: past.entry.What, number: u64, time: str, mut log: past.entry.Log) {
