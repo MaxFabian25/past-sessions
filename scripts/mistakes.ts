@@ -34,6 +34,8 @@ const SWAPS: ReadonlyArray<readonly [RegExp, string]> = [
 interface Mistake {
   readonly file: string;
   readonly line: number;
+  /** The whole file without the mistake. */
+  readonly text: string;
   readonly before: string;
   readonly after: string;
 }
@@ -52,7 +54,7 @@ function places(): Array<Mistake> {
         for (const m of code.matchAll(pattern)) {
           const after =
             before.slice(0, m.index) + by + before.slice(m.index + m[0].length);
-          out.push({ file, line: i, before, after });
+          out.push({ file, line: i, text, before, after });
         }
     }
   }
@@ -95,12 +97,11 @@ const judge = Effect.fn("judge")(function* (folder: string) {
 
 const attempt = Effect.fn("attempt")(function* (folder: string, m: Mistake) {
   const file = path.join(folder, "src", m.file);
-  const whole = fs.readFileSync(path.join(ROOT, "src", m.file), "utf8");
-  const lines = whole.split("\n");
+  const lines = m.text.split("\n");
   lines[m.line] = m.after;
   fs.writeFileSync(file, lines.join("\n"));
   const outcome = yield* judge(folder);
-  fs.writeFileSync(file, whole);
+  fs.writeFileSync(file, m.text);
   return outcome;
 });
 
