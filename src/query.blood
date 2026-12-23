@@ -56,8 +56,7 @@ fn named(text: str, path: str, below: bool) -> Option<u64> {
         while !text.is_char_boundary(from) { from += 1 }
         if at > 0 {
             let before = bytes[at - 1]
-            let dots = before == '.' && !(path.starts_with("/"))
-            if is_name_byte(before) || dots || (before == '/' && !below && !is_here(bytes, at)) { continue }
+            if is_name_byte(before) || before == '.' || (before == '/' && !below && !is_here(bytes, at)) { continue }
         }
         let end = at + path.len()
         if !folder && end < bytes.len() {
