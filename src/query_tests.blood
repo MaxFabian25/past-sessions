@@ -11,6 +11,7 @@ test "a command names a file by any end of its path" {
     assert named_in("pool.ts", "code --goto pool.ts:12")
     assert named_in("pool.ts", "Look at pool.ts.")
     assert named_in("POOL.ts", "cat Pool.TS")
+    assert named_in("é.ts", "cat xé.ts É.ts")
     assert named_in("src/", "ls src/ && true")
     assert named_in("src/", "cat src/a/b.ts")
 }
@@ -20,6 +21,7 @@ test "a command that names another file is no match" {
     assert !named_in("pool.ts", "cat src/pool.tsx")
     assert !named_in("pool.ts", "cat pool.ts.bak")
     assert !named_in("pool.ts", "cat my-pool.ts")
+    assert !named_in("é.ts", "cat xé.ts")
     assert !named_in("src/pool.ts", "cat lib/pool.ts")
     assert !named_in("/home/ada/web/src/pool.ts", "cat /srv/src/pool.ts")
     assert !named_in("/home/ada/web/src/pool.ts", "cat old/src/pool.ts")

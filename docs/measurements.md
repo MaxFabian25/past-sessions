@@ -27,7 +27,19 @@ The random logs hold lines that were cut off, unknown records, old and new forma
 
 ## Planted mistakes
 
-MISTAKES
+`scripts/mistakes.ts` puts one mistake at a time into a copy of the source, such as `<` for `<=` or `||` for `&&`, and runs all tests on the copy. 228 mistakes at random places were tried, in four sets with the seeds 1 to 4.
+
+| Result                  | First run of each set | With the tests added since |
+| ----------------------- | --------------------- | -------------------------- |
+| Refused by the compiler | 45                    | 47                         |
+| Noticed by a test       | 136                   | 158                        |
+| Not noticed             | 47                    | 23                         |
+
+The first run says more about places that nobody has tried, because the later tests were written with its results at hand. The sets shifted a little when the source changed.
+
+The 23 were read one by one. 18 change no answer, only the way to it. The other 5 are small: a line break in the name of a folder would split a note (3), a space would be lost after a stray escape character (1), and a command of exactly 8,000 bytes would be marked as cut (1).
+
+This work also found a fault in the program. A Codex record of an unknown type was skipped without a note when it had no `payload`. It is now named like the others.
 
 ## Times
 

@@ -70,7 +70,12 @@ const run = (cwd: string, command: ReadonlyArray<string>, limit: number) =>
   Effect.promise(async () => {
     const child = Bun.spawn(["timeout", "-k", "5", String(limit), ...command], {
       cwd,
-      env: { ...process.env, PAST: path.join(cwd, "past") },
+      env: {
+        ...process.env,
+        PAST: path.join(cwd, "past"),
+        // Tests that stop at the first failure leave their folders behind. These go with the copies.
+        TMPDIR: path.dirname(cwd),
+      },
       stdout: "pipe",
       stderr: "pipe",
       signal: seconds(limit + 20),
