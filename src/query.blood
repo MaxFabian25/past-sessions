@@ -1,0 +1,137 @@
+/// What a search is after, and whether an entry of a log is it.
+namespace past.query
+
+/// The file or folder that `past touched` asks about.
+pub struct Place {
+    /// In lower case, without `./` at the start. A folder ends with a slash.
+    path: str
+    /// The last part of the path, which every way of writing it contains.
+    name: str
+    whole: bool
+}
+
+pub fn Place.new(typed: str, here: str) -> Place {
+    let folder = typed.ends_with("/")
+    let climbs = typed == ".." || typed == "." || typed.starts_with("../") || typed.contains("/../")
+    let path = if climbs { std.path.normalize(std.path.join(here, typed)) } else { std.path.normalize(typed) }
+    if folder && !path.ends_with("/") { path.push("/") }
+    let lower = std.text.lower(path)
+    let bare = lower.trim_matches("/")
+    let name = match (try bare.rfind("/")).ok() { .Some(at) => bare[at + 1..].clone(), .None => bare.clone() }
+    Place { whole: lower.starts_with("/"), path: lower.clone(), name }
+}
+
+/// Whether the log means this place by `file`, when the session's folder is `folder`.
+pub fn Place.is_file(p: Place, file: str, folder: str) -> bool {
+    if file.is_empty() { return false }
+    let full = std.text.lower(if file.starts_with("/") { file.clone() } else { std.path.join(folder, file) })
+    let folder_asked = p.path.ends_with("/")
+    if p.whole { return if folder_asked { full.starts_with(p.path) } else { full == p.path } }
+    let end = "/${p.path}"
+    if folder_asked { full.contains(end) } else { full.ends_with(end) }
+}
+
+/// Where `command` names this place, or `.None`.
+pub fn Place.in_command(p: Place, command: str, folder: str) -> Option<u64> {
+    let lower = std.text.lower(command)
+    if lower.len() != command.len() { lower = std.text.ascii_lower_str(command) }
+    if named(lower, p.path, !p.whole) is .Some(at) { return .Some(at) }
+    if !p.whole { return .None }
+    // A command can name a file from the session's folder on.
+    let root = std.text.lower(folder)
+    if !root.ends_with("/") { root.push("/") }
+    if root.len() < p.path.len() && p.path.starts_with(root) { named(lower, p.path[root.len()..], false) } else { .None }
+}
+
+fn is_name_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' || b == '-' || b >= 128 }
+
+/// Where `path` stands in `text` as a path of its own, and not as a part of a longer name. `below` allows folders
+/// before it.
+fn named(text: str, path: str, below: bool) -> Option<u64> {
+    let bytes: [u8] = text
+    let folder = path.ends_with("/")
+    let from: u64 = 0
+    while (try text.find_from(path, from)).ok() is .Some(at) {
+        from = at + 1
+        while !text.is_char_boundary(from) { from += 1 }
+        if at > 0 {
+            let before = bytes[at - 1]
+            let dots = before == '.' && !(path.starts_with("/"))
+            if is_name_byte(before) || dots || (before == '/' && !below && !is_here(bytes, at)) { continue }
+        }
+        let end = at + path.len()
+        if !folder && end < bytes.len() {
+            let after = bytes[end]
+            if is_name_byte(after) || (after == '.' && end + 1 < bytes.len() && is_name_byte(bytes[end + 1])) { continue }
+        }
+        return .Some(at)
+    }
+    .None
+}
+
+/// Whether the slash before `at` belongs to `./`.
+fn is_here(bytes: [u8], at: u64) -> bool {
+    at >= 2 && bytes[at - 2] == '.' && (at == 2 || !(is_name_byte(bytes[at - 3]) || bytes[at - 3] == '.' || bytes[at - 3] == '/'))
+}
+
+pub struct Query {
+    pub want: past.entry.Want
+    /// All of these have to occur.
+    pub needles: Vec<past.text.Needle>
+    pub place: Option<Place>
+    /// Also look in what commands printed.
+    pub output: bool = false
+    pub failed: bool = false
+    /// Nothing before this time, written like the times in the logs. Empty for no limit.
+    pub since: str = ""
+    /// Only sessions whose folder has this in its path. Empty for all.
+    pub project: str = ""
+}
+
+/// The text that a line needs to have for a match, as far as that can be said without reading it as JSON. Empty when
+/// every line has to be read.
+pub fn Query.mark(q: Query) -> str {
+    let mark = ""
+    if q.place is .Some(p) { return past.text.Needle.new(p.name, true).run }
+    for n in q.needles { if n.run.len() > mark.len() { mark = n.run.clone() } }
+    mark
+}
+
+fn has_all(needles: Vec<past.text.Needle>, text: str) -> bool {
+    for n in needles { if n.find(text) is .None { return false } }
+    true
+}
+
+fn first(needles: Vec<past.text.Needle>, text: str) -> u64 {
+    if needles.is_empty() { 0 } else { needles[0].find(text) ?? 0 }
+}
+
+/// Where in an entry the match is.
+@derive(Copy)
+pub enum Match { InText { at: u64 }, InOutput { at: u64 }, Whole }
+
+pub fn Query.fits(q: Query, e: past.entry.Entry, folder: str) -> Option<Match> {
+    if e.time < q.since { return .None }
+    match e.what {
+        .Said { text, .. } => if has_all(q.needles, text) { .Some(.InText(first(q.needles, text))) } else { .None },
+        .Ran { command, ending, output } => {
+            if q.failed && !(ending.result is .Failed) { return .None }
+            if has_all(q.needles, command) { return .Some(.InText(first(q.needles, command))) }
+            if q.output && has_all(q.needles, output) { .Some(.InOutput(first(q.needles, output))) } else { .None }
+        }
+        .Touched { file, how, command } => {
+            let .Some(p) = q.place else { return .Some(.Whole) }
+            if how is .InCommand { return match p.in_command(command, folder) { .Some(at) => .Some(.InText(at)), .None => .None } }
+            if p.is_file(file, folder) { .Some(.Whole) } else { .None }
+        }
+    }
+}
+
+/// Whether a command is worth waiting for, before its end is known.
+pub fn Query.may_fit(q: Query, what: past.entry.What, folder: str) -> bool {
+    match what {
+        .Ran { command, .. } => q.output || has_all(q.needles, command),
+        .Touched { file, .. } => match q.place { .Some(p) => p.is_file(file, folder), .None => true },
+        .Said { .. } => true,
+    }
+}

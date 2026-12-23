@@ -1,0 +1,190 @@
+/// Finding words in text without regard to case, and making text from a log safe to print.
+namespace past.text
+
+/// One text to look for. `folded` is in lower case, and `run` is its longest part that every JSON writer leaves as it is.
+pub struct Needle {
+    pub folded: str
+    pub run: str
+    pub ascii: bool
+}
+
+/// Bytes that some JSON writer escapes: quotes, backslashes and controls always, and `/ < > & '` in a few libraries.
+fn is_plain(b: u8) -> bool {
+    b >= ' ' && b < 127 && b != '"' && b != '\\' && b != '/' && b != '<' && b != '>' && b != '&' && b != '\''
+}
+
+/// The longest part of `folded` that stands in a JSON string byte for byte. Without `spaces` it also ends at a space,
+/// for text that a log may keep as a list of words.
+fn longest_run(folded: str, spaces: bool) -> str {
+    let bytes: [u8] = folded
+    let best_from: u64 = 0
+    let best: u64 = 0
+    let from: u64 = 0
+    for i in 0..bytes.len() + 1 {
+        let inside = i < bytes.len() && is_plain(bytes[i]) && (spaces || bytes[i] != ' ')
+        if !inside {
+            if i - from > best {
+                best = i - from
+                best_from = from
+            }
+            from = i + 1
+        }
+    }
+    folded[best_from..best_from + best].clone()
+}
+
+pub fn Needle.new(text: str, spaces: bool) -> Needle {
+    let ascii = text.is_ascii()
+    let folded = if ascii { std.text.ascii_lower_str(text) } else { fold(text) }
+    Needle { run: longest_run(folded, spaces), folded, ascii }
+}
+
+fn fold(text: str) -> str {
+    let out = ""
+    for c in text.chars() { out.push_char(std.text.fold_char(c)) }
+    out
+}
+
+/// Where `needle` first occurs in `text`, or `.None`.
+pub fn Needle.find(needle: Needle, text: str) -> Option<u64> {
+    if needle.ascii { return (try std.text.find_fold_from(text, needle.folded, 0)).ok() }
+    let at: u64 = 0
+    while at < text.len() {
+        if starts_folded(text, at, needle.folded) { return .Some(at) }
+        at += std.text.decode_char(text, at).len
+    }
+    .None
+}
+
+fn starts_folded(text: str, from: u64, folded: str) -> bool {
+    let at = from
+    let k: u64 = 0
+    while k < folded.len() {
+        if at >= text.len() { return false }
+        let have = std.text.decode_char(text, at)
+        let want = std.text.decode_char(folded, k)
+        if std.text.fold_char(have.c) != want.c { return false }
+        at += have.len
+        k += want.len
+    }
+    true
+}
+
+/// Whether a terminal could act on `c` instead of showing it: control characters, and those that turn the direction
+/// of the text around.
+fn is_control(c: u32) -> bool {
+    c < 32 || (c >= 127 && c < 160) || (c >= 0x200B && c <= 0x200F) || (c >= 0x2028 && c <= 0x202E)
+        || (c >= 0x2060 && c <= 0x2069) || c == 0xFEFF
+}
+
+/// The end of the terminal sequence that starts with the ESC at `at`, such as the colour in `ESC [ 3 1 m`.
+fn after_escape(text: str, at: u64) -> u64 {
+    let bytes: [u8] = text
+    let i = at + 1
+    if i >= bytes.len() { return i }
+    let kind = bytes[i]
+    if kind == '[' {
+        i += 1
+        while i < bytes.len() && bytes[i] >= 0x20 && bytes[i] < 0x40 { i += 1 }
+        return if i < bytes.len() && bytes[i] >= 0x40 && bytes[i] < 0x7f { i + 1 } else { i }
+    }
+    if kind == ']' {
+        i += 1
+        while i < bytes.len() && bytes[i] != 7 && bytes[i] != 27 && bytes[i] != '\n' { i += 1 }
+        if i < bytes.len() && bytes[i] == 7 { return i + 1 }
+        return if i + 1 < bytes.len() && bytes[i] == 27 && bytes[i + 1] == '\\' { i + 2 } else { i }
+    }
+    if kind >= 0x20 && kind < 0x7f { i + 1 } else { i }
+}
+
+/// `text` without anything that a terminal would act on. With `one_line`, each run of white space becomes a space.
+pub fn clean(text: str, one_line: bool) -> str {
+    let out = std.text.with_capacity(text.len())
+    let at: u64 = 0
+    let gap = false
+    while at < text.len() {
+        let next = std.text.decode_char(text, at)
+        let c: u32 = next.c
+        if c == 27 {
+            at = after_escape(text, at)
+            continue
+        }
+        at += next.len
+        let space = c == ' ' || c == '\n' || c == '\t' || c == '\r'
+        if space && one_line {
+            gap = true
+        } else if space {
+            if c != '\r' { out.push_char(next.c) }
+        } else if !is_control(c) {
+            if gap && out.len() > 0 { out.push(" ") }
+            gap = false
+            out.push_char(next.c)
+        }
+    }
+    out
+}
+
+/// How many characters an excerpt has at most, and how many of them come before the match.
+pub const EXCERPT: u64 = 160
+const BEFORE: u64 = 50
+
+/// One line of `text` around byte `at`, cut at spaces. An ellipsis stands for what is missing on either side.
+pub fn excerpt(text: str, at: u64) -> str {
+    // White space and controls shrink, so read a little more than an excerpt can show.
+    let from = text.floor_char_boundary(if at > BEFORE * 8 { at - BEFORE * 8 } else { 0 })
+    let to = text.floor_char_boundary(if text.len() - at > EXCERPT * 8 { at + EXCERPT * 8 } else { text.len() })
+    let left = clean(text[from..at], true)
+    let right = clean(text[at..to], true)
+    let kept_left = tail(left, BEFORE)
+    let joined = kept_left.clone()
+    let bytes: [u8] = text
+    if at > from && joined.len() > 0 && std.bytes.is_space(bytes[at - 1]) { joined.push(" ") }
+    joined.push(right)
+    let kept = head(joined, EXCERPT)
+    let out = ""
+    if from > 0 || kept_left.len() < left.len() { out.push("…") }
+    out.push(kept)
+    if to < text.len() || kept.len() < joined.len() { out.push("…") }
+    out
+}
+
+/// The first `most` characters of `text`, without the word that would be cut.
+fn head(text: str, most: u64) -> str {
+    let at: u64 = 0
+    let space: u64 = 0
+    for _ in 0..most {
+        if at >= text.len() { return text.clone() }
+        let next = std.text.decode_char(text, at)
+        let c: u32 = next.c
+        if c == ' ' { space = at }
+        at += next.len
+    }
+    if at >= text.len() { return text.clone() }
+    text[0..if space > 0 { space } else { at }]
+}
+
+/// The last `most` characters of `text`, without the word that would be cut.
+fn tail(text: str, most: u64) -> str {
+    let count = text.char_count()
+    if count <= most { return text.clone() }
+    let at: u64 = 0
+    for _ in 0..count - most { at += std.text.decode_char(text, at).len }
+    let bytes: [u8] = text
+    let space = std.bytes.find_byte(bytes, at, bytes.len(), ' ')
+    if space + 1 < text.len() { text[space + 1..text.len()] } else { text[at..text.len()] }
+}
+
+/// `word` as one word of a shell command.
+pub fn quoted(word: str) -> str {
+    let bytes: [u8] = word
+    let plain = bytes.len() > 0
+    for b in bytes {
+        if !(std.text.is_ascii_alnum(b) || b == '/' || b == '.' || b == '-' || b == '_' || b == '+' || b == ':'
+            || b == '@' || b == '%' || b == ',' || b == '=' || b >= 128) { plain = false }
+    }
+    if plain { return word.clone() }
+    let out = "'"
+    out.push(word.replace("'", "'\\''"))
+    out.push("'")
+    out
+}

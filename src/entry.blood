@@ -1,0 +1,105 @@
+/// What a log says that an agent or a person did.
+namespace past.entry
+
+@derive(Copy, Eq, std.Show)
+pub enum App { Claude, Codex }
+
+@derive(Copy, Eq, std.Show)
+pub enum Role {
+    /// The person.
+    You
+    Agent
+    /// The agent that gave a subagent its task.
+    LeadAgent
+}
+
+/// How a command ended. The apps don't always record an exit status.
+@derive(Copy, Eq, std.Show)
+pub enum Result {
+    Ok
+    Failed
+    /// It was left running, and the log doesn't say here how it ended.
+    Background
+    /// The log has no end for it, for example because the app was stopped.
+    Unknown
+}
+
+@derive(Copy, Eq, std.Show)
+pub struct Ending {
+    pub result: Result
+    pub exit: Option<i64>
+}
+
+pub const NO_ENDING: Ending = Ending { result: Result.Unknown, exit: Option<i64>.None }
+
+@derive(Copy, Eq, std.Show)
+pub enum How { Read, Changed, Created, Deleted, InCommand }
+
+pub enum What {
+    Said { role: Role, text: str }
+    Ran { command: str, ending: Ending, output: str }
+    /// `command` is the one that named the file, or empty.
+    Touched { file: str, how: How, command: str }
+}
+
+pub struct Entry {
+    /// The line of the log that it starts in.
+    pub line: u64
+    /// The time as the log has it, in UTC, such as `2026-12-02T14:40:00.000Z`.
+    pub time: str
+    pub what: What
+}
+
+/// Which entries a search is after. The readers leave out the work for the others.
+@derive(Copy, Eq, std.Show)
+pub enum Want { Said, Ran, Touched, All }
+
+pub fn Want.said(w: Want) -> bool { w is .Said | .All }
+pub fn Want.ran(w: Want) -> bool { w is .Ran | .All }
+pub fn Want.touched(w: Want) -> bool { w is .Touched | .All }
+
+/// Something an agent started whose end comes in a later line.
+pub struct Pending {
+    pub id: str
+    pub line: u64
+    pub time: str
+    pub what: What
+}
+
+/// What the lines of one log share.
+pub struct Log {
+    /// The folder the session started in. Empty until a line names it.
+    pub folder: str
+    /// Whether this is a subagent's log, so that its prompts come from another agent.
+    pub subagent: bool
+    pub pending: Vec<Pending>
+    pub found: Vec<Entry>
+    /// Codex: whether files, messages and commands come as finished items. Its older logs have them in other events.
+    pub items: bool = false
+    /// Codex: records before this one were copied from the session that started this one.
+    pub own_from: u64 = 0
+    /// Record types that this program doesn't know, in the lines it was given.
+    pub strange: Vec<str>
+}
+
+pub fn Log.new(subagent: bool) -> Log {
+    Log { folder: "", subagent, pending: [], found: [], strange: [] }
+}
+
+/// How many commands wait for their end at a time. An agent starts a few at once. This keeps a log with many that
+/// never ended from slowing the search.
+const MOST_PENDING: u64 = 64
+
+pub fn Log.wait(mut log: Log, move p: Pending) {
+    if log.pending.len() >= MOST_PENDING {
+        let oldest = log.pending.try_remove(0)
+        if move oldest is .Some(p) { log.found.push(Entry { line: p.line, time: p.time, what: p.what }) }
+    }
+    log.pending.push(p)
+}
+
+/// Everything that never ended, at the end of a log.
+pub fn Log.settle(mut log: Log) {
+    let rest = std.mem.replace(mut log.pending, [])
+    for p in move rest { log.found.push(Entry { line: p.line, time: p.time, what: p.what }) }
+}

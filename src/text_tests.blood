@@ -1,0 +1,58 @@
+namespace past.text
+
+fn found(text: str, needle: str) -> Option<u64> { Needle.new(needle, true).find(text) }
+
+test "a needle is found whatever its case" {
+    assert found("Raise the POOL limit", "pool") == .Some(10)
+    assert found("raise the pool limit", "PoOl L") == .Some(10)
+    assert found("raise", "raised") == .None
+    assert found("På ØRESUND", "øresund") == .Some(4)
+    assert found("på øresund", "ØRESUND") == .Some(4)
+    assert found("ΣΊΣΥΦΟΣ", "σίσυφος") == .Some(0)
+    assert found("ab", "") == .Some(0)
+}
+
+test "the run of a needle leaves out what JSON escapes" {
+    assert Needle.new("say \"Hello there\" now", true).run == "hello there"
+    assert Needle.new("bun run deploy", false).run == "deploy"
+    assert Needle.new("bun run deploy", true).run == "bun run deploy"
+    assert Needle.new("src/pool.ts", true).run == "pool.ts"
+    assert Needle.new("ø", true).run == ""
+    assert Needle.new("blåbærgrød", true).run == "rgr"
+}
+
+test "clean text can't drive a terminal" {
+    assert clean("\x1b[31mred\x1b[0m and \x1b]0;title\x07plain", true) == "red and plain"
+    assert clean("a\x1b]8;;http://x\x1b\\b", true) == "ab"
+    assert clean("a\x07b\u{202E}c\u{9b}d\u{200B}e", true) == "abcde"
+    assert clean("  a \n\t b\r\n", true) == "a b"
+    assert clean("a\n  b\r\n", false) == "a\n  b\n"
+    assert clean("ends in \x1b", true) == "ends in"
+    assert clean("ends in \x1b[3", true) == "ends in"
+}
+
+test "an excerpt keeps the match and says what it left out" {
+    assert excerpt("short text", 6) == "short text"
+    assert excerpt("two\nlines", 4) == "two lines"
+    let long = ""
+    for i in 0..100 { long.push("word$i ") }
+    let at = long.find("word50")?
+    let cut = excerpt(long, at)
+    assert cut.contains("word50")
+    assert cut.starts_with("…word4")
+    assert cut.ends_with("…")
+    assert cut.char_count() <= EXCERPT + 2
+    let one_word = "a".repeat(5000)
+    assert excerpt(one_word, 2500).contains("aaa")
+    assert excerpt(one_word, 0).char_count() == EXCERPT + 1
+    let wide = "æ".repeat(3000)
+    assert excerpt(wide, 3000).char_count() <= EXCERPT + 2
+}
+
+test "a word is quoted for the shell" {
+    assert quoted("/home/ada/payments-api") == "/home/ada/payments-api"
+    assert quoted("/home/ada/my work") == "'/home/ada/my work'"
+    assert quoted("a'; rm -r ~") == "'a'\\''; rm -r ~'"
+    assert quoted("$(id)") == "'$(id)'"
+    assert quoted("") == "''"
+}
