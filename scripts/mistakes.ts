@@ -1,6 +1,6 @@
 /**
  * Plants single mistakes in copies of the source and says which ones the tests don't notice:
- * `bun scripts/mistakes.ts COUNT [SEED] [WORKERS]`.
+ * `bun scripts/mistakes.ts COUNT [SEED] [WORKERS] [COMMIT]`. With a commit, only in lines that changed since then.
  */
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
@@ -40,8 +40,31 @@ interface Mistake {
   readonly after: string;
 }
 
-function places(): Array<Mistake> {
+/** The lines of each file in `src` that are new since `commit`, counted from 1. */
+function newLines(commit: string): ReadonlyMap<string, ReadonlySet<number>> {
+  const out = new Map<string, Set<number>>();
+  const { stdout } = Bun.spawnSync(
+    ["git", "diff", "--unified=0", commit, "--", "src"],
+    { cwd: ROOT },
+  );
+  let lines = new Set<number>();
+  for (const row of stdout.toString().split("\n")) {
+    const file = /^\+\+\+ b\/src\/(.*)$/.exec(row)?.[1];
+    if (file !== undefined) {
+      lines = new Set();
+      out.set(file, lines);
+    }
+    const [, from, count = "1"] =
+      /^@@ .* \+(\d+)(?:,(\d+))? @@/.exec(row) ?? [];
+    for (let i = 0; from !== undefined && i < Number(count); i++)
+      lines.add(Number(from) + i);
+  }
+  return out;
+}
+
+function places(commit: string | undefined): Array<Mistake> {
   const out: Array<Mistake> = [];
+  const changed = commit === undefined ? undefined : newLines(commit);
   const files = fs
     .readdirSync(path.join(ROOT, "src"))
     .filter((f) => f.endsWith(".blood") && !f.endsWith("_tests.blood"));
@@ -49,6 +72,8 @@ function places(): Array<Mistake> {
     const text = fs.readFileSync(path.join(ROOT, "src", file), "utf8");
     for (const [i, before] of text.split("\n").entries()) {
       if (/^\s*(\/\/|@)/.test(before)) continue;
+      if (changed !== undefined && changed.get(file)?.has(i + 1) !== true)
+        continue;
       const code = before.split(" // ")[0] ?? "";
       for (const [pattern, by] of SWAPS)
         for (const m of code.matchAll(pattern)) {
@@ -111,9 +136,10 @@ const attempt = Effect.fn("attempt")(function* (folder: string, m: Mistake) {
 });
 
 const program = Effect.gen(function* () {
-  const [count = "40", seed = "1", workers = "4"] = process.argv.slice(2);
+  const [count = "40", seed = "1", workers = "4", commit] =
+    process.argv.slice(2);
   const random = randomFrom(Number(seed));
-  const all = places();
+  const all = places(commit);
   const chosen = all
     .map((m) => [random(), m] as const)
     .toSorted(([a], [b]) => a - b)

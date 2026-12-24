@@ -5,8 +5,8 @@
 ```console
 $ past ran deploy staging
 payments-api · Codex · Release version 2.4 to staging.
-  01a19c3e-77aa:12  2026-12-02 15:42  ok      bun run deploy --to staging
-  01a19c3e-77aa:7   2026-12-02 15:40  exit 1  bun run deploy --to staging
+  01a19c3e-77aa:14  2026-12-02 15:42  ok      bun run deploy --to staging
+  01a19c3e-77aa:8   2026-12-02 15:40  exit 1  bun run deploy --to staging
   open again: cd /home/ada/payments-api && codex resume 01a19c3e-77aa-7d10-8f52-6b1d0c9e4f20
 
 2 matches in 1 of 4 sessions.
@@ -47,7 +47,7 @@ payments-api · Claude Code · Keep the connection pool small
 ```console
 $ past touched src/pool.ts
 payments-api · Codex · The connection pool warning is back. Look at src/pool.ts.
-  01a1b8f0-2c4d:10  2026-12-14 17:06  in a command  2×  rg -n 'max:' src/pool.ts
+  01a1b8f0-2c4d:11  2026-12-14 17:06  in a command  2×  rg -n 'max:' src/pool.ts
   open again: cd /home/ada/payments-api && codex resume 01a1b8f0-2c4d-7e31-9a77-5e6f7a8b9c10
 
 payments-api · Claude Code · Keep the connection pool small
@@ -78,7 +78,7 @@ On Linux, for example:
 curl -fLO https://github.com/MaxFabian25/past-sessions/releases/latest/download/past-linux-x64.tar.gz
 curl -fLO https://github.com/MaxFabian25/past-sessions/releases/latest/download/SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
-tar -xzf past-linux-x64.tar.gz
+tar -xzf past-linux-x64.tar.gz past
 install -D past ~/.local/bin/past
 ```
 
@@ -88,7 +88,7 @@ On a Mac:
 curl -fLO https://github.com/MaxFabian25/past-sessions/releases/latest/download/past-macos-arm64.tar.gz
 curl -fLO https://github.com/MaxFabian25/past-sessions/releases/latest/download/SHA256SUMS
 shasum -a 256 --check --ignore-missing SHA256SUMS
-tar -xzf past-macos-arm64.tar.gz
+tar -xzf past-macos-arm64.tar.gz past
 mkdir -p ~/.local/bin && mv past ~/.local/bin/
 ```
 

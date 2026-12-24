@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import * as path from "node:path";
 import { Console, Effect } from "effect";
-import { argumentsOf, keysOf, run } from "./compare.ts";
+import { argumentsOf, keysOf, run, typedOf } from "./compare.ts";
 import { answer, keyOf, readEach } from "./oracle.ts";
 import type { Question } from "./oracle.ts";
 
@@ -29,8 +29,7 @@ const QUESTIONS: ReadonlyArray<Question> = [
 /** The same logs under another home folder, as links, without those that are still being written. */
 function settled(home: string, to: string) {
   const before = Date.now() - 600_000;
-  let bytes = 0;
-  let count = 0;
+  const logs: Array<{ readonly link: string; readonly size: number }> = [];
   for (const root of [
     ".claude/projects",
     ".codex/sessions",
@@ -48,18 +47,29 @@ function settled(home: string, to: string) {
       const link = path.join(to, root, name);
       fs.mkdirSync(path.dirname(link), { recursive: true });
       fs.symlinkSync(path.join(folder, name), link);
-      bytes += about.size;
-      count += 1;
+      logs.push({ link, size: about.size });
     }
   }
-  return { bytes, count };
+  return logs;
 }
+
+/** Whether the app has added to the log since then, or deleted it. */
+const isOther = ({
+  link,
+  size,
+}: {
+  readonly link: string;
+  readonly size: number;
+}) => fs.statSync(link, { throwIfNoEntry: false })?.size !== size;
 
 const program = Effect.gen(function* () {
   const home = fs.mkdtempSync(path.join(tmpdir(), "past-real-"));
   yield* Effect.gen(function* () {
-    const { bytes, count } = settled(process.argv[2] ?? homedir(), home);
-    yield* Console.log(`${String(count)} logs, ${(bytes / 1e6).toFixed(0)} MB`);
+    const logs = settled(process.argv[2] ?? homedir(), home);
+    const bytes = logs.reduce((sum, { size }) => sum + size, 0);
+    yield* Console.log(
+      `${String(logs.length)} logs, ${(bytes / 1e6).toFixed(0)} MB`,
+    );
     const wanted = QUESTIONS.map(() => new Array<string>());
     readEach(home, (session) => {
       for (const [i, q] of QUESTIONS.entries())
@@ -68,7 +78,7 @@ const program = Effect.gen(function* () {
     let different = 0;
     for (const [i, q] of QUESTIONS.entries()) {
       const want = wanted[i] ?? [];
-      const words = argumentsOf(q).slice(0, -3);
+      const words = typedOf(q);
       const said =
         /^(\d+) match/.exec(
           run(home, words).stdout.split("\n").at(-2) ?? "",
@@ -95,6 +105,11 @@ const program = Effect.gen(function* () {
         ? "No difference."
         : `${String(different)} questions differ.`,
     );
+    const changed = logs.filter(isOther).length;
+    if (changed > 0)
+      yield* Console.log(
+        `${String(changed)} logs changed or went away meanwhile, which can be the reason. Run it again.`,
+      );
     if (different > 0) process.exitCode = 1;
   }).pipe(
     Effect.ensuring(

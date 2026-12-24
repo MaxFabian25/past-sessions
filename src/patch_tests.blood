@@ -1,0 +1,22 @@
+namespace past.patch
+
+fn told(patch: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in changes(patch) { out.push("${std.text.show(c.how)} ${c.file}") }
+    out
+}
+
+test "the files of a patch" {
+    let patch = "*** Begin Patch\n*** Add File: a b.ts\n+*** Add File: no.ts\n*** Delete File: c.ts\n*** Update File: d.ts\n*** Move to: e.ts\n@@\n-x\n+y\n*** End Patch"
+    assert told(patch) == ["How.Created a b.ts", "How.Deleted c.ts", "How.Changed d.ts", "How.Created e.ts"]
+}
+
+test "a patch that changes a patch" {
+    // These are lines of the file, because each has a space, a plus or a minus before it.
+    let lines = " *** Add File: no.ts\n-*** Delete File: no.ts\n+*** Update File: no.ts\n *** Move to: no.ts"
+    assert told("*** Update File: notes.md\n@@\n$lines\n*** Add File: b.ts\n+x") == ["How.Changed notes.md", "How.Created b.ts"]
+}
+
+test "spaces around a header, and the ends of lines from Windows" {
+    assert told("  *** Add File: a.ts  \n+x\n *** Delete File: b.ts\r\n*** Update File: c.ts\r\n@@") == ["How.Created a.ts", "How.Deleted b.ts", "How.Changed c.ts"]
+}

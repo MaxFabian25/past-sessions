@@ -1,6 +1,7 @@
 /** Made-up logs with random content, to compare the program with the simple reader in `oracle.ts`. */
-import { render } from "./made-up-logs.ts";
+import { render, VERSIONS } from "./made-up-logs.ts";
 import type { LogFile, Step, Story } from "./made-up-logs.ts";
+import type { Question, Session } from "./oracle.ts";
 
 /** Numbers from 0 up to 1 that are the same for the same seed. */
 export function randomFrom(seed: number): () => number {
@@ -63,6 +64,8 @@ const FILES = [
   "ærlig.ts",
   "a b/pool.ts",
   "pool.ts",
+  "100% done #1.png",
+  "it's.ts",
 ];
 const FOLDERS = [
   "/home/ada/payments-api",
@@ -111,7 +114,67 @@ export const PLACES: ReadonlyArray<string> = [
   "/pool.ts",
   "home/ada/",
   "nothing.rs",
+  "./src/pool.ts",
+  "100% done #1.png",
+  "../website/src/pool.ts",
+  "../payments-api/",
+  "./",
+  "..",
 ];
+/** The folder in which the person asks. */
+const HERE = "/home/ada/website";
+
+const picker =
+  (random: () => number) =>
+  <A>(list: ReadonlyArray<A>, fallback: A): A =>
+    list[Math.floor(random() * list.length)] ?? fallback;
+
+/**
+ * Questions with phrases from what the simple reader found. The program puts some texts together from several fields,
+ * and a phrase can run from one into the next.
+ */
+export function phrases(
+  sessions: ReadonlyArray<Session>,
+  seed: number,
+  count: number,
+): Array<Question> {
+  const random = randomFrom(seed);
+  const pick = picker(random);
+  const messages = sessions.flatMap((s) => s.messages.map((m) => m.text));
+  const commands = sessions.flatMap((s) => s.commands.map((c) => c.command));
+  const outputs = sessions.flatMap((s) => s.commands.map((c) => c.output));
+  const files = sessions.flatMap((s) => s.touches.map((touch) => touch.file));
+  const part = (text: string) => {
+    const letters = Array.from(text.replaceAll("\0", ""));
+    const from = Math.floor(random() * letters.length);
+    // Most of these places are around white space and signs, where fields meet.
+    const near = letters.findIndex((c, i) => i >= from && /[\s:-]/.test(c));
+    const start = near < 0 || random() < 0.3 ? from : Math.max(0, near - 4);
+    return letters.slice(start, start + 1 + Math.floor(random() * 14)).join("");
+  };
+  const place = (file: string) => {
+    const names = file.split("/");
+    const kept = names.slice(Math.floor(random() * names.length)).join("/");
+    if (random() < 0.7 || !kept.includes("/")) return kept;
+    return kept.slice(0, kept.lastIndexOf("/") + 1);
+  };
+  return Array.from({ length: count }, (): Question => {
+    const kind = random();
+    if (kind < 0.5) return { said: [part(pick(messages, "a"))] };
+    if (kind < 0.7) return { ran: [part(pick(commands, "a"))] };
+    if (kind < 0.8) return { ran: [part(pick(outputs, "a"))], output: true };
+    return { touched: place(pick(files, "/a")), here: HERE };
+  }).filter((q) =>
+    [...(q.said ?? q.ran ?? []), q.touched ?? "a"].every(
+      (text) => text.trim() !== "",
+    ),
+  );
+}
+
+/** `PLACES` as questions, some of which count from a folder. */
+export const placeQuestions: ReadonlyArray<Question> = PLACES.map(
+  (touched) => ({ touched, here: HERE }),
+);
 
 const hex = (random: () => number, length: number) =>
   Array.from({ length }, () => Math.floor(random() * 16).toString(16)).join("");
@@ -129,8 +192,7 @@ function rewritten(line: string, random: () => number): string {
 }
 
 function steps(random: () => number, folder: string): Array<Step> {
-  const pick = <A>(list: ReadonlyArray<A>, fallback: A): A =>
-    list[Math.floor(random() * list.length)] ?? fallback;
+  const pick = picker(random);
   const phrase = (most: number) =>
     Array.from({ length: 1 + Math.floor(random() * most) }, () =>
       pick(WORDS, "a"),
@@ -145,22 +207,61 @@ function steps(random: () => number, folder: string): Array<Step> {
     if (kind < 0.8) return `ls ./src/pool.ts ../${pick(FILES, "pool.ts")}`;
     return phrase(6);
   };
+  const REFUSERS = ["person", "hook", "rule", "app"] as const;
+  const run = (): Step => {
+    const end = random();
+    return {
+      run: command(),
+      prints: phrase(8),
+      ...(random() < 0.3 ? { complains: phrase(4) } : {}),
+      ...(end < 0.1 ? {} : { exit: end < 0.6 ? 0 : Math.floor(end * 200) }),
+      ...(end > 0.6 && end < 0.65 ? { fine: true } : {}),
+      ...(end > 0.95 ? { background: true } : {}),
+      ...(end > 0.88 && end < 0.95 ? { refused: pick(REFUSERS, "app") } : {}),
+    };
+  };
+  /** Forms that logs have less often. */
+  const odd = (): Step => {
+    const kind = random();
+    if (kind < 0.15)
+      return {
+        slash: `/${pick(["review", "deploy"], "review")}`,
+        ...(random() < 0.8 ? { args: phrase(4) } : {}),
+      };
+    if (kind < 0.35)
+      return {
+        asks: phrase(6),
+        options: Array.from(
+          { length: 1 + Math.floor(random() * 3) },
+          (): readonly [string, string?] =>
+            random() < 0.6 ? [phrase(2), phrase(4)] : [phrase(2)],
+        ),
+        ...(random() < 0.7 ? { answer: phrase(3) } : {}),
+      };
+    if (kind < 0.42) return { plans: phrase(9) };
+    if (kind < 0.55)
+      return {
+        byHand: command(),
+        ...(random() < 0.8 ? { prints: phrase(5) } : {}),
+        ...(random() < 0.4 ? { complains: phrase(3) } : {}),
+      };
+    if (kind < 0.62) return { monitors: command() };
+    if (kind < 0.7) return { deletes: file() };
+    if (kind < 0.78) return { edits: file(), renamed: file() };
+    if (kind < 0.84) return { edits: file(), fails: true };
+    if (kind < 0.92) return { views: file(), fails: random() < 0.3 };
+    return { goes: pick([folder, `${folder}/src`, "/srv/elsewhere"], folder) };
+  };
   return Array.from({ length: Math.floor(random() * 40) }, (): Step => {
     const kind = random();
-    if (kind < 0.15) return { you: phrase(12), queued: random() < 0.2 };
-    if (kind < 0.35) return { agent: phrase(30) };
-    if (kind < 0.4) return { thinks: phrase(5) };
-    if (kind < 0.65) {
-      const end = random();
-      return {
-        run: command(),
-        prints: phrase(8),
-        ...(end < 0.1 ? {} : { exit: end < 0.6 ? 0 : Math.floor(end * 200) }),
-        ...(end > 0.95 ? { background: true } : {}),
-      };
-    }
-    if (kind < 0.75) return { edits: file(), to: phrase(4) };
-    if (kind < 0.82) return { writes: file(), to: phrase(4) };
+    if (kind < 0.03) return { you: [phrase(5), phrase(5)] };
+    if (kind < 0.12) return { you: phrase(12), queued: random() < 0.2 };
+    if (kind < 0.27) return { agent: phrase(30) };
+    if (kind < 0.3) return { thinks: phrase(5) };
+    if (kind < 0.45) return odd();
+    if (kind < 0.67) return run();
+    if (kind < 0.76) return { edits: file(), to: phrase(4) };
+    if (kind < 0.83) return { writes: file(), to: phrase(4) };
     if (kind < 0.9) return { reads: file(), prints: phrase(4) };
     if (kind < 0.94)
       return {
@@ -186,6 +287,9 @@ function steps(random: () => number, folder: string): Array<Step> {
           "{}",
           '{"type":7}',
           '{"type":"user","message":[1,{"text":"deploy"}]}',
+          '{"type":"event_msg","payload":{"type":"brand_new","text":"deploy"}}',
+          '{"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{deploy"}}',
+          '{"type":"assistant","message":{"content":[{"type":"brand_new","text":"deploy"}]}}',
         ],
         "",
       ),
@@ -202,15 +306,14 @@ export function randomLogs(seed: number): Array<LogFile> {
   let last = "";
   const count = 4 + Math.floor(random() * 10);
   for (let i = 0; i < count; i++) {
-    const app =
-      (["claude", "claude", "codex", "codex-legacy"] as const)[
-        Math.floor(random() * 4)
-      ] ?? "claude";
+    const app = random() < 0.4 ? "claude" : "codex";
+    const version = picker(random)(VERSIONS, "0.180");
     const folder = FOLDERS[Math.floor(random() * FOLDERS.length)] ?? "/";
     const id = `${hex(random, 8)}-${hex(random, 4)}-4${hex(random, 3)}-8${hex(random, 3)}-${hex(random, 12)}`;
     const isSubagent = last !== "" && random() < 0.2;
     const story: Story = {
       app,
+      version,
       id: app === "claude" && isSubagent ? hex(random, 17) : id,
       folder,
       ...(random() < 0.5 ? { title: `Title ${String(i)}` } : {}),

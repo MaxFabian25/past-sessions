@@ -20,20 +20,10 @@ pub struct Hit {
 /// How much of a message or a command a match keeps.
 const KEPT: u64 = 8000
 
-/// Something that could hide a match from the reader of the results.
-pub enum Note {
-    Unreadable { why: str }
-    TooLong
-    /// The line isn't whole.
-    Broken
-    /// A record type that this program doesn't know.
-    Strange { kind: str }
-}
-
 pub struct Remark {
     pub file: u64
     pub line: u64
-    pub note: Note
+    pub note: past.logs.Note
 }
 
 /// A log that was searched.
@@ -102,6 +92,8 @@ struct State {
     rows: Vec<Hit>
     /// The session's folder isn't one that was asked for.
     elsewhere: bool = false
+    /// Every line can be a match, because the session's folder is in the one that was asked for.
+    every: bool = false
     /// Where in the piece the ends of the pending commands are.
     waits: Vec<Wait>
 }
@@ -114,39 +106,29 @@ fn one(
     mut room: past.reader.Room, mut mine: Tally,
 ) needs { std.sys.Fs } {
     let file = files[index]
-    let path = file.path.clone()
-    let compressed = file.compressed
     let mark = q.mark()
-    for attempt in 0..2 {
-        let s = State { log: past.entry.Log.new(!file.parent.is_empty()), hits: [], remarks: [], places: Map.new(), rows: [], waits: [] }
-        let read = try past.reader.read(path, compressed, mut room) { bytes, line =>
-            piece(bytes, line, index, file, q, mark, known, limit, mut s)
-            !s.elsewhere
-        }
-        match move read {
-            .Ok(long) => for line in long { s.remarks.push(Remark { file: index, line, note: .TooLong }) },
-            .Err(problem) => {
-                if problem is .Unreadable { kind } && kind is .NotFound {
-                    // Codex may just have packed or unpacked it.
-                    if file.app is .Codex && attempt == 0 {
-                        path = if compressed { path[0..path.len() - 4].clone() } else { "$path.zst" }
-                        compressed = !compressed
-                        continue
-                    }
-                    return
-                }
-                s.remarks.push(Remark { file: index, line: 0, note: .Unreadable(problem.message()) })
-            }
-        }
-        s.log.settle()
-        take(index, q, limit, mut s)
-        if s.elsewhere || (!q.project.is_empty() && s.log.folder.is_empty()) { return }
-        for row in move s.rows { s.hits.insert_top_k(row, limit, newer) }
-        for hit in move s.hits { mine.hits.insert_top_k(hit, limit, newer) }
-        for r in move s.remarks { mine.remarks.push(r) }
-        mine.searched.push(Searched { file: index, parent: s.log.parent.clone(), matches: s.matches })
-        return
+    let s = State { log: past.entry.Log.new(!file.parent.is_empty()), hits: [], remarks: [], places: Map.new(), rows: [], waits: [] }
+    let read = try file.read(mut room) { bytes, line =>
+        piece(bytes, line, index, file, q, mark, known, limit, mut s)
+        !s.elsewhere
     }
+    match read {
+        .Ok(long) => for line in long { s.remarks.push(Remark { file: index, line, note: .TooLong }) },
+        .Err(problem) => {
+            // Claude Code deletes old logs, and that can happen during a search.
+            if problem.is_gone() { return }
+            s.remarks.push(Remark { file: index, line: 0, note: .Unreadable(problem.message()) })
+        }
+    }
+    s.log.settle()
+    take(index, q, limit, mut s)
+    if s.elsewhere { return }
+    for r in move s.remarks { mine.remarks.push(r) }
+    // Nobody can say whether a log without a folder belongs to the project, so its notes count and its matches don't.
+    if !q.project.is_empty() && s.log.folder.is_empty() { return }
+    for row in move s.rows { s.hits.insert_top_k(row, limit, newer) }
+    for hit in move s.hits { mine.hits.insert_top_k(hit, limit, newer) }
+    mine.searched.push(Searched { file: index, parent: s.log.parent.clone(), matches: s.matches })
 }
 
 /// Searches a piece of whole lines, of which the first has the number `first`.
@@ -160,8 +142,7 @@ fn piece(
     let next = if mark.is_empty() { 0 } else { past.seek.find(bytes, 0, mark) }
     look_for_ends(bytes, 0, mut s)
     while at < n && !s.elsewhere {
-        // The output of a command stands beside its text only in Codex's newer logs.
-        let every = mark.is_empty() || s.log.folder.is_empty() || (q.output && !s.log.items) || line == 1
+        let every = mark.is_empty() || line == 1 || s.every || s.log.folder.is_empty() || is_spread(q, file, s.log)
         let place = if every { at } else { next }
         if !every { for w in s.waits { place = std.num.min(place, w.place) } }
         if place >= n { return }
@@ -177,6 +158,12 @@ fn piece(
             look_for_ends(bytes, at, mut s)
         }
     }
+}
+
+/// Whether the parts of one match stand in several lines of this log. The output of a command is beside the command only
+/// in Codex's newer logs, and the older ones name a file from a folder on that another line has.
+fn is_spread(q: past.query.Query, file: past.logs.File, log: past.entry.Log) -> bool {
+    !log.items && (q.output || (q.want.touched() && file.app is .Codex))
 }
 
 /// Finds the next line from `at` on for each command whose end is still to come.
@@ -209,13 +196,16 @@ fn row(
         s.log.found.clear()
         if !last && q.may_be_in(line) { s.remarks.push(Remark { file: index, line: number, note: .Broken }) }
     }
-    if unknown && !s.log.folder.is_empty() && !q.is_in_project(s.log.folder) { s.elsewhere = true }
+    if unknown && !s.log.folder.is_empty() {
+        s.elsewhere = !q.is_in_project(s.log.folder)
+        s.every = q.needs_all_of(s.log.folder)
+    }
     if !s.log.strange.is_empty() {
         if q.may_be_in(line) { s.remarks.push(Remark { file: index, line: number, note: .Strange(s.log.strange[0].clone()) }) }
         s.log.strange.clear()
     }
     let folder = s.log.folder.clone()
-    s.log.pending.retain { p => q.may_fit(p.what, folder) }
+    s.log.pending.retain { p => p.what.any { what => q.may_fit(what, folder) } }
 }
 
 fn entries(line: [u8], number: u64, file: past.logs.File, want: past.entry.Want, known: Set<str>, mut log: past.entry.Log) fails { std.json.Bad } {

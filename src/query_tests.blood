@@ -19,6 +19,8 @@ test "a command names a file by any end of its path" {
 test "the place of a file in a command counts from the command as it was written" {
     let command = "cat ȺȺ bær.ts \u{212A}"
     assert Place.new("bær.ts", "/").in_command(command, "/") == .Some(command.find("bær.ts")?)
+    assert Place.new("ⱥ.ts", "/").in_command("cat Ⱥ.ts", "/") == .Some(4)
+    assert Place.new("/w/ⱥ.ts", "/").in_command("ls ȺȺẞẞ Ⱥ.ts", "/w") is .Some(_)
 }
 
 test "a command that names another file is no match" {
@@ -53,4 +55,22 @@ test "a logged file is matched from the end of its path" {
     assert !is_file("/src/pool.ts", "/home/ada/web/src/pool.ts")
     assert !is_file("rc/", "/home/ada/web/src/a/pool.ts")
     assert !is_file("pool.ts", "")
+    assert is_file("/home/ada/lib/pool.ts", "../lib/pool.ts")
+    assert is_file("BÆR.ts", "/home/ada/web/bær.ts")
+}
+
+test "a folder can be the one that the person is in, or one above" {
+    for typed in [".", "./", "../web/", "../web/.", "src/..", "/home/ada/web/", "/home/ada/web/src/.."] {
+        assert is_file(typed, "src/pool.ts")
+        assert !is_file(typed, "/home/ada/website/pool.ts")
+    }
+    for typed in ["..", "../", "/home/ada/"] { assert is_file(typed, "/home/ada/website/pool.ts") }
+    assert is_file("/", "/etc/hosts")
+    // Without the slash it is a file.
+    assert !is_file("../web", "/home/ada/web/pool.ts")
+}
+
+test "every line of a session is read when its whole folder is asked for" {
+    let all_of = [("web/", true), ("/home/ada/", true), ("/", true), ("./", true), ("src/", false), ("web", false), ("/srv/", false)]
+    for (typed, all) in all_of { assert Place.new(typed, "/home/ada/web").has_all_of("/home/ada/web") == all }
 }

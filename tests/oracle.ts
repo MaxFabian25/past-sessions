@@ -1,9 +1,11 @@
 /**
- * A second reader of the same logs, to check the program's answers against. It was written from the README and is as
- * simple as it can be: it reads whole files, parses every line and looks through all entries.
+ * A second reader of the same logs, to check the program's answers against. It was written from the README, and its part
+ * for the older logs of Codex from Codex's source. It is as simple as it can be: it reads whole files, parses every line
+ * and looks through all entries.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { zstdDecompressSync } from "node:zlib";
 
 export interface Found {
@@ -24,6 +26,8 @@ export interface Question {
   readonly said?: ReadonlyArray<string>;
   readonly ran?: ReadonlyArray<string>;
   readonly touched?: string;
+  /** The folder that the person is in. The root when it is absent. */
+  readonly here?: string;
   readonly failed?: boolean;
   readonly output?: boolean;
   readonly project?: string;
@@ -125,6 +129,17 @@ function rows(bytes: Uint8Array): Array<Row> {
   return out;
 }
 
+/** The texts that aren't empty, with `between` between them. */
+const joined = (between: string, texts: ReadonlyArray<string>) =>
+  texts.filter((text) => text !== "").join(between);
+
+/** What a tool says about a command that never ran. */
+const REFUSED =
+  /^(The user doesn't want to (proceed with this tool use|take this action right now)|PreToolUse:|Permission to use |Permission for this action|<tool_use_error>)/;
+/** What a tool says about a command that goes on. */
+const GOES_ON =
+  /^(Command running in background with ID: |Command was manually backgrounded|Command did not complete within its |Monitor started \()/;
+
 const byApp = (kind: string) => kind !== "" && kind !== "human";
 
 function claude(
@@ -158,15 +173,28 @@ function claude(
       start.startsWith("<command-message>")
     ) {
       const args = /<command-args>([^]*?)(?:<\/command-args>|$)/.exec(start);
-      return [command?.[1]?.trim() ?? "", args?.[1]?.trim() ?? ""]
-        .filter((s) => s !== "")
-        .join(" ");
+      return joined(" ", [command?.[1]?.trim() ?? "", args?.[1]?.trim() ?? ""]);
     }
-    return /^(<local-command-|<task-notification|\[Request interrupted by user)/.test(
+    return /^(<local-command-|<task-notification|<bash-|\[Request interrupted by user)/.test(
       start,
     )
       ? ""
       : text;
+  };
+  /** A command that the person ran, whose output is still to come. */
+  let byHand: { readonly row: Row; readonly command: string } | undefined;
+  const handOver = (printed: string | undefined) => {
+    if (byHand === undefined) return;
+    const { row, command } = byHand;
+    byHand = undefined;
+    if (command === "") return;
+    commands.push({
+      line: row.line,
+      time: row.json.get("timestamp").text,
+      command,
+      result: printed === undefined ? "unknown" : "ended",
+      output: printed ?? "",
+    });
   };
   /** Each tool's end, by the ID of its call. */
   const ends = new Map<string, { readonly row: Row; readonly block: Any }>();
@@ -199,6 +227,15 @@ function claude(
     }
     const content = json.get("message").get("content");
     if (type === "user") {
+      const text = content.message.trimStart();
+      const tag = (name: string) =>
+        text.split(`<${name}>`)[1]?.split(`</${name}>`)[0]?.trim() ?? "";
+      if (text.startsWith("<bash-input>")) {
+        handOver(undefined);
+        byHand = { row, command: tag("bash-input") };
+      }
+      if (text.startsWith("<bash-") && /<bash-std(out|err)>/.test(text))
+        handOver(joined("\n", [tag("bash-stdout"), tag("bash-stderr")]));
       if (!written)
         say(row, isSubagent ? "lead agent" : "you", typed(content.message));
       if (!content.list.some((b) => b.get("type").text === "tool_result"))
@@ -206,7 +243,7 @@ function claude(
       const result = json.get("toolUseResult");
       for (const [question, answer] of result.get("answers").fields)
         if (answer.message !== "")
-          say(row, "you", `${question}\n${answer.message}`);
+          say(row, "you", joined("\n", [question, answer.message]));
       const diff = result.get("bashEditDiff");
       const files = (key: string) =>
         diff
@@ -245,41 +282,50 @@ function claude(
           say(
             row,
             "agent",
-            [
+            joined("\n- ", [
               q.get("question").text,
-              ...q.get("options").list.map((o) => {
-                const more = o.get("description").text;
-                return `- ${o.get("label").text}${more === "" ? "" : `: ${more}`}`;
-              }),
-            ].join("\n"),
+              ...q
+                .get("options")
+                .list.map((o) =>
+                  joined(": ", [
+                    o.get("label").text,
+                    o.get("description").text,
+                  ]),
+                ),
+            ]),
           );
-      if (name === "Bash" || name === "PowerShell") {
+      const command = input.get("command").text;
+      if (["Bash", "PowerShell", "Monitor"].includes(name) && command !== "") {
         const printed = end?.block.get("content").message ?? "";
         const streams = [result.get("stdout").text, result.get("stderr").text]
           .filter((s) => s !== "")
           .join("\n");
         const status = /^Exit code (-?\d+)/.exec(printed)?.[1];
-        const inBackground = result.get("backgroundTaskId").text !== "";
-        const explained = result.get("returnCodeInterpretation").text !== "";
-        const exit = failed
-          ? status === undefined
-            ? undefined
-            : Number(status)
-          : end === undefined || inBackground || explained
-            ? undefined
-            : 0;
+        const state =
+          end === undefined
+            ? "unknown"
+            : failed
+              ? REFUSED.test(printed)
+                ? "refused"
+                : "failed"
+              : result.get("backgroundTaskId").text !== "" ||
+                  result.get("taskId").text !== "" ||
+                  GOES_ON.test(printed)
+                ? "background"
+                : "ok";
+        // The app calls some exit statuses fine, and leaves out the number.
+        const isExplained = result.get("returnCodeInterpretation").text !== "";
+        const exit =
+          state === "failed" && status !== undefined
+            ? Number(status)
+            : state === "ok" && !isExplained
+              ? 0
+              : undefined;
         commands.push({
           line: row.line,
           time,
-          command: input.get("command").text,
-          result:
-            end === undefined
-              ? "unknown"
-              : failed
-                ? "failed"
-                : inBackground
-                  ? "background"
-                  : "ok",
+          command,
+          result: state,
           ...(exit === undefined ? {} : { exit }),
           output:
             streams !== ""
@@ -307,6 +353,7 @@ function claude(
         });
     }
   }
+  handOver(undefined);
   return { id, folder, messages, commands, touches };
 }
 
@@ -323,25 +370,73 @@ function typedOut(words: ReadonlyArray<string>): string {
     .join(" ");
 }
 
+/**
+ * The files of a patch, by the grammar in Codex's `apply-patch/src/parser.rs`, which has these headers in all versions
+ * from 0.62 on. A header may have spaces around it, but not where an update's own lines start with a space.
+ */
+function patched(
+  patch: string,
+): Array<{ readonly file: string; readonly how: string }> {
+  const out: Array<{ readonly file: string; readonly how: string }> = [];
+  let last = "";
+  for (const line of patch.split("\n")) {
+    const header =
+      /^( *)\*\*\* (Add|Delete|Update|Move) (?:File|to): (.*)$/.exec(line);
+    if (header === null || (last === "Update" && header[1] !== "")) continue;
+    const [, , kind = "", file = ""] = header;
+    if (kind !== "Move") last = kind;
+    out.push({
+      file: file.trim(),
+      how: { Delete: "deleted", Update: "changed" }[kind] ?? "created",
+    });
+  }
+  return out;
+}
+
+/** Codex's `PathUri` is a URL of a file. */
+function pathOf(url: string): string {
+  try {
+    return url.startsWith("file:///") ? fileURLToPath(url) : url;
+  } catch {
+    return url;
+  }
+}
+
+/** The tools of Codex that run one command, and where their input has it. */
+const SHELLS = new Set([
+  "shell",
+  "shell_command",
+  "exec_command",
+  "container.exec",
+]);
+
 function codex(id: string, all: ReadonlyArray<Row>): Session {
   const meta =
     all.find((r) => r.line === 1)?.json.get("payload") ?? new Any(undefined);
   const items = meta.get("history_mode").text === "paginated";
-  const person =
-    meta.get("parent_thread_id").text === "" ? "you" : "lead agent";
+  const startedBy = meta.get("source").get("subagent");
+  const isSubagent =
+    startedBy.value !== undefined ||
+    !/^(-.*)?$/.test(meta.get("parent_thread_id").text);
+  const person = isSubagent ? "lead agent" : "you";
   const from = meta.get("subagent_history_start_ordinal").number ?? 0;
   const messages: Array<Message> = [];
   const commands: Array<Command> = [];
   const touches: Array<Touch> = [];
   const ends = new Map<string, string>();
+  /** Patches with an event of their own. */
+  const applied = new Set<string>();
   for (const { json } of all) {
     const p = json.get("payload");
     if (
-      p.get("type").text === "function_call_output" &&
+      /^(function|custom_tool)_call_output$/.test(p.get("type").text) &&
       !ends.has(p.get("call_id").text)
     )
       ends.set(p.get("call_id").text, p.get("output").message);
+    if (p.get("type").text === "patch_apply_end")
+      applied.add(p.get("call_id").text);
   }
+  let here = meta.get("cwd").text;
   for (const { line, json } of all) {
     if (line === 1 || (json.get("ordinal").number ?? Infinity) < from) continue;
     const time = json.get("timestamp").text;
@@ -372,23 +467,22 @@ function codex(id: string, all: ReadonlyArray<Row>): Session {
       if (kind === "AgentMessage") say("agent", item.get("content").message);
       if (kind === "Plan") say("agent", item.get("text").text);
       if (kind === "ImageView")
-        touches.push({ line, time, file: item.get("path").text, how: "read" });
+        touches.push({
+          line,
+          time,
+          file: pathOf(item.get("path").text),
+          how: "read",
+        });
       if (kind === "FileChange" && status !== "failed" && status !== "declined")
         patch(item.get("changes"));
       if (kind === "CommandExecution") {
-        const exit = item.get("exit_code").number;
-        const ended =
-          status === "failed" || status === "declined"
-            ? "failed"
-            : status === "completed"
-              ? "ok"
-              : "unknown";
+        // Codex gives a refused command the exit status -1, although it never ran.
+        const status = exitOf(item);
         commands.push({
           line,
           time,
           command: typedOut(item.get("command").list.map((w) => w.text)),
-          result: exit === undefined ? ended : exit === 0 ? "ok" : "failed",
-          ...(exit === undefined ? {} : { exit }),
+          ...status,
           output: item.get("aggregated_output").text,
         });
       }
@@ -400,31 +494,99 @@ function codex(id: string, all: ReadonlyArray<Row>): Session {
       if (type === "patch_apply_end" && p.get("success").value === true)
         patch(p.get("changes"));
     }
-    if (json.get("type").text !== "response_item" || type !== "function_call")
-      continue;
+    if (json.get("type").text === "turn_context" && p.get("cwd").text !== "")
+      here = p.get("cwd").text;
+    if (json.get("type").text !== "response_item") continue;
+    const call = p.get("call_id").text;
+    const printed = ends.get(call);
+    const run = (command: string) => {
+      if (command !== "")
+        commands.push({ line, time, command, ...oldEnd(printed) });
+    };
+    const apply = (input: string) => {
+      const isDone = printed === undefined || oldEnd(printed).result === "ok";
+      if (!applied.has(call) && isDone)
+        for (const { file, how } of patched(input))
+          touches.push({ line, time, file: path.resolve(here, file), how });
+    };
+    const name = p.get("name").text;
+    if (type === "message") {
+      // `core/src/user_shell_command.rs`: what the person ran with `!`.
+      const own =
+        /^<user_shell_command>\n<command>\n([^]*?)\n<\/command>\n<result>\n([^]*)\n<\/result>/.exec(
+          p.get("content").message,
+        );
+      if (own !== null)
+        commands.push({
+          line,
+          time,
+          command: own[1] ?? "",
+          ...oldEnd(own[2] ?? ""),
+        });
+    }
+    if (type === "local_shell_call")
+      run(
+        typedOut(
+          p
+            .get("action")
+            .get("command")
+            .list.map((w) => w.text),
+        ),
+      );
+    if (type === "custom_tool_call") {
+      const input = p.get("input").text;
+      if (name === "apply_patch") apply(input);
+      if (name === "exec" && /(exec|shell)_command/.test(input)) run(input);
+    }
+    if (type !== "function_call") continue;
+    const input = parsed(p.get("arguments").text);
+    if (SHELLS.has(name))
+      run(
+        [
+          typedOut(input.get("command").list.map((w) => w.text)),
+          input.get("command").text,
+          input.get("cmd").text,
+        ].find((c) => c !== "") ?? "",
+      );
+    if (name === "apply_patch") apply(input.get("input").text);
+    // The end is the picture, or one of two texts: that it worked, in the first versions, or why it didn't.
     if (
-      !["shell", "shell_command", "exec_command", "container.exec"].includes(
-        p.get("name").text,
-      )
+      name === "view_image" &&
+      /^(attached local image path)?$/.test(printed ?? "")
     )
-      continue;
-    const input = new Any(JSON.parse(p.get("arguments").text));
-    const command = [
-      typedOut(input.get("command").list.map((w) => w.text)),
-      input.get("command").text,
-      input.get("cmd").text,
-    ].find((c) => c !== "");
-    if (command === undefined) continue;
-    commands.push({
-      line,
-      time,
-      command,
-      ...oldEnd(ends.get(p.get("call_id").text)),
-    });
+      touches.push({
+        line,
+        time,
+        file: path.resolve(here, input.get("path").text),
+        how: "read",
+      });
   }
   return { id, folder: meta.get("cwd").text, messages, commands, touches };
 }
 
+const STATUS = new Map([
+  ["declined", "refused"],
+  ["failed", "failed"],
+  ["completed", "ok"],
+]);
+
+function exitOf(item: Any): Pick<Command, "result" | "exit"> {
+  const result = STATUS.get(item.get("status").text) ?? "unknown";
+  const exit = item.get("exit_code").number;
+  if (exit === undefined || result === "refused") return { result };
+  return { result: exit === 0 ? "ok" : "failed", exit };
+}
+
+/** The input of a tool. A model wrote it, so it can be broken. */
+function parsed(text: string): Any {
+  try {
+    return new Any(JSON.parse(text));
+  } catch {
+    return new Any(undefined);
+  }
+}
+
+/** The end of a tool, in the words of `format_exec_output_for_model` and of the tools in `core/src/tools`. */
 function oldEnd(
   printed: string | undefined,
 ): Pick<Command, "result" | "exit" | "output"> {
@@ -433,14 +595,10 @@ function oldEnd(
     result: exit === 0 ? "ok" : "failed",
     exit,
   });
-  try {
-    const both = new Any(JSON.parse(printed));
-    const exit = both.get("metadata").get("exit_code").number;
-    if (exit !== undefined)
-      return { ...ended(exit), output: both.get("output").text };
-  } catch {
-    // One of the plain forms.
-  }
+  const both = parsed(printed);
+  const exit = both.get("metadata").get("exit_code").number;
+  if (exit !== undefined)
+    return { ...ended(exit), output: both.get("output").text };
   const cut = printed.indexOf("\nOutput:\n");
   const head = cut < 0 ? printed : printed.slice(0, cut);
   const output = cut < 0 ? printed : printed.slice(cut + 9);
@@ -448,10 +606,16 @@ function oldEnd(
     head,
   )?.[1];
   if (status !== undefined) return { ...ended(Number(status)), output };
+  const states = [
+    [
+      /Process running with session ID|^Script running with cell ID/,
+      "background",
+    ],
+    [/^Script failed/, "failed"],
+    [/rejected by user/, "refused"],
+  ] as const;
   return {
-    result: head.includes("Process running with session ID")
-      ? "background"
-      : "unknown",
+    result: states.find(([pattern]) => pattern.test(head))?.[1] ?? "ended",
     output,
   };
 }
@@ -505,14 +669,21 @@ export function readAll(home: string): Array<Session> {
   return out;
 }
 
-/** Without regard to case. With letters outside ASCII, only then do those count too. */
+/**
+ * Each letter in its small form. A letter from outside ASCII whose small form is in ASCII, such as the Kelvin sign, is a
+ * letter of its own.
+ */
+const lower = (text: string) =>
+  text
+    .replaceAll(/[A-Z]+/g, (letters) => letters.toLowerCase())
+    .replaceAll(/[^\0-\x7f]/gu, (c) => {
+      const small = c.toLowerCase();
+      return /^[^\0-\x7f]$/u.test(small) ? small : c;
+    });
+
+/** Without regard to case. The small sigma has two forms. */
 function has(text: string, word: string): boolean {
-  if (/^[\0-\x7f]*$/.test(word)) {
-    const lower = (s: string) => s.replaceAll(/[A-Z]/g, (c) => c.toLowerCase());
-    return lower(text).includes(lower(word));
-  }
-  const fold = (s: string) =>
-    s.replaceAll(/./gsu, (c) => c.toLowerCase().replace("ς", "σ"));
+  const fold = (s: string) => lower(s).replaceAll("ς", "σ");
   return fold(text).includes(fold(word));
 }
 
@@ -520,24 +691,35 @@ const NAME = String.raw`A-Za-z0-9_\-\u0080-\u{10ffff}`;
 const quoted = (text: string) =>
   text.replaceAll(/[$()*+./?[\\\]^{|}]/g, String.raw`\$&`);
 
+/** What the person asked for. A path that starts with `./` alone or `../` counts from the folder that they are in. */
+function placeOf(typed: string, here: string): string {
+  const isFolder = /(^|\/)\.{0,2}$/.test(typed);
+  const plain = path.posix.normalize(typed).replace(/(?<=.)\/$/, "");
+  const place = /^\.\.?(\/|$)/.test(plain)
+    ? path.posix.resolve(here, plain)
+    : plain;
+  return lower(isFolder && place !== "/" ? `${place}/` : place);
+}
+
 function namedIn(command: string, file: string, folder: string): boolean {
   const end = file.endsWith("/") ? "" : `(?![${NAME}]|\\.[${NAME}])`;
+  const text = lower(command);
   const match = (before: string, name: string) =>
-    new RegExp(`${before}${quoted(name)}${end}`, "iu").test(command);
+    new RegExp(`${before}${quoted(name)}${end}`, "u").test(text);
   if (!file.startsWith("/")) return match(`(?<![${NAME}.])`, file);
   if (match(`(?<![${NAME}./])`, file)) return true;
-  if (!file.toLowerCase().startsWith(`${folder.toLowerCase()}/`)) return false;
-  const rest = file.slice(folder.length + 1);
+  const root = lower(folder);
+  if (!file.startsWith(`${root}/`)) return false;
+  const rest = file.slice(root.length + 1);
   return (
     rest !== "" &&
     (match(`(?<![${NAME}./])`, rest) || match(`(?<![${NAME}./])\\./`, rest))
   );
 }
 
-function isFile(logged: string, file: string, folder: string): boolean {
-  const full = path.resolve(folder, logged).toLowerCase();
-  const asked = file.toLowerCase();
+function isFile(logged: string, asked: string, folder: string): boolean {
   if (logged === "") return false;
+  const full = lower(path.resolve(folder, logged));
   if (asked.startsWith("/"))
     return asked.endsWith("/") ? full.startsWith(asked) : full === asked;
   return asked.endsWith("/")
@@ -580,8 +762,8 @@ export function answer(
         )
           out.push({ session: s.id, ...c });
       }
-    const file = q.touched;
-    if (file === undefined) continue;
+    if (q.touched === undefined) continue;
+    const file = placeOf(q.touched, q.here ?? "/");
     const groups = new Map<string, Array<Found>>();
     const add = (key: string, found: Found) => {
       groups.set(key, [...(groups.get(key) ?? []), found]);

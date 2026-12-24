@@ -1,0 +1,41 @@
+/// Writes the results to standard output, and notes to standard error.
+namespace past.out
+
+/// Standard output, as long as something can be written there.
+pub struct Out {
+    /// Nothing more gets there. Either the reader has enough, as after `past ran git | head -1`, or `problem` says why.
+    pub closed: bool = false
+    priv problem: str = ""
+}
+
+pub fn Out.new() -> Out { Out {} }
+
+pub fn Out.say(mut out: Out, text: str) needs { std.sys.Stdio } {
+    if out.closed { return }
+    try { out.closed = !std.sys.Stdio.write_out_or_broken_pipe(text)? } catch { e => {
+        out.closed = true
+        out.problem = e.kind.message()
+    } }
+}
+
+/// The exit status: `status`, unless the results didn't all get out.
+pub fn Out.end(out: Out, status: u8) -> u8 needs { std.sys.Stdio } {
+    if !out.problem.is_empty() {
+        note("can't write the results: ${out.problem}")
+        return 2
+    }
+    if out.closed { 0 } else { status }
+}
+
+/// Every note goes through here, because names of files and texts from logs can hold anything.
+pub fn note(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("past: ${past.text.clean(text, true)}") }
+
+/// How many notes of one kind are written out.
+const MOST_NOTES: u64 = 3
+
+pub fn notes(all: Vec<str>) needs { std.sys.Stdio } {
+    for k in 0..std.num.min(all.len(), MOST_NOTES) { note(all[k]) }
+    if all.len() > MOST_NOTES { note("and ${counted(all.len() - MOST_NOTES, "more note", "more notes")} like these") }
+}
+
+pub fn counted(n: u64, one: str, more: str) -> str { if n == 1 { "1 $one" } else { "$n $more" } }

@@ -5,41 +5,51 @@ namespace past.query
 pub struct Place {
     /// In lower case, without `./` at the start. A folder ends with a slash.
     path: str
-    /// The last part of the path, which every way of writing it contains.
-    name: str
+    /// The part of its name that a line needs to have. Every way of writing the path has the name in it.
+    run: str
     whole: bool
 }
 
+/// The part of `path` after its last slash.
+fn last_of(path: str) -> str {
+    match (try path.rfind("/")).ok() { .Some(at) => path[at + 1..].clone(), .None => path.clone() }
+}
+
 pub fn Place.new(typed: str, here: str) -> Place {
-    let folder = typed.ends_with("/")
-    let climbs = typed == ".." || typed == "." || typed.starts_with("../") || typed.contains("/../")
-    let path = if climbs { std.path.normalize(std.path.join(here, typed)) } else { std.path.normalize(typed) }
+    let end = last_of(typed)
+    let folder = end.is_empty() || end == "." || end == ".."
+    let path = std.path.normalize(typed)
+    // These count from the folder that the person is in. All others are the end of a path.
+    if path == "." || path == ".." || path.starts_with("../") { path = std.path.normalize(std.path.join(here, path)) }
     if folder && !path.ends_with("/") { path.push("/") }
-    let lower = std.text.lower(path)
-    let bare = lower.trim_matches("/")
-    let name = match (try bare.rfind("/")).ok() { .Some(at) => bare[at + 1..].clone(), .None => bare.clone() }
-    Place { whole: lower.starts_with("/"), path: lower.clone(), name }
+    let lower = past.text.lower(path)
+    Place { whole: lower.starts_with("/"), run: past.text.run_of_name(last_of(lower.trim_matches("/"))), path: lower.clone() }
 }
 
 /// Whether the log means this place by `file`, when the session's folder is `folder`.
 pub fn Place.is_file(p: Place, file: str, folder: str) -> bool {
     if file.is_empty() { return false }
-    let full = std.text.lower(if file.starts_with("/") { file.clone() } else { std.path.join(folder, file) })
+    let full = past.text.lower(std.path.normalize(if file.starts_with("/") { file.clone() } else { std.path.join(folder, file) }))
     let folder_asked = p.path.ends_with("/")
     if p.whole { return if folder_asked { full.starts_with(p.path) } else { full == p.path } }
     let end = "/${p.path}"
     if folder_asked { full.contains(end) } else { full.ends_with(end) }
 }
 
+/// Whether everything in `folder` is a match. A line can name a file from the session's folder on, so it needs no word of
+/// the question then.
+fn Place.has_all_of(p: Place, folder: str) -> bool { p.path.ends_with("/") && p.is_file("a", folder) }
+
 /// Where `command` names this place, or `.None`.
 pub fn Place.in_command(p: Place, command: str, folder: str) -> Option<u64> {
-    let lower = past.text.lower_in_place(command)
-    if named(lower, p.path, !p.whole) is .Some(at) { return .Some(at) }
+    let lower = past.text.lower(command)
+    if named(lower, p.path, !p.whole) is .Some(at) { return .Some(past.text.before_lower(command, at)) }
     if !p.whole { return .None }
     // A command can name a file from the session's folder on.
-    let root = std.text.lower(folder)
+    let root = past.text.lower(folder)
     if !root.ends_with("/") { root.push("/") }
-    if root.len() < p.path.len() && p.path.starts_with(root) { named(lower, p.path[root.len()..], false) } else { .None }
+    if root.len() >= p.path.len() || !p.path.starts_with(root) { return .None }
+    match named(lower, p.path[root.len()..], false) { .Some(at) => .Some(past.text.before_lower(command, at)), .None => .None }
 }
 
 fn is_name_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' || b == '-' || b >= 128 }
@@ -89,11 +99,14 @@ pub struct Query {
 /// The text that a line needs to have for a match, as far as that can be said without reading it as JSON. Empty when
 /// every line has to be read.
 pub fn Query.mark(q: Query) -> str {
+    if q.place is .Some(p) { return p.run.clone() }
     let mark = ""
-    if q.place is .Some(p) { return past.text.Needle.new(p.name, true).run }
     for n in q.needles { if n.run.len() > mark.len() { mark = n.run.clone() } }
     mark
 }
+
+/// Whether a line of a session in `folder` can be a match without `mark`.
+pub fn Query.needs_all_of(q: Query, folder: str) -> bool { q.place is .Some(p) && p.has_all_of(folder) }
 
 fn has_all(needles: Vec<past.text.Needle>, text: str) -> bool {
     for n in needles { if n.find(text) is .None { return false } }
@@ -134,9 +147,9 @@ pub fn Query.may_fit(q: Query, what: past.entry.What, folder: str) -> bool {
     }
 }
 
-/// Whether a line that can't be read as a record has all the words that a match needs.
+/// Whether a line that can't be read as a record can hold a match, as far as its bytes tell.
 pub fn Query.may_be_in(q: Query, line: [u8]) -> bool {
-    if q.place is .Some(p) { return past.seek.find(line, 0, past.text.Needle.new(p.name, true).run) < line.len() }
+    if q.place is .Some(p) { return p.run.is_empty() || past.seek.find(line, 0, p.run) < line.len() }
     for n in q.needles { if !n.run.is_empty() && past.seek.find(line, 0, n.run) == line.len() { return false } }
     true
 }

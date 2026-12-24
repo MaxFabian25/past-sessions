@@ -5,11 +5,17 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { argumentsOf, compare, keysOf, PROGRAM, run } from "./compare.ts";
 import { example, writeFiles } from "./example.ts";
-import { render } from "./made-up-logs.ts";
-import type { LogFile, Step, Story } from "./made-up-logs.ts";
+import { render, VERSIONS } from "./made-up-logs.ts";
+import type { LogFile, Step, Story, Version } from "./made-up-logs.ts";
 import { readAll } from "./oracle.ts";
 import type { Question } from "./oracle.ts";
-import { PLACES, randomFrom, randomLogs, TEXTS } from "./random-logs.ts";
+import {
+  phrases,
+  placeQuestions,
+  randomFrom,
+  randomLogs,
+  TEXTS,
+} from "./random-logs.ts";
 
 let root = "";
 beforeAll(() => {
@@ -18,6 +24,9 @@ beforeAll(() => {
 afterAll(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+/** Those that this computer has. */
+const SHELLS = ["bash", "zsh"].filter((shell) => Bun.which(shell) !== null);
 
 let homes = 0;
 function homeWith(files: ReadonlyArray<LogFile>): string {
@@ -66,7 +75,7 @@ describe("the answers are those of a simple reader", () => {
       { ran: words, output: true },
       { ran: words, output: true, failed: true },
     ]),
-    ...PLACES.map((touched) => ({ touched })),
+    ...placeQuestions,
     { ran: [], project: "web" },
     { ran: [], failed: true },
     { ran: [], since: "2026-11-25T00:00:00.000Z" },
@@ -78,7 +87,7 @@ describe("the answers are those of a simple reader", () => {
       const home = homeWith(randomLogs(seed));
       const sessions = readAll(home);
       let matches = 0;
-      for (const q of questions) {
+      for (const q of [...questions, ...phrases(sessions, seed, 40)]) {
         const difference = compare(home, sessions, q);
         matches += difference.matches;
         expect({ q, ...difference }).toEqual({
@@ -108,7 +117,7 @@ describe("logs that aren't whole", () => {
       "2 matches in 1 of 1 session.",
     ]);
     expect(stderr).toBe(
-      `past: line 2 of ${home}/${log("").path} has your text but isn't whole, so it was left out\n`,
+      `past: line 2 of ${home}/${log("").path} may have your text, but it isn't whole, so it was left out\n`,
     );
     expect(run(home, ["said", "three"]).stderr).toBe("");
     // That line has only one of these words.
@@ -174,9 +183,122 @@ describe("logs that aren't whole", () => {
     const { exitCode, stderr } = run(home, ["said", "pool"]);
     expect([exitCode, stderr]).toEqual([
       1,
-      `past: line 2 of ${home}/${log("").path} has your text in a record of the unknown type 'brand new'\n`,
+      `past: line 2 of ${home}/${log("").path} may have your text, in a form that past doesn't know: 'brand new'\n`,
     ]);
     expect(run(home, ["said", "hello"]).stderr).toBe("");
+  });
+
+  test.each([
+    [
+      "claude",
+      "assistant/brand_new",
+      {
+        type: "assistant",
+        message: { content: [{ type: "brand_new", text: "pool" }] },
+      },
+    ],
+    [
+      "codex",
+      "event_msg/brand_new",
+      { type: "event_msg", payload: { type: "brand_new", text: "pool" } },
+    ],
+    [
+      "codex",
+      "item_completed/BrandNew",
+      {
+        type: "event_msg",
+        payload: {
+          type: "item_completed",
+          item: { type: "BrandNew", text: "pool" },
+        },
+      },
+    ],
+  ] as const)(
+    "a new part of %s's records is named: %s",
+    (app, kind, record) => {
+      const home = homeOf(
+        story([{ you: "hello" }, { raw: JSON.stringify(record) }], { app }),
+      );
+      const { exitCode, stderr } = run(home, ["said", "pool"]);
+      expect(exitCode).toBe(1);
+      expect(stderr).toContain(`in a form that past doesn't know: '${kind}'`);
+      expect(run(home, ["said", "hello"]).stderr).toBe("");
+    },
+  );
+
+  const codex = {
+    app: "codex",
+    id: "01a19c3e-77aa-7d10-8f52-6b1d0c9e4f20",
+  } as const;
+  const damaged = (file: LogFile) => ({
+    ...file,
+    bytes: file.bytes.slice(0, 40),
+  });
+  test.each([
+    [
+      "its compressed data is damaged",
+      damaged(render(story([{ you: "pool" }], { ...codex, compressed: true }))),
+    ],
+    ["left out line 1 of", log(`${typed("x".repeat(17 << 20))}\n`)],
+  ])("with --project, a log that can't be read is named: %s", (why, file) => {
+    const home = homeWith([file]);
+    for (const args of [
+      ["said", "pool", "--project", "web"],
+      ["sessions", "--project", "web"],
+    ]) {
+      const { exitCode, stderr } = run(home, args);
+      expect([args, exitCode]).toEqual([args, 2]);
+      expect(stderr).toContain(why);
+    }
+    // Without --project, the list has the log, and says so too.
+    const all = run(home, ["sessions"]);
+    expect([all.exitCode, last(all.stdout)]).toEqual([0, "1 session."]);
+    expect(all.stderr).toContain(why);
+    // Another log can still have the answer.
+    writeFiles(home, [
+      render(story([{ you: "pool" }], { id: `${ID.slice(0, -1)}0` })),
+    ]);
+    const some = run(home, ["said", "pool", "--project", "web"]);
+    expect([some.exitCode, last(some.stdout)]).toEqual([
+      0,
+      "1 match in 1 of 1 session.",
+    ]);
+    expect(some.stderr).toContain(why);
+  });
+
+  test("a log without read permission is named, with --project too", () => {
+    const home = homeOf(story([{ you: "pool" }]));
+    const file = path.join(home, log("").path);
+    fs.chmodSync(file, 0o000);
+    // The administrator can read it all the same.
+    if (process.getuid?.() === 0) return;
+    for (const args of [
+      ["said", "pool", "--project", "web"],
+      ["sessions", "--project", "web"],
+      ["show", ID],
+    ]) {
+      const { exitCode, stderr } = run(home, args);
+      expect([args, exitCode]).toEqual([args, 2]);
+      expect(stderr).toContain(`past: can't read ${file}: `);
+    }
+  });
+
+  test("a log without a folder has no matches with --project, and no note", () => {
+    const home = homeWith([
+      log(`{"type":"user","message":{"content":"pool"}}\n`),
+    ]);
+    const { exitCode, stdout, stderr } = run(home, [
+      "said",
+      "pool",
+      "--project",
+      "web",
+    ]);
+    expect([exitCode, stdout, stderr]).toEqual([
+      1,
+      "No match in 0 sessions.\n",
+      "",
+    ]);
+    expect(run(home, ["said", "pool"]).exitCode).toBe(0);
   });
 
   test("empty files, other files and odd names are no trouble", () => {
@@ -399,6 +521,14 @@ describe("what a person sees", () => {
     expect(open(homeOf(story([{ you: "pool" }], odd)), "said", "pool")).toEqual(
       [`open again: cd ${root} && codex resume 'x; rm -r y'`],
     );
+    // This ID would be an option of Codex.
+    expect(
+      open(
+        homeOf(story([{ you: "pool" }], { ...odd, parent: "--last" })),
+        "said",
+        "pool",
+      ),
+    ).toEqual([`open again: cd ${root} && codex resume ${codex}`]);
     expect(
       open(
         homeOf(
@@ -424,6 +554,13 @@ describe("what a person sees", () => {
     "\u001b['; exit 3 #",
     "\u001b]'\u0007'; exit 3; '",
     "turned \u202eround",
+    "a family \u{1f469}\u200d\u{1f467}",
+    "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+    "ends in \\",
+    "\\' both \\\\''",
+    "$'a'",
+    "-n",
+    "\u001b[1",
   ])("the command that opens a session goes to its folder %j", (name) => {
     const folder = path.join(root, "odd", name);
     fs.mkdirSync(folder, { recursive: true });
@@ -432,12 +569,92 @@ describe("what a person sees", () => {
       mark.exec(run(home, args).stdout)?.[1] ?? "";
     const printed = open(["said", "pool"], /open again: (.*)\n/);
     expect(printed).not.toMatch(/[\p{Cc}\p{Cf}]/u);
-    // The shell reads what a person would paste.
-    const { stdout } = Bun.spawnSync(
-      ["bash", "-c", `claude() { pwd; }; ${printed}`],
-      { cwd: "/" },
+    // These shells read what a person would paste.
+    for (const shell of SHELLS) {
+      const { stdout } = Bun.spawnSync(
+        [shell, "-c", `claude() { pwd; }; ${printed}`],
+        { cwd: "/" },
+      );
+      expect([shell, stdout.toString()]).toEqual([shell, `${folder}\n`]);
+    }
+  });
+
+  test("an ID with signs in it can't end its quotes, also in a shell that doesn't know them", () => {
+    const parent = "x\u001b'; touch made #";
+    const home = homeOf(
+      story([{ you: "pool" }], {
+        app: "codex",
+        id: "01a19c3e-77aa-7d10-8f52-6b1d0c9e4f20",
+        parent,
+        folder: root,
+      }),
     );
-    expect(stdout.toString()).toBe(`${folder}\n`);
+    const printed =
+      /open again: (.*)\n/.exec(run(home, ["said", "pool"]).stdout)?.[1] ?? "";
+    expect(printed).toEndWith(
+      String.raw`codex resume $'x\033\047; touch made #'`,
+    );
+    for (const shell of [...SHELLS, "sh"])
+      Bun.spawnSync([shell, "-c", `codex() { :; }; ${printed}`], {
+        cwd: root,
+      });
+    expect(fs.existsSync(path.join(root, "made"))).toBe(false);
+  });
+
+  test("names of files are cleaned before they reach the terminal", () => {
+    const odd = "7c1e\u001b]0;title\u0007\u001b[31m52d0";
+    const home = homeWith([
+      log(`${typed("pool")}\n{"cut\n`, odd),
+      log("", `${odd}\u202e`),
+    ]);
+    for (const args of [
+      ["said", "pool"],
+      ["sessions"],
+      ["show", "7c1e"],
+      ["show", `${odd}\u001b`],
+      ["show", odd],
+    ]) {
+      const { stdout, stderr } = run(home, args);
+      expect(stdout + stderr).not.toMatch(/[^\P{Cc}\n]|\u202e/u);
+      expect(stdout + stderr).not.toBe("");
+    }
+  });
+
+  test("results that can't be written are an error, and a reader that has enough isn't", () => {
+    const home = homeOf(
+      story(Array.from({ length: 900 }, () => ({ you: "pool ".repeat(90) }))),
+    );
+    const ends = (args: string, to: string) => {
+      const { exitCode, stdout, stderr } = Bun.spawnSync(
+        [
+          "bash",
+          "-c",
+          `"$0" ${args} ${to}; echo "${"$"}{PIPESTATUS[0]}"`,
+          PROGRAM,
+        ],
+        { env: { HOME: home, PATH: process.env["PATH"] ?? "" } },
+      );
+      return [exitCode, last(stdout.toString()), stderr.toString()];
+    };
+    for (const args of [
+      "said pool",
+      "said nothing",
+      "sessions",
+      `show ${ID}`,
+      "said pool --limit 900 --json",
+    ]) {
+      if (fs.existsSync("/dev/full"))
+        expect([args, ...ends(args, "> /dev/full")]).toEqual([
+          args,
+          0,
+          "2",
+          "past: can't write the results: No space left on device\n",
+        ]);
+      const [, status, note] = ends(args, "| head -c 9 > /dev/null");
+      expect(note).toBe("");
+      // The reader can be gone before or after the last word, and the system can end the program then.
+      expect(status).toMatch(/^(0|1|141)$/);
+    }
   });
 
   test("a subagent's match names its log, and opens the session that started it", () => {
@@ -458,6 +675,127 @@ describe("what a person sees", () => {
     expect(stdout).toContain(`claude --resume ${ID}`);
     expect(last(stdout)).toBe("1 match in 1 of 1 session.");
     expect(last(run(home, ["sessions"]).stdout)).toBe("1 session.");
+  });
+
+  test("a phrase is found where the program puts it together from fields", () => {
+    const home = homeOf(
+      story([
+        { you: "Start" },
+        { slash: "/review", args: "the pool" },
+        {
+          asks: "How big?",
+          options: [["Small", "one file"], ["Large"]],
+          answer: "Small",
+        },
+        { you: ["Look at", "this picture"] },
+        { run: "ls", prints: "out", complains: "err", exit: 0 },
+      ]),
+      story([{ raw: "" }], {
+        app: "codex",
+        id: "01a19c3e-77aa-7d10-8f52-6b1d0c9e4f20",
+      }),
+    );
+    for (const text of [
+      "/review the pool",
+      "w t",
+      "Small: one file",
+      "How big?\n- Small",
+      "file\n- Large",
+      "How big?\nSmall",
+      "at\nthis",
+    ])
+      expect([text, run(home, ["said", text]).exitCode]).toEqual([text, 0]);
+    expect(run(home, ["ran", "--output", "out\nerr"]).exitCode).toBe(0);
+  });
+
+  test("the words of a Codex command that isn't a script", () => {
+    const words = JSON.stringify({
+      timestamp: "2026-12-01T10:00:00.000Z",
+      type: "event_msg",
+      payload: {
+        type: "item_completed",
+        item: {
+          type: "CommandExecution",
+          command: ["git", "add", "a b.ts"],
+          exit_code: 0,
+        },
+      },
+    });
+    const home = homeOf(story([{ raw: words }], { app: "codex" }));
+    expect(run(home, ["ran", "git add 'a b"]).exitCode).toBe(0);
+    expect(run(home, ["touched", "a b.ts"]).exitCode).toBe(0);
+  });
+
+  test("letters that change their length in lower case", () => {
+    const home = homeOf(
+      story([
+        { run: "echo \u212a/pool.ts \u023a\u023a", prints: "", exit: 0 },
+        { run: `cat ${"\u1e9e".repeat(40)} pool.ts`, prints: "", exit: 0 },
+        { run: "cat \u212aool.ts", prints: "", exit: 0 },
+      ]),
+    );
+    const { exitCode, stdout } = run(home, ["touched", "pool.ts"]);
+    expect([exitCode, last(stdout)]).toEqual([0, "1 match in 1 of 1 session."]);
+    expect(stdout).toContain("2×");
+    expect(run(home, ["touched", "\u023a\u023a"]).exitCode).toBe(0);
+    expect(run(home, ["touched", "kool.ts"]).exitCode).toBe(1);
+  });
+
+  test("everything in the folder that the person is in", () => {
+    const home = homeOf(
+      story([{ writes: "/home/ada/web/src/pool.ts" }]),
+      story([{ writes: "src/queue.ts" }], { id: `${ID.slice(0, -1)}0` }),
+      story([{ writes: "/home/ada/website/pool.ts" }], {
+        id: `${ID.slice(0, -1)}2`,
+        folder: "/home/ada/website",
+      }),
+    );
+    for (const [file, folder, matches] of [
+      ["./", "/home/ada/web", 2],
+      [".", "/home/ada/web/src", 2],
+      ["..", "/home/ada/web/src", 2],
+      ["../", "/home/ada/web", 3],
+    ] as const)
+      expect([
+        file,
+        run(home, ["touched", file], { PWD: folder }).stdout.match(/created/g)
+          ?.length,
+      ]).toEqual([file, matches]);
+  });
+
+  test("commands of the person, of the monitor, and those that never ran", () => {
+    const home = homeOf(
+      story([
+        { byHand: "git status", prints: "clean tree" },
+        { byHand: "git log", prints: "clean log" },
+        { monitors: "git fetch" },
+        { run: "git push", prints: "", refused: "person" },
+        { run: "git pull", prints: "", refused: "hook" },
+        { run: "git gc", prints: "broken", exit: 1 },
+      ]),
+    );
+    const states = (...args: ReadonlyArray<string>) =>
+      [
+        ...run(home, args).stdout.matchAll(
+          /^ {2}7c1e\S+ +\S+ \S+ {2}(.*\S)$/gm,
+        ),
+      ].map((m) => m[1]?.replace(/ {2,}/, " "));
+    expect(states("ran", "git")).toEqual([
+      "exit 1 git gc",
+      "refused git pull",
+      "refused git push",
+      "background git fetch",
+      "ended git log",
+      "ended git status",
+    ]);
+    expect(states("ran", "--failed")).toEqual(["exit 1 git gc"]);
+    expect(states("ran", "--output", "clean")).toEqual([
+      "ended git log",
+      "ended git status",
+    ]);
+    // The person said none of this.
+    expect(run(home, ["said", "clean"]).exitCode).toBe(1);
+    expect(run(home, ["said", "git"]).exitCode).toBe(1);
   });
 
   test("a session that was continued as a new one counts its old messages once", () => {
@@ -680,6 +1018,128 @@ describe("past show", () => {
     expect(run(home, ["show", "7c1e5"]).exitCode).toBe(0);
     expect(run(homeWith([log("")]), ["show", ID]).exitCode).toBe(1);
   });
+  test("two logs with the same ID are told apart by their paths", () => {
+    const other = render(story([{ you: "second" }]));
+    const home = homeWith([
+      render(story([{ you: "first" }])),
+      // A colon in the path is no line.
+      { ...other, path: `.claude/projects/web:2/${ID}.jsonl` },
+      render(story([{ you: "third" }], { id: `${ID}0` })),
+    ]);
+    const { stdout } = run(home, ["said", "second"]);
+    const [, place = ""] = /^ {2}(\S+)/m.exec(stdout) ?? [];
+    expect(place).toBe(`${ID}:2`);
+    const { exitCode, stderr } = run(home, ["show", place]);
+    const paths = [...stderr.matchAll(/^past: (\/.*)$/gm)].map(
+      ([, file = ""]) => file,
+    );
+    expect([exitCode, paths.length]).toEqual([2, 2]);
+    const texts = paths.map((file) => {
+      const whole = run(home, ["show", file]).stdout;
+      expect(run(home, ["show", `${file}:2`]).stdout).toBe(whole);
+      return / {4}(first|second)\n/.exec(whole)?.[1];
+    });
+    expect(new Set(texts)).toEqual(new Set(["first", "second"]));
+  });
+  test("a log without one readable line", () => {
+    const { exitCode, stderr } = run(homeWith([log('{"a\n{"b\n')]), [
+      "show",
+      ID,
+    ]);
+    expect(exitCode).toBe(2);
+    expect(stderr).toContain("left out 2 lines");
+  });
+});
+
+describe("the forms that Codex's logs had, by the version that wrote them", () => {
+  const W = "/home/ada/web";
+  const id = "01a19c3e-77aa-7d10-8f52-6b1d0c9e4f20";
+  const steps: ReadonlyArray<Step> = [
+    { you: "Fix the pool" },
+    { run: "bun test", prints: "1 fail", complains: "timed out", exit: 1 },
+    { edits: `${W}/src/pool.ts`, renamed: `${W}/lib/pool.ts` },
+    { edits: `${W}/src/other.ts`, fails: true },
+    { writes: `${W}/docs/pool.md` },
+    { goes: `${W}/lib` },
+    { deletes: `${W}/lib/old.ts` },
+    { views: `${W}/lib/100% pool.png` },
+    { views: `${W}/lib/none.png`, fails: true },
+    { run: "rm -r lib", prints: "", refused: "person" },
+    { byHand: "git status", prints: "clean" },
+    { plans: "1. Test it" },
+    { agent: "Done" },
+  ];
+  /** What Codex 0.144 kept of a command. */
+  const inScript = (command: string) =>
+    `const r = await tools.exec_command({ cmd: ${JSON.stringify(command)} });\ntext(r.output);\n`;
+  test.each(VERSIONS)("%s", (version) => {
+    const home = homeOf(story(steps, { app: "codex", id, version, folder: W }));
+    const isScript = version === "0.144";
+    const entries = run(home, ["show", id, "--json"])
+      .stdout.trim()
+      .split("\n")
+      .map((line) => {
+        const value: unknown = JSON.parse(line);
+        const field = (key: string) =>
+          typeof value === "object" && value !== null
+            ? new Map<string, unknown>(Object.entries(value)).get(key)
+            : undefined;
+        return [
+          field("role") ?? field("how") ?? field("result"),
+          field("text") ?? field("file") ?? field("command"),
+          field("exit"),
+        ].filter((x) => x !== undefined);
+      });
+    expect(entries).toEqual([
+      ["you", "Fix the pool"],
+      isScript ? ["ended", inScript("bun test")] : ["failed", "bun test", 1],
+      ["changed", `${W}/src/pool.ts`],
+      ["created", `${W}/lib/pool.ts`],
+      ["created", `${W}/docs/pool.md`],
+      ["deleted", `${W}/lib/old.ts`],
+      ["read", `${W}/lib/100% pool.png`],
+      isScript ? ["unknown", inScript("rm -r lib")] : ["refused", "rm -r lib"],
+      ["ok", "git status", 0],
+      ["agent", "1. Test it"],
+      ["agent", "Done"],
+    ]);
+    // The same through a search, which reads only some of the lines.
+    for (const file of [
+      "src/pool.ts",
+      `${W}/lib/old.ts`,
+      "100% pool.png",
+      "lib/",
+    ])
+      expect([
+        file,
+        run(home, ["touched", file, "--project", "web"]).exitCode,
+      ]).toEqual([file, 0]);
+    expect(run(home, ["touched", "other.ts"]).exitCode).toBe(1);
+    expect(run(home, ["ran", "--output", "timed out"]).exitCode).toBe(0);
+  });
+
+  test.each(["0.98", "0.136", "0.137", "0.180"])(
+    "a subagent of %s belongs to the session that started it",
+    (name) => {
+      const other = "01a19c3f-77aa-7d10-8f52-6b1d0c9e4f21";
+      // 0.136 was the last version without a field of its own for the parent.
+      const version: Version = VERSIONS.find((v) => v === name) ?? "0.130";
+      const home = homeOf(
+        story([{ you: "Go" }], { app: "codex", id, version }),
+        story([{ you: "Look at the pool" }], {
+          app: "codex",
+          id: other,
+          parent: id,
+          version,
+        }),
+      );
+      expect(last(run(home, ["sessions"]).stdout)).toBe("1 session.");
+      const { stdout } = run(home, ["said", "pool"]);
+      expect(stdout).toContain("(subagent)\n");
+      expect(stdout).toContain("lead agent  Look at the pool\n");
+      expect(stdout).toContain(`codex resume ${id}\n`.replace("\n", ""));
+    },
+  );
 });
 
 describe("it only reads", () => {
@@ -703,6 +1163,28 @@ describe("it only reads", () => {
       run(home, args);
     expect(state()).toEqual(before);
   });
+});
+
+test("the install steps in the README put only the program into the folder", () => {
+  const readme = fs.readFileSync(
+    path.join(import.meta.dirname, "../README.md"),
+    "utf8",
+  );
+  const steps = [...readme.matchAll(/^tar -xzf (\S+\.tar\.gz).*$/gm)];
+  expect(steps.length).toBe(2);
+  for (const [step, archive = ""] of steps) {
+    const from = fs.mkdtempSync(path.join(root, "release-"));
+    const to = fs.mkdtempSync(path.join(root, "project-"));
+    const files = ["past", "LICENSE", "THIRD-PARTY-NOTICES"];
+    for (const name of files) fs.writeFileSync(path.join(from, name), "ours");
+    fs.writeFileSync(path.join(to, "LICENSE"), "theirs");
+    Bun.spawnSync(["tar", "-czf", path.join(to, archive), ...files], {
+      cwd: from,
+    });
+    Bun.spawnSync(["bash", "-c", step], { cwd: to });
+    expect(fs.readdirSync(to).toSorted()).toEqual(["LICENSE", "past", archive]);
+    expect(fs.readFileSync(path.join(to, "LICENSE"), "utf8")).toBe("theirs");
+  }
 });
 
 test("the examples in the README are what the program prints", () => {

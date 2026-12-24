@@ -40,14 +40,10 @@ pub fn texts_in(c: std.json.Cursor, key: str) -> Vec<str> fails { std.json.Bad }
     out
 }
 
-/// A message's text: a text, or a list whose parts have a `text`. Pictures and other parts are left out.
+/// A message's text: a text, or a list whose parts have a `text`, one below the other. Pictures and other parts are left out.
 pub fn message(c: std.json.Cursor) -> str fails { std.json.Bad } {
     if c.kind()? == .Str { return c.as_str()? }
     let out = ""
-    each(c) { part =>
-        let piece = text_in(part, "text")?
-        if !out.is_empty() && !piece.is_empty() { out.push("\n") }
-        out.push(piece)
-    }?
+    each(c) { part => past.text.Seam.Line.add(mut out, text_in(part, "text")?) }?
     out
 }

@@ -79,6 +79,90 @@ test "Claude Code: a command that failed and printed nothing" {
     assert told(log) == ["InCommand false", "ran false, Failed, 1, "]
 }
 
+fn quoted_json(text: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    std.json.push_str_with(mut bytes, text, std.json.PutStrOptions {})
+    (try bytes.to_str()).ok() ?? ""
+}
+
+/// What a shell command of Claude Code comes to, when this is its result.
+fn ended(result: str, more: str) -> Vec<str> fails { std.json.Bad } {
+    let log = past.entry.Log.new(false)
+    past.claude.read("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"Bash\",\"input\":{\"command\":\"x\"}}]}}", 1, .Ran, mut log)?
+    past.claude.read("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t\",$result}]}$more}", 2, .Ran, mut log)?
+    told(log)
+}
+
+test "Claude Code: a command that was refused never ran" {
+    for start in ["The user doesn't want to proceed with this tool use. No", "The user doesn't want to take this action right now. No",
+        "PreToolUse:Bash hook error: no", "Permission to use Bash has been denied", "Permission for this action has been denied",
+        "<tool_use_error>No</tool_use_error>"] {
+        assert ended("\"is_error\":true,\"content\":\"$start\"", "")? == ["ran x, Refused, -, $start"]
+        // The same words can be the output of a command that ran.
+        assert ended("\"content\":\"$start\"", "")? == ["ran x, Ok, 0, $start"]
+    }
+    assert ended("\"is_error\":true,\"content\":\"Command timed out\"", "")? == ["ran x, Failed, -, Command timed out"]
+}
+
+test "Claude Code: a command that was left running" {
+    for start in ["Command running in background with ID: b1", "Command was manually backgrounded by user with ID: b1",
+        "Command did not complete within its 5s", "Monitor started (task b1)"] {
+        assert ended("\"content\":\"$start\"", "")? == ["ran x, Background, -, $start"]
+    }
+    assert ended("\"content\":\"\"", ",\"toolUseResult\":{\"backgroundTaskId\":\"b1\"}")? == ["ran x, Background, -, "]
+    assert ended("\"content\":\"\"", ",\"toolUseResult\":{\"taskId\":\"b1\"}")? == ["ran x, Background, -, "]
+    assert ended("\"content\":\"\"", ",\"toolUseResult\":{\"returnCodeInterpretation\":\"No matches\"}")? == ["ran x, Ok, -, "]
+}
+
+test "Claude Code: the tools that run a command" {
+    let line = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"TOOL\",\"input\":{\"command\":\"ls\"}}]}}"
+    for tool in ["Bash", "PowerShell", "Monitor"] { assert claude(line.replace("TOOL", tool))? == ["InCommand ls", "ran ls, Unknown, -, "] }
+    assert claude(line.replace("TOOL", "Grep"))?.is_empty()
+    // A monitor can watch a socket and not a command.
+    assert claude(line.replace("TOOL", "Monitor").replace("\"command\"", "\"ws\""))?.is_empty()
+}
+
+fn typed(texts: Vec<str>) -> Vec<str> fails { std.json.Bad } {
+    let log = past.entry.Log.new(false)
+    for i in 0..texts.len() {
+        past.claude.read("{\"type\":\"user\",\"message\":{\"content\":${quoted_json(texts[i])}}}", i + 1, .All, mut log)?
+    }
+    log.settle()
+    told(log)
+}
+
+test "Claude Code: a command that the person ran" {
+    let input = "<bash-input>git status</bash-input>"
+    let output = "<bash-stdout>clean</bash-stdout><bash-stderr>oh</bash-stderr>"
+    let both = ["InCommand git status", "ran git status, Ended, -, clean\noh"]
+    assert typed([input.clone(), output.clone()])? == both
+    assert typed(["$input$output"])? == both
+    assert typed([input.clone()])? == ["InCommand git status", "ran git status, Unknown, -, "]
+    assert typed([output.clone()])?.is_empty()
+    // The first one never ended.
+    assert typed(["<bash-input>top</bash-input>", input, "<bash-stderr>oh</bash-stderr>"])?
+        == ["InCommand top", "ran top, Unknown, -, ", "InCommand git status", "ran git status, Ended, -, oh"]
+}
+
+test "Claude Code: a search reads the line that ends the wait for a command of the person" {
+    let log = past.entry.Log.new(false)
+    past.claude.read("{\"type\":\"user\",\"message\":{\"content\":\"<bash-input>top</bash-input>\"}}", 1, .Ran, mut log)?
+    for line in ["<bash-input>ls</bash-input>", "<bash-stdout></bash-stdout>", "<bash-stderr></bash-stderr>"] { assert line.contains(log.pending[0].id) }
+}
+
+test "Claude Code: a slash command with and without a name" {
+    assert typed(["<command-message>x</command-message><command-args>the pool</command-args>"])? == ["You the pool"]
+    assert typed(["<command-name>/clear</command-name><command-args></command-args>"])? == ["You /clear"]
+}
+
+test "Claude Code: unknown parts of a message" {
+    let line = "{\"type\":\"ROLE\",\"message\":{\"content\":[{\"type\":\"KIND\"}]}}"
+    for role in ["assistant", "user"] {
+        assert claude(line.replace("ROLE", role).replace("KIND", "brand_new"))? == ["strange $role/brand_new"]
+        for kind in ["thinking", "image", "web_search_tool_result"] { assert claude(line.replace("ROLE", role).replace("KIND", kind))?.is_empty() }
+    }
+}
+
 test "Claude Code: the exit status at the start of a text" {
     assert past.claude.leading_number("1") == .Some(1)
     assert past.claude.leading_number("-1") == .Some(-1)
@@ -101,7 +185,7 @@ fn item(text: str) -> str { "{\"timestamp\":\"t\",\"type\":\"event_msg\",\"paylo
 
 test "Codex: finished items" {
     assert codex(NEW, [item("{\"type\":\"CommandExecution\",\"command\":[\"rg\",\"it's\"],\"exit_code\":2,\"status\":\"failed\",\"aggregated_output\":\"no\"}")])? == ["InCommand rg 'it'\\''s'", "ran rg 'it'\\''s', Failed, 2, no"]
-    assert codex(NEW, [item("{\"type\":\"CommandExecution\",\"command\":[\"rm\"],\"status\":\"declined\"}")])? == ["InCommand rm", "ran rm, Failed, -, "]
+    assert codex(NEW, [item("{\"type\":\"CommandExecution\",\"command\":[\"rm\"],\"exit_code\":-1,\"status\":\"declined\"}")])? == ["InCommand rm", "ran rm, Refused, -, "]
     assert codex(NEW, [item("{\"type\":\"CommandExecution\",\"command\":[\"ls\"],\"status\":\"completed\"}")])? == ["InCommand ls", "ran ls, Ok, -, "]
     assert codex(NEW, [item("{\"type\":\"CommandExecution\",\"command\":[\"ls\"],\"status\":\"in_progress\"}")])? == ["InCommand ls", "ran ls, Unknown, -, "]
     assert codex(NEW, [item("{\"type\":\"FileChange\",\"status\":\"completed\",\"changes\":{\"a\":{\"type\":\"update\",\"move_path\":\"b\"},\"c\":{\"type\":\"delete\"}}}")])? == ["Changed a", "Created b", "Deleted c"]
@@ -118,6 +202,35 @@ test "Codex: a script for a shell, and a command of three words" {
 
 test "Codex: records without anything to find, and an unknown one" {
     assert codex(NEW, ["{\"type\":\"turn_context\"}", "{\"type\":\"world_state\"}", "{\"type\":\"brand-new\"}"])? == ["strange brand-new"]
+}
+
+test "Codex: unknown events, items and parts of the model's side" {
+    let line = "{\"type\":\"OUTER\",\"payload\":{\"type\":\"brand_new\"}}"
+    for meta in [NEW, OLD] { assert codex(meta, [line.replace("OUTER", "event_msg"), item("{\"type\":\"BrandNew\"}")])? == ["strange event_msg/brand_new", "strange item_completed/BrandNew"] }
+    assert codex(OLD, [line.replace("OUTER", "response_item")])? == ["strange response_item/brand_new"]
+    // A newer log has all of it a second time, as items.
+    assert codex(NEW, [line.replace("OUTER", "response_item")])?.is_empty()
+}
+
+test "Codex: a picture's path is a URL" {
+    for (url, path) in [("file:///home/ada/a%20b%25.png", "/home/ada/a b%.png"), ("file:///a%zz", "file:///a%zz"), ("a%20b", "a%20b")] {
+        assert codex(NEW, [item("{\"type\":\"ImageView\",\"path\":\"$url\"}")])? == ["Read $path"]
+    }
+}
+
+fn parent_of(payload: str) -> (str, bool) fails { std.json.Bad } {
+    match past.codex.session("{\"type\":\"session_meta\",\"payload\":$payload}")? { .Some(s) => (s.parent.clone(), s.subagent), .None => ("none", false) }
+}
+
+test "Codex: the session that started this one" {
+    assert parent_of("{\"source\":\"cli\"}")? == ("", false)
+    // From 0.98 to 0.136, and since 0.137.
+    assert parent_of("{\"source\":{\"subagent\":{\"thread_spawn\":{\"parent_thread_id\":\"a\",\"depth\":1}}}}")? == ("a", true)
+    assert parent_of("{\"parent_thread_id\":\"a\",\"source\":{\"subagent\":{\"thread_spawn\":{\"parent_thread_id\":\"b\"}}}}")? == ("a", true)
+    // Codex started this one itself, and doesn't say from where.
+    assert parent_of("{\"source\":{\"subagent\":\"review\"}}")? == ("", true)
+    // In a command, this would be an option.
+    assert parent_of("{\"parent_thread_id\":\"--last\"}")? == ("", false)
 }
 
 test "Codex: messages in a newer log count once" {
@@ -138,6 +251,60 @@ test "Codex: the tools of an older log that run commands" {
         assert codex(OLD, [called.replace("TOOL", tool)])? == ["InCommand ls", "ran ls, Unknown, -, "]
     }
     assert codex(OLD, [called.replace("TOOL", "update_plan")])?.is_empty()
+    // A model wrote the arguments, and with broken ones nothing ran.
+    assert codex(OLD, [called.replace("TOOL", "shell").replace("[", "")])?.is_empty()
+}
+
+const TURN: str = "{\"type\":\"turn_context\",\"payload\":{\"cwd\":\"/w/lib\"}}"
+const PATCH: str = "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"apply_patch\",\"call_id\":\"c\",\"input\":\"*** Begin Patch\\n*** Update File: ../a.ts\\n@@\\n+x\\n*** Add File: /b.ts\\n+x\\n*** End Patch\"}}"
+
+fn output_of(text: str) -> str { "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"c\",\"output\":${quoted_json(text)}}}" }
+
+test "Codex: a patch in an older log counts when it was applied" {
+    let done = ["Changed /w/a.ts", "Created /b.ts"]
+    assert codex(OLD, [TURN, PATCH, output_of("{\"output\":\"Success.\",\"metadata\":{\"exit_code\":0}}")])? == done
+    assert codex(OLD, [TURN, PATCH, output_of("Exit code: 0\nWall time: 0 seconds\nOutput:\nSuccess.")])? == done
+    // Codex was stopped before it could say so.
+    assert codex(OLD, [TURN, PATCH])? == done
+    for wrong in ["apply_patch verification failed: no such line", "patch rejected by user", "Exit code: 1\nOutput:\nno"] {
+        assert codex(OLD, [TURN, PATCH, output_of(wrong)])?.is_empty()
+    }
+    // Newer logs have the change as an item.
+    assert codex(NEW, [TURN, PATCH])?.is_empty()
+}
+
+test "Codex: a patch with an event of its own counts once" {
+    let event = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"patch_apply_end\",\"call_id\":\"c\",\"success\":true,\"changes\":{\"/w/a.ts\":{\"type\":\"update\"}}}}"
+    let good = output_of("Exit code: 0\nOutput:\nSuccess.")
+    assert codex(OLD, [TURN, PATCH, event.clone(), good.clone()])? == ["Changed /w/a.ts"]
+    assert codex(OLD, [TURN, PATCH, event.replace("true", "false"), good])?.is_empty()
+}
+
+test "Codex: pictures and patches as functions of an older log" {
+    let called = "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"NAME\",\"call_id\":\"c\",\"arguments\":ARGUMENTS}}"
+    let picture = called.replace("NAME", "view_image").replace("ARGUMENTS", quoted_json("{\"path\":\"a.png\"}"))
+    assert codex(OLD, [picture.clone(), output_of("attached local image path")])? == ["Read /w/a.png"]
+    assert codex(OLD, [picture.clone(), output_of("")])? == ["Read /w/a.png"]
+    assert codex(OLD, [picture, output_of("unable to locate image at `/w/a.png`: no")])?.is_empty()
+    let patch = called.replace("NAME", "apply_patch").replace("ARGUMENTS", quoted_json("{\"input\":\"*** Delete File: a.ts\"}"))
+    assert codex(OLD, [patch, output_of("Exit code: 0\nOutput:\n")])? == ["Deleted /w/a.ts"]
+}
+
+test "Codex: a script that runs commands" {
+    let script = "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"call_id\":\"c\",\"input\":\"await tools.exec_command({cmd:1})\"}}"
+    let command = "await tools.exec_command({cmd:1})"
+    for (head, state) in [("Script completed", "Ended"), ("Script failed", "Failed"), ("Script running with cell ID 7", "Background"), ("Script terminated", "Ended")] {
+        assert codex(OLD, [script.clone(), output_of("$head\nWall time 1 seconds\nOutput:\nok")])? == ["InCommand $command", "ran $command, $state, -, ok"]
+    }
+    // Other scripts only use tools that aren't commands.
+    assert codex(OLD, [script.replace("exec_command", "update_plan")])?.is_empty()
+}
+
+test "Codex: a command that the person ran, in an older log" {
+    let line = "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":TEXT}]}}"
+    let text = "<user_shell_command>\n<command>\nls  \n</command>\n<result>\nExit code: 2\nDuration: 0.1 seconds\nOutput:\nno\n</result>\n</user_shell_command>"
+    assert codex(OLD, [line.replace("TEXT", quoted_json(text))])? == ["InCommand ls  ", "ran ls  , Failed, 2, no"]
+    assert codex(OLD, [line.replace("TEXT", quoted_json("See $text"))])?.is_empty()
 }
 
 test "Codex: how a command of an older log ended" {
@@ -146,8 +313,11 @@ test "Codex: how a command of an older log ended" {
         ("Exit code: 1\nWall time: 1 seconds\nOutput:\nno", "1", "no"),
         ("Wall time: 1 seconds\nProcess exited with code -1\nOutput:\nExit code: 0", "-1", "Exit code: 0"),
         ("Process running with session ID 7\nOutput:\n", "Background", ""),
-        ("Output:\nExit code: x", "Unknown", "Output:\nExit code: x"),
-        ("{", "Unknown", "{"),
+        ("Output:\nExit code: x", "Ended", "Output:\nExit code: x"),
+        ("aborted by user after 1.2s", "Ended", "aborted by user after 1.2s"),
+        ("exec command rejected by user", "Refused", "exec command rejected by user"),
+        ("Wall time: 1 seconds\nOutput:\nrejected by user", "Ended", "rejected by user"),
+        ("{", "Ended", "{"),
     ] {
         let (ending, rest) = past.codex.parted(printed)
         assert (match ending.exit { .Some(n) => "$n", .None => last(std.text.show(ending.result)) }) == exit

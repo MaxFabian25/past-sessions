@@ -17,8 +17,6 @@ struct Progress {
     before: Vec<past.entry.Entry>
     shown: u64 = 0
     broken: u64 = 0
-    /// Where the results go was closed, as `past show ID | head` does.
-    closed: bool = false
 }
 
 @derive(Copy)
@@ -28,12 +26,13 @@ pub struct Outcome {
     pub skipped: u64
 }
 
-pub fn session(file: past.logs.File, card: past.print.Card, order: Order, mut room: past.reader.Room) -> Outcome
+pub fn session(
+    file: past.logs.File, card: past.print.Card, order: Order, mut room: past.reader.Room, mut out: past.out.Out,
+) -> Outcome
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { past.reader.Problem } {
-    let p = Progress { log: past.entry.Log.new(card.subagent), before: [] }
-    if !order.style.json { say(past.print.header(order.style, file.app, card), mut p) }
-    if !order.style.json { say("\n", mut p) }
-    let long = past.reader.read(file.path, file.compressed, mut room) { bytes, first =>
+    let p = Progress { log: past.entry.Log.new(card.about.subagent), before: [] }
+    if !order.style.json { out.say("${past.print.header(order.style, file.app, card)}\n") }
+    let long = file.read(mut room) { bytes, first =>
         let at: u64 = 0
         let line = first
         while at < bytes.len() {
@@ -42,13 +41,13 @@ pub fn session(file: past.logs.File, card: past.print.Card, order: Order, mut ro
             at = end + 1
             line += 1
         }
-        flush(file, card, order, mut p)
-        !p.closed && !(order.line > 0 && p.shown >= 2 * AROUND)
+        flush(file, card, order, mut p, mut out)
+        !out.closed && !(order.line > 0 && p.shown >= 2 * AROUND)
     }?
     p.log.settle()
-    flush(file, card, order, mut p)
-    if order.line > 0 && p.shown < 2 * AROUND { rest(file, card, order, mut p) }
-    if !order.style.json { say(past.print.open_line(order.style, card), mut p) }
+    flush(file, card, order, mut p, mut out)
+    if order.line > 0 && p.shown < 2 * AROUND { rest(file, card, order, mut p, mut out) }
+    if !order.style.json { out.say(past.print.open_line(order.style, card)) }
     Outcome { shown: p.shown, skipped: long.len() + p.broken }
 }
 
@@ -64,7 +63,7 @@ fn one(line: [u8], number: u64, last: bool, file: past.logs.File, mut p: Progres
 }
 
 /// Prints what is complete. An entry waits while an earlier command has no end yet.
-fn flush(file: past.logs.File, card: past.print.Card, order: Order, mut p: Progress) needs { std.sys.Clock, std.sys.Stdio } {
+fn flush(file: past.logs.File, card: past.print.Card, order: Order, mut p: Progress, mut out: past.out.Out) needs { std.sys.Clock, std.sys.Stdio } {
     let open = std.u64.MAX
     for w in p.log.pending { open = std.num.min(open, w.line) }
     let found = std.mem.replace(mut p.log.found, [])
@@ -77,30 +76,25 @@ fn flush(file: past.logs.File, card: past.print.Card, order: Order, mut p: Progr
         // The command itself is an entry already.
         if e.what is .Touched { how, .. } && how is .InCommand { continue }
         if order.line == 0 {
-            print(file, card, order, e, mut p)
+            print(file, card, order, e, mut p, mut out)
         } else if e.line < order.line {
             p.before.push(e)
             if p.before.len() > AROUND { let _ = p.before.try_remove(0) }
         } else if p.shown < 2 * AROUND {
-            rest(file, card, order, mut p)
-            if p.shown < 2 * AROUND { print(file, card, order, e, mut p) }
+            rest(file, card, order, mut p, mut out)
+            if p.shown < 2 * AROUND { print(file, card, order, e, mut p, mut out) }
         }
     }
 }
 
 /// Prints the entries that were kept from before the asked line.
-fn rest(file: past.logs.File, card: past.print.Card, order: Order, mut p: Progress) needs { std.sys.Clock, std.sys.Stdio } {
+fn rest(file: past.logs.File, card: past.print.Card, order: Order, mut p: Progress, mut out: past.out.Out) needs { std.sys.Clock, std.sys.Stdio } {
     let before = std.mem.replace(mut p.before, [])
-    for e in before { print(file, card, order, e, mut p) }
+    for e in before { print(file, card, order, e, mut p, mut out) }
 }
 
-fn print(file: past.logs.File, card: past.print.Card, order: Order, e: past.entry.Entry, mut p: Progress) needs { std.sys.Clock, std.sys.Stdio } {
+fn print(file: past.logs.File, card: past.print.Card, order: Order, e: past.entry.Entry, mut p: Progress, mut out: past.out.Out) needs { std.sys.Clock, std.sys.Stdio } {
     p.shown += 1
     let text = if order.style.json { past.print.entry_json(file, card, e) } else { past.print.entry(order.style, e, card.about.folder, order.output) }
-    say(text, mut p)
-}
-
-fn say(text: str, mut p: Progress) needs { std.sys.Stdio } {
-    if p.closed { return }
-    p.closed = (try std.sys.Stdio.write_out(text)).is_err()
+    out.say(text)
 }

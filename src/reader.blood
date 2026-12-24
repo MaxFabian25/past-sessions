@@ -26,6 +26,9 @@ pub fn Problem.message(p: Problem) -> str {
     }
 }
 
+/// Whether there is no such file.
+pub fn Problem.is_gone(p: Problem) -> bool { p is .Unreadable { kind } && kind is .NotFound }
+
 /// The memory of one worker. It is used again for each log. The room for the longest line is only claimed here, and
 /// the system hands it out when a line needs it.
 pub struct Room {

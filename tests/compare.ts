@@ -43,19 +43,28 @@ export function run(
   return { exitCode, stdout: stdout.toString(), stderr: stderr.toString() };
 }
 
-export function argumentsOf(q: Question): Array<string> {
+/** The question as someone would type it. A text can start with a dash, so the options come first. */
+export function typedOf(q: Question): Array<string> {
+  const [command, texts] =
+    q.said !== undefined
+      ? ["said", q.said]
+      : q.ran !== undefined
+        ? ["ran", q.ran]
+        : ["touched", [q.touched ?? ""]];
   return [
-    ...(q.said === undefined ? [] : ["said", ...q.said]),
-    ...(q.ran === undefined ? [] : ["ran", ...q.ran]),
-    ...(q.touched === undefined ? [] : ["touched", q.touched]),
+    command,
     ...(q.failed === true ? ["--failed"] : []),
     ...(q.output === true ? ["--output"] : []),
     ...(q.project === undefined ? [] : ["--project", q.project]),
     ...(q.since === undefined ? [] : ["--since", q.since.slice(0, 10)]),
-    "--json",
-    "--limit",
-    "1000",
+    "--",
+    ...texts,
   ];
+}
+
+export function argumentsOf(q: Question): Array<string> {
+  const [command = "", ...rest] = typedOf(q);
+  return [command, "--json", "--limit", "1000", ...rest];
 }
 
 /** The matches in the program's answer, each as the same line that `keyOf` makes. */
@@ -99,7 +108,11 @@ export function compare(
   q: Question,
   env?: Readonly<Record<string, string>>,
 ): Comparison {
-  const { stdout } = run(home, argumentsOf(q), { TZ: "UTC", ...env });
+  const { stdout } = run(home, argumentsOf(q), {
+    TZ: "UTC",
+    PWD: q.here ?? "/",
+    ...env,
+  });
   const left = answer(sessions, q).map(keyOf);
   const matches = left.length;
   const extra = keysOf(stdout).filter((key) => {

@@ -145,6 +145,37 @@ pub fn File.session(file: File) -> str {
     match (try file.id.find("_")).ok() { .Some(at) => file.id[0..at].clone(), .None => file.id.clone() }
 }
 
+/// Reads `file` as `past.reader.read` does. When it isn't there, Codex may just have packed or unpacked it.
+pub fn File.read(
+    file: File, mut room: past.reader.Room, each: ([u8], u64) -> bool from { each },
+) -> Vec<u64> needs { std.sys.Fs } fails { past.reader.Problem } {
+    try { return past.reader.read(file.path, file.compressed, mut room, each)? } catch { problem => {
+        if !(file.app is .Codex && problem.is_gone()) { fail problem }
+    } }
+    let other = if file.compressed { file.path[0..file.path.len() - 4].clone() } else { "${file.path}.zst" }
+    past.reader.read(other, !file.compressed, mut room, each)?
+}
+
+/// Something in a log that could hide a match from the reader of the results.
+pub enum Note {
+    Unreadable { why: str }
+    TooLong
+    /// The line isn't whole.
+    Broken
+    /// A type of record, or of a part of one, that this program doesn't know.
+    Strange { kind: str }
+}
+
+/// `note` in words, about `line` of the log at `path`.
+pub fn Note.told(note: Note, path: str, line: u64) -> str {
+    match note {
+        .Unreadable { why } => "can't read $path: $why",
+        .TooLong => "left out line $line of $path, because it is longer than 16 MiB",
+        .Broken => "line $line of $path may have your text, but it isn't whole, so it was left out",
+        .Strange { kind } => "line $line of $path may have your text, in a form that past doesn't know: '$kind'",
+    }
+}
+
 /// How much of an ID the results show at least. Codex starts its IDs with the time, so the first ones are alike.
 fn least_shown(file: File) -> u64 {
     if file.app is .Codex { 13 } else if file.parent.is_empty() { 8 } else { 14 }
@@ -164,7 +195,7 @@ pub fn short_ids(files: Vec<File>) -> Vec<str> {
         lengths[order[k]] = std.num.min(length, file.id.len())
     }
     let out: Vec<str> = []
-    for i in 0..files.len() { out.push(files[i].id[0..files[i].id.floor_char_boundary(lengths[i])].clone()) }
+    for i in 0..files.len() { out.push(past.text.clean(files[i].id[0..files[i].id.floor_char_boundary(lengths[i])], true)) }
     out
 }
 
@@ -184,6 +215,9 @@ pub struct About {
     pub title: str = ""
     /// The session that started this one as a subagent, or empty.
     pub parent: str = ""
+    pub subagent: bool = false
+    /// Why some of this may be missing, as notes for the person.
+    pub troubles: Vec<str>
 }
 
 struct Title {
@@ -199,19 +233,22 @@ const NEAR: u64 = 256 * 1024
 const TITLE: u64 = 70
 
 pub fn about(file: File, names: Map<str, str>, mut room: past.reader.Room) -> About needs { std.sys.Fs } {
-    let out = About { parent: file.parent.clone() }
+    let out = About { parent: file.parent.clone(), subagent: !file.parent.is_empty(), troubles: [] }
     let log = past.entry.Log.new(false)
     let first = ""
     let title = Title {}
     let seen: u64 = 0
-    let read = try past.reader.read(file.path, file.compressed, mut room) { bytes, line =>
+    let read = try file.read(mut room) { bytes, line =>
         let at: u64 = 0
         let number = line
         while at < bytes.len() {
             let end = std.bytes.find_byte(bytes, at, bytes.len(), '\n')
             let row = bytes[at..end]
             if file.app is .Codex && number == 1 {
-                if (try past.codex.session(row)).ok() is .Some(.Some(s)) { out.parent = s.parent.clone() }
+                if (try past.codex.session(row)).ok() is .Some(.Some(s)) {
+                    out.parent = s.parent.clone()
+                    out.subagent = s.subagent
+                }
             }
             if file.app is .Claude { title_in(row, mut title) }
             log.found.clear()
@@ -223,8 +260,11 @@ pub fn about(file: File, names: Map<str, str>, mut room: past.reader.Room) -> Ab
         seen += bytes.len()
         seen < NEAR || (seen < 16 * NEAR && (log.folder.is_empty() || first.is_empty()))
     }
-    let _ = read
     out.folder = log.folder.clone()
+    match read {
+        .Ok(long) => if out.folder.is_empty() { for line in long { out.troubles.push(Note.TooLong.told(file.path, line)) } },
+        .Err(problem) => out.troubles.push(Note.Unreadable(problem.message()).told(file.path, 0)),
+    }
     if file.app is .Claude && file.size > NEAR { title_at_end(file, mut title) }
     if file.app is .Codex { title.text = names.lookup(file.session()) ?? "" }
     out.title = if title.text.is_empty() { past.text.head(past.text.clean(first, true), TITLE) } else { past.text.clean(title.text, true) }

@@ -11,8 +11,9 @@ Examples:
   past touched src/pool.ts
   past show 7c1e52d0:20                 what happened around line 20
 
-Exit status: 0 when something was found, 1 when nothing was, and 2 when the call
-was wrong or a log could not be read.
+Exit status: 0 when something was found, and 1 when nothing was. 2 when the call
+was wrong, when the results could not be written, or when nothing was found and
+some logs could not be read.
 
 Logs can hold secrets, and past shows them when they match.
 """)
@@ -77,7 +78,7 @@ pub struct Sessions { which: Which }
 /// Print one session.
 @derive(cli.Command)
 pub struct Show {
-    @cli.Command(positional: true, value_name: "SESSION[:LINE]", help: "The start of a session's ID, and a line of its log")
+    @cli.Command(positional: true, value_name: "SESSION[:LINE]", help: "The start of a session's ID, or the path of its log, and a line of it")
     session: str
     @cli.Command(help: "Also print what the commands printed")
     output: bool
@@ -117,7 +118,7 @@ fn run(call: Call) -> u8
 
 fn query(want: past.entry.Want, texts: Vec<str>, which: Which) -> past.query.Query needs { std.sys.Clock } fails { cli.Usage } {
     let needles: Vec<past.text.Needle> = []
-    for text in texts { if !text.is_empty() { needles.push(past.text.Needle.new(text, want is .Said)) } }
+    for text in texts { if !text.is_empty() { needles.push(past.text.Needle.new(text)) } }
     if needles.is_empty() && want is .Said { fail cli.refuse("past: say what to find, such as: past said \"connection pool\"") }
     past.query.Query { want, needles, place: .None, since: start(which)?, project: (which.project ?? "").clone() }
 }
@@ -135,18 +136,9 @@ fn style(json: bool) -> past.print.Style needs { std.sys.Env, std.sys.Stdio } {
 /// Looks for the logs, and says so when there are none.
 fn logs() -> past.logs.Found needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let found = past.logs.all()
-    for t in found.troubles { std.sys.Stdio.eprintln("past: can't look at ${past.text.clean(t.path, true)}: ${t.why}") }
-    if found.files.is_empty() && found.troubles.is_empty() {
-        std.sys.Stdio.eprintln("past: there are no logs in ${found.roots[0]} or ${found.roots[1]}")
-    }
+    for t in found.troubles { past.out.note("can't look at ${t.path}: ${t.why}") }
+    if found.files.is_empty() && found.troubles.is_empty() { past.out.note("there are no logs in ${found.roots[0]} or ${found.roots[1]}") }
     found
-}
-
-/// Keeps the logs that changed since then. An earlier log can't hold anything newer.
-fn keep_since(mut found: past.logs.Found, since: str) {
-    if since.is_empty() { return }
-    let from = (try std.time.parse_rfc3339(since)).ok() ?? return
-    found.files.retain { f => f.modified >= from.ns }
 }
 
 fn search(q: past.query.Query, which: Which) -> u8
@@ -163,6 +155,7 @@ fn search(q: past.query.Query, which: Which) -> u8
     for hit in mut tally.hits { hit.file = places[hit.file] }
     let style = style(which.json)
     let room = past.reader.Room.new()
+    let out = past.out.Out.new()
     let done: Set<u64> = Set.new()
     for i in 0..tally.hits.len() {
         let file = tally.hits[i].file
@@ -180,26 +173,25 @@ fn search(q: past.query.Query, which: Which) -> u8
             text.push(past.print.open_line(style, card))
             text.push("\n")
         }
-        if !say(text) { return 0 }
+        out.say(text)
+        if out.closed { return out.end(0) }
     }
-    remarks(tally.remarks, recent)
+    let notes: Vec<str> = []
+    for r in tally.remarks { notes.push(r.note.told(recent[r.file].path, r.line)) }
+    past.out.notes(notes)
     let matches: u64 = 0
     for s in tally.searched { matches += s.matches }
-    if !style.json && !found.files.is_empty() { let _ = say(summary(tally, recent, matches)) }
-    if matches > 0 { 0 } else if !found.troubles.is_empty() || any_unreadable(tally.remarks) { 2 } else { 1 }
+    if !style.json && !found.files.is_empty() { out.say(summary(tally, recent, matches)) }
+    out.end(status(matches, !found.troubles.is_empty() || any_unreadable(tally.remarks)))
 }
+
+/// The exit status after `shown` results. `missed` is true when more could be in what past couldn't read.
+fn status(shown: u64, missed: bool) -> u8 { if shown > 0 { 0 } else if missed { 2 } else { 1 } }
 
 fn any_unreadable(remarks: Vec<past.scan.Remark>) -> bool {
     for r in remarks { if r.note is .Unreadable | .TooLong | .Broken { return true } }
     false
 }
-
-/// False when nobody reads the results any more, as after `past ran git | head -1`.
-fn say(text: str) -> bool needs { std.sys.Stdio } {
-    (try std.sys.Stdio.write_out(text)).is_ok()
-}
-
-fn counted(n: u64, one: str, more: str) -> str { if n == 1 { "1 $one" } else { "$n $more" } }
 
 /// `3 matches in 2 of 4 sessions.` A subagent counts as a part of the session that started it.
 fn summary(tally: past.scan.Tally, files: Vec<past.logs.File>, matches: u64) -> str {
@@ -222,29 +214,8 @@ fn summary(tally: past.scan.Tally, files: Vec<past.logs.File>, matches: u64) -> 
     }
     let shown = tally.hits.len()
     let newest = if matches > shown { " These are the newest $shown. --limit shows more." } else { "" }
-    if matches == 0 { return "No match in ${counted(all.len(), "session", "sessions")}.\n" }
-    "${counted(matches, "match", "matches")} in ${with.len()} of ${counted(all.len(), "session", "sessions")}.$newest\n"
-}
-
-/// How many notes of one kind are written out.
-const MOST_NOTES: u64 = 3
-
-/// Says on standard error what could hide a match.
-fn remarks(all: Vec<past.scan.Remark>, files: Vec<past.logs.File>) needs { std.sys.Stdio } {
-    for k in 0..all.len() {
-        if k == MOST_NOTES {
-            std.sys.Stdio.eprintln("past: and ${counted(all.len() - k, "more note", "more notes")} like these")
-            return
-        }
-        let r = all[k]
-        let path = past.text.clean(files[r.file].path, true)
-        std.sys.Stdio.eprintln(match r.note {
-            .Unreadable { why } => "past: can't read $path: $why",
-            .TooLong => "past: left out line ${r.line} of $path, because it is longer than 16 MiB",
-            .Broken => "past: line ${r.line} of $path has your text but isn't whole, so it was left out",
-            .Strange { kind } => "past: line ${r.line} of $path has your text in a record of the unknown type '${past.text.clean(kind, true)}'",
-        })
-    }
+    if matches == 0 { return "No match in ${past.out.counted(all.len(), "session", "sessions")}.\n" }
+    "${past.out.counted(matches, "match", "matches")} in ${with.len()} of ${past.out.counted(all.len(), "session", "sessions")}.$newest\n"
 }
 
 fn sessions(which: Which) -> u8
@@ -262,9 +233,12 @@ fn sessions(which: Which) -> u8
     let project = std.text.lower(which.project ?? "")
     let room = past.reader.Room.new()
     let shown: u64 = 0
+    let out = past.out.Out.new()
+    let troubles: Vec<str> = []
     let more = for i in order {
         let card = past.print.card(found, i, mut room)
-        if card.subagent || !std.text.lower(card.about.folder).contains(project) { continue }
+        for text in card.about.troubles { troubles.push(text.clone()) }
+        if card.about.subagent || !std.text.lower(card.about.folder).contains(project) { continue }
         if shown == which.limit { break true }
         shown += 1
         let file = found.files[i]
@@ -272,49 +246,70 @@ fn sessions(which: Which) -> u8
         let text = if style.json { past.print.session_json(file, card, time) } else {
             "${past.print.header(style, file.app, card)}  ${short[i]}  ${past.print.when(time)}\n${past.print.open_line(style, card)}\n"
         }
-        if !say(text) { return 0 }
+        out.say(text)
+        if out.closed { return out.end(0) }
     } else { false }
+    past.out.notes(troubles)
     if !style.json && !found.files.is_empty() {
-        let _ = say(if more { "The newest $shown. --limit shows more.\n" } else if shown == 0 { "No sessions.\n" } else { "${counted(shown, "session", "sessions")}.\n" })
+        out.say(if more { "The newest $shown. --limit shows more.\n" } else if shown == 0 { "No sessions.\n" } else { "${past.out.counted(shown, "session", "sessions")}.\n" })
     }
-    if shown > 0 { 0 } else if found.troubles.is_empty() { 1 } else { 2 }
+    out.end(status(shown, !found.troubles.is_empty() || !troubles.is_empty()))
+}
+
+/// The logs that `wanted` stands for: the path of one, a whole ID, or else the start of some.
+fn fitting(files: Vec<past.logs.File>, wanted: str) -> Vec<u64> {
+    let same: Vec<u64> = []
+    let start: Vec<u64> = []
+    for i in 0..files.len() {
+        if files[i].path == wanted { return [i] }
+        if files[i].id == wanted { same.push(i) } else if files[i].id.starts_with(wanted) { start.push(i) }
+    }
+    if same.is_empty() { start } else { same }
+}
+
+/// Says which logs `wanted` can mean, so that the person can choose one.
+fn choose(files: Vec<past.logs.File>, all: Vec<u64>, wanted: str) needs { std.sys.Stdio } {
+    let alike = files[all[0]].id == wanted
+    past.out.note(if alike {
+        "${all.len()} logs have the ID '$wanted'. Write the path of one instead:"
+    } else {
+        "${all.len()} sessions start with '$wanted'. Write more of the ID:"
+    })
+    for k in 0..std.num.min(all.len(), 10) { past.out.note(if alike { files[all[k]].path.clone() } else { files[all[k]].id.clone() }) }
 }
 
 fn show(of: Show) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { cli.Usage } {
     let wanted = of.session.clone()
     let line: u64 = 0
-    if (try wanted.rfind(":")).ok() is .Some(at) {
+    // A colon before a slash belongs to the path of a log.
+    if (try wanted.rfind(":")).ok() is .Some(at) && !wanted[at..].contains("/") {
         line = (try std.num.parse_u64(wanted[at + 1..])).ok() ?? 0
         if line == 0 { fail cli.refuse("past: '${of.session}' isn't a SESSION:LINE, such as 7c1e52d0:28") }
         wanted = wanted[0..at].clone()
     }
     if wanted.is_empty() { fail cli.refuse("past: SESSION is empty") }
     let found = logs()
-    let fitting: Vec<u64> = []
-    for i in 0..found.files.len() {
-        if found.files[i].id == wanted { fitting = [i]; break }
-        if found.files[i].id.starts_with(wanted) { fitting.push(i) }
+    let all = fitting(found.files, wanted)
+    if all.is_empty() {
+        past.out.note("no session starts with '$wanted'")
+        return status(0, !found.troubles.is_empty())
     }
-    if fitting.is_empty() {
-        std.sys.Stdio.eprintln("past: no session starts with '$wanted'")
-        return if found.troubles.is_empty() { 1 } else { 2 }
-    }
-    if fitting.len() > 1 {
-        std.sys.Stdio.eprintln("past: ${fitting.len()} sessions start with '$wanted'. Write more of the ID:")
-        for k in 0..std.num.min(fitting.len(), 10) { std.sys.Stdio.eprintln("  ${found.files[fitting[k]].id}") }
+    if all.len() > 1 {
+        choose(found.files, all, wanted)
         return 2
     }
-    let file = found.files[fitting[0]].clone()
+    let file = found.files[all[0]].clone()
     let room = past.reader.Room.new()
-    let card = past.print.card(found, fitting[0], mut room)
+    let card = past.print.card(found, all[0], mut room)
     let order = past.show.Order { style: style(of.json), output: of.output, line }
+    let out = past.out.Out.new()
     try {
-        let outcome = past.show.session(file, card, order, mut room)?
-        if outcome.skipped > 0 { std.sys.Stdio.eprintln("past: left out ${counted(outcome.skipped, "line", "lines")} of ${file.path} that can't be read") }
-        if outcome.shown > 0 { 0 } else { 1 }
+        let outcome = past.show.session(file, card, order, mut room, mut out)?
+        if outcome.skipped > 0 { past.out.note("left out ${past.out.counted(outcome.skipped, "line", "lines")} of ${file.path} that can't be read") }
+        out.end(status(outcome.shown, outcome.skipped > 0))
     } catch { problem => {
-        std.sys.Stdio.eprintln("past: can't read ${file.path}: ${problem.message()}")
+        past.out.note(past.logs.Note.Unreadable(problem.message()).told(file.path, 0))
         2
     } }
 }

@@ -16,9 +16,8 @@ pub struct Card {
     pub about: past.logs.About
     /// The last part of the session's folder.
     pub project: str
-    pub subagent: bool
-    /// The command that continues the session. For a subagent, that is the session that started it. Its words are quoted,
-    /// so it can be printed as it is, and a person can paste it.
+    /// The command that continues the session. For a subagent, that is the session that started it. It is made for a
+    /// person to paste, so it is printed as it is.
     pub open: str
     /// Whether the folder in that command is no longer there.
     pub gone: bool
@@ -38,18 +37,16 @@ pub fn card(found: past.logs.Found, index: u64, mut room: past.reader.Room) -> C
         file = found.files[k].clone()
         top = past.logs.about(file, found.names, mut room)
     }
-    let subagent = !about.parent.is_empty()
-    if subagent && file.id != found.files[index].id && !top.title.is_empty() { about.title = top.title.clone() }
+    if about.subagent && file.id != found.files[index].id && !top.title.is_empty() { about.title = top.title.clone() }
     let folder = if top.folder.is_empty() { about.folder.clone() } else { top.folder.clone() }
     // The parent's log can be gone already. Its ID is still the one to open.
-    let id = past.text.quoted(if top.parent.is_empty() { file.session() } else { top.parent.clone() })
+    let id = past.text.pasted(if top.parent.is_empty() { file.session() } else { top.parent.clone() })
     let resume = if file.app is .Claude { "claude --resume $id" } else { "codex resume $id" }
     if file.archived { resume = "codex unarchive $id && $resume" }
     let gone = !folder.is_empty() && (try std.sys.Fs.exists(folder)).ok() == .Some(false)
     Card {
         project: project_of(about.folder)
-        subagent
-        open: if folder.is_empty() { resume } else { "cd ${past.text.quoted(folder)} && $resume" }
+        open: if folder.is_empty() { resume } else { "cd ${past.text.pasted(folder)} && $resume" }
         gone
         about
     }
@@ -65,7 +62,7 @@ fn app_name(app: past.entry.App) -> str { if app is .Claude { "Claude Code" } el
 pub fn header(style: Style, app: past.entry.App, card: Card) -> str {
     let project = if card.project.is_empty() { "(unknown folder)" } else { past.text.clean(card.project, true) }
     let title = if card.about.title.is_empty() { "(no title)" } else { card.about.title.clone() }
-    let kind = if card.subagent { " (subagent)" } else { "" }
+    let kind = if card.about.subagent { " (subagent)" } else { "" }
     "${painted(style, "1", project)} · ${app_name(app)} · ${painted(style, "1", title)}$kind\n"
 }
 
@@ -90,7 +87,9 @@ fn result(ending: past.entry.Ending) -> str {
     match ending.result {
         .Ok => "ok",
         .Failed => "failed",
+        .Refused => "refused",
         .Background => "background",
+        .Ended => "ended",
         .Unknown => "unknown",
     }
 }
@@ -209,7 +208,7 @@ fn about_log(file: past.logs.File, line: u64, card: Card, time: str) -> Object {
     o.text("app", if file.app is .Claude { "claude" } else { "codex" })
     o.text("session", file.id)
     if line > 0 { o.number("line", line.to_i64()) }
-    if card.subagent { o.text("parent", card.about.parent) }
+    if card.about.subagent { o.text("parent", card.about.parent) }
     o.text("project", card.about.folder)
     o.text("title", card.about.title)
     o.text("time", time)

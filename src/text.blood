@@ -1,59 +1,127 @@
 /// Finding words in text without regard to case, and making text from a log safe to print.
 namespace past.text
 
-/// One text to look for. `folded` is in lower case, and `run` is its longest part that every JSON writer leaves as it is.
+/// What the program puts between two fields that it shows as one text. A log has the fields apart, and a search looks
+/// through the raw line first, so it must never look there for words with a seam between them. `longest_run` leaves out
+/// everything that one of these seams could have made. Put fields together with `Seam.add` only, and a new seam needs no
+/// other change.
+@derive(Copy, std.Variants)
+pub enum Seam {
+    Line
+    Word
+    /// Before each option of a question.
+    Choice
+    /// Between an option and what it means.
+    Meaning
+}
+
+fn Seam.text(seam: Seam) -> str { match seam { .Line => "\n", .Word => " ", .Choice => "\n- ", .Meaning => ": " } }
+
+/// Adds `more` to `out`, with the seam between them when both have something in them.
+pub fn Seam.add(seam: Seam, mut out: str, more: str) {
+    if !out.is_empty() && !more.is_empty() { out.push(seam.text()) }
+    out.push(more)
+}
+
+/// One text to look for. `folded` is in lower case, and `run` is its longest part that every log has in one piece.
 pub struct Needle {
     pub folded: str
     pub run: str
     pub ascii: bool
 }
 
-/// Bytes that some JSON writer escapes: quotes, backslashes and controls always, and `/ < > & '` in a few libraries.
+/// Bytes that every JSON writer leaves as they are. Quotes, backslashes and controls are always escaped, and `/ < > & '` in
+/// a few libraries. `quoted` only adds bytes from among these.
 fn is_plain(b: u8) -> bool {
     b >= ' ' && b < 127 && b != '"' && b != '\\' && b != '/' && b != '<' && b != '>' && b != '&' && b != '\''
 }
 
-/// The longest part of `folded` that stands in a JSON string byte for byte. Without `spaces` it also ends at a space,
-/// for text that a log may keep as a list of words.
-fn longest_run(folded: str, spaces: bool) -> str {
+/// Which bytes of `text` a seam can have made, also when only a part of the seam is in it.
+fn in_seams(text: [u8]) -> Vec<bool> {
+    let out: Vec<bool> = Vec.filled(text.len(), false)
+    for seam in Seam.values() {
+        let words = seam.text()
+        let made: [u8] = words
+        // `end` is where the seam would end in `text`.
+        for end in 1..text.len() + made.len() {
+            let fits = true
+            for k in 0..made.len() {
+                let at = end + k
+                if at >= made.len() && at - made.len() < text.len() && text[at - made.len()] != made[k] { fits = false }
+            }
+            if !fits { continue }
+            for k in 0..made.len() {
+                let at = end + k
+                if at >= made.len() && at - made.len() < text.len() { out[at - made.len()] = true }
+            }
+        }
+    }
+    out
+}
+
+/// The longest part of `folded` whose bytes are all fine for `keep` and that no seam can have made.
+fn longest_run(folded: str, keep: (u8) -> bool from { keep }) -> str {
     let bytes: [u8] = folded
+    let seams = in_seams(bytes)
     let best_from: u64 = 0
     let best: u64 = 0
     let from: u64 = 0
     for i in 0..bytes.len() + 1 {
-        let inside = i < bytes.len() && is_plain(bytes[i]) && (spaces || bytes[i] != ' ')
-        if !inside {
-            if i - from > best {
-                best = i - from
-                best_from = from
-            }
-            from = i + 1
+        if i < bytes.len() && !seams[i] && keep(bytes[i]) { continue }
+        if i - from > best {
+            best = i - from
+            best_from = from
         }
+        from = i + 1
     }
     folded[best_from..best_from + best].clone()
 }
 
-pub fn Needle.new(text: str, spaces: bool) -> Needle {
-    let ascii = text.is_ascii()
-    let folded = if ascii { std.text.ascii_lower_str(text) } else { fold(text) }
-    Needle { run: longest_run(folded, spaces), folded, ascii }
+pub fn Needle.new(text: str) -> Needle {
+    let folded = fold(text)
+    Needle { run: longest_run(folded) { b => is_plain(b) }, ascii: text.is_ascii(), folded }
 }
+
+/// The longest part of a file's name that every log has in one piece. A log can have a path as a URL, with a percent
+/// sign and two digits for anything but these.
+pub fn run_of_name(name: str) -> str {
+    longest_run(name) { b => std.text.is_ascii_alnum(b) || b == '.' || b == '-' || b == '_' }
+}
+
+/// `small` in place of `c`, unless that would turn a letter from outside ASCII into one of ASCII, as with the Kelvin sign and
+/// `k`. Raw lines are searched for ASCII letters only, so such a letter is a letter of its own.
+fn unless_ascii(c: std.text.Char, small: std.text.Char) -> std.text.Char { if c >= 128 && small < 128 { c } else { small } }
+
+fn fold_one(c: std.text.Char) -> std.text.Char { unless_ascii(c, std.text.fold_char(c)) }
 
 fn fold(text: str) -> str {
-    let out = ""
-    for c in text.chars() { out.push_char(std.text.fold_char(c)) }
+    let out = std.text.with_capacity(text.len())
+    for c in text.chars() { out.push_char(fold_one(c)) }
     out
 }
 
-/// `text` in lower case with every character at the byte where it was. One whose lower case takes more or fewer bytes
-/// stays as it is, so that a place in the result is a place in `text`.
-pub fn lower_in_place(text: str) -> str {
+fn small(c: std.text.Char) -> std.text.Char { unless_ascii(c, std.text.lower_char(c)) }
+
+/// `text` in lower case, character by character.
+pub fn lower(text: str) -> str {
+    if text.is_ascii() { return std.text.ascii_lower_str(text) }
     let out = std.text.with_capacity(text.len())
-    for c in text.chars() {
-        let lower = std.text.lower_char(c)
-        out.push_char(if width(lower) == width(c) { lower } else { c })
-    }
+    for c in text.chars() { out.push_char(small(c)) }
     out
+}
+
+/// Where the character stands in `text` that is at byte `at` of `lower(text)`. The lower case of some letters takes more or
+/// fewer bytes.
+pub fn before_lower(text: str, at: u64) -> u64 {
+    if text.is_ascii() { return at }
+    let place: u64 = 0
+    let passed: u64 = 0
+    while passed < at && place < text.len() {
+        let next = std.text.decode_char(text, place)
+        place += next.len
+        passed += width(small(next.c))
+    }
+    place
 }
 
 /// How many bytes `c` takes in UTF-8.
@@ -77,17 +145,24 @@ fn starts_folded(text: str, from: u64, folded: str) -> bool {
         if at >= text.len() { return false }
         let have = std.text.decode_char(text, at)
         let want = std.text.decode_char(folded, k)
-        if std.text.fold_char(have.c) != want.c { return false }
+        if fold_one(have.c) != want.c { return false }
         at += have.len
         k += want.len
     }
     true
 }
 
+/// What stands in `text` after the first `open` and before the next `close`, or before the end. Empty without `open`.
+pub fn between(text: str, open: str, close: str) -> str {
+    let from = (text.find(open) ?? return "") + open.len()
+    let to = text.find_from(close, from) ?? text.len()
+    text[from..to].clone()
+}
+
 /// Whether a terminal could act on `c` instead of showing it: control characters, and those that turn the direction
 /// of the text around.
 fn is_control(c: u32) -> bool {
-    c < 32 || (c >= 127 && c < 160) || (c >= 0x200B && c <= 0x200F) || (c >= 0x2028 && c <= 0x202E)
+    c < 32 || (c >= 127 && c < 160) || c == 0x61C || (c >= 0x200B && c <= 0x200F) || (c >= 0x2028 && c <= 0x202E)
         || (c >= 0x2060 && c <= 0x2069) || c == 0xFEFF
 }
 
@@ -188,41 +263,48 @@ fn tail(text: str, most: u64) -> str {
     text[if space + 1 < text.len() { space + 1 } else { at }..].clone()
 }
 
-/// `word` as one word of a shell command, without anything that a terminal would act on.
+/// `word` as one word of a shell command.
 pub fn quoted(word: str) -> str {
-    for c in word.chars() { if is_control(c) { return escaped(word) } }
-    let bytes: [u8] = word
-    let plain = bytes.len() > 0
-    for b in bytes {
-        if !(std.text.is_ascii_alnum(b) || b == '/' || b == '.' || b == '-' || b == '_' || b == '+' || b == ':'
-            || b == '@' || b == '%' || b == ',' || b == '=' || b >= 128) { plain = false }
+    if is_bare(word) { word.clone() } else { "'${word.replace("'", "'\\''")}'" }
+}
+
+/// Whether every shell takes `word` as it is.
+fn is_bare(word: [u8]) -> bool {
+    for b in word {
+        if !(std.text.is_ascii_alnum(b) || b == '/' || b == '.' || b == '-' || b == '_' || b == '+' || b == ':' || b == '@'
+            || b == '%' || b == ',' || b == '=' || b >= 128) { return false }
     }
-    if plain { return word.clone() }
+    word.len() > 0
+}
+
+/// `word` for a command that is printed for a person to paste. The terminal acts on nothing in it, and no shell reads more
+/// than one word: where this form isn't known, the command fails before it does anything.
+pub fn pasted(word: str) -> str {
+    for c in word.chars() { if is_control(c) { return in_numbers(word) } }
+    if is_bare(word) { return word.clone() }
     let out = "'"
-    out.push(word.replace("'", "'\\''"))
+    for c in word.chars() {
+        // Fish takes `\'` inside the quotes for a quote, so both stand outside.
+        if c == '\'' { out.push("'\\''") } else if c == '\\' { out.push("'\\\\'") } else { out.push_char(c) }
+    }
     out.push("'")
     out
 }
 
-const HEX: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
-
-/// `word` as `$'…'`, which bash, zsh and ksh read. It can name a control character, and other quotes can't.
-fn escaped(word: str) -> str {
+/// `word` as `$'…'` with a number for each byte that can't be printed. This is the only form that can name a control
+/// character, and POSIX has it since 2024. The numbers are octal, because the length of others isn't settled there.
+/// Quotes get a number too, so that a shell without this form still finds the end.
+fn in_numbers(word: str) -> str {
     let out = "$'"
     for c in word.chars() {
-        if is_control(c) {
-            let one: str = ""
-            one.push_char(c)
-            let bytes: [u8] = one
-            for b in bytes {
-                out.push("\\x")
-                out.push(HEX[b.to_u64() >> 4])
-                out.push(HEX[b.to_u64() & 15])
-            }
-        } else {
-            if c == '\'' || c == '\\' { out.push("\\") }
-            out.push_char(c)
+        let one: str = ""
+        one.push_char(c)
+        if !is_control(c) && c != '\'' && c != '\\' {
+            out.push(one)
+            continue
         }
+        let bytes: [u8] = one
+        for b in bytes { out.push("\\${b >> 6}${(b >> 3) & 7}${b & 7}") }
     }
     out.push("'")
     out

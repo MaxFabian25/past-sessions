@@ -1,0 +1,34 @@
+/// Reads which files a patch changes. Codex keeps the changes of its older logs only as the patch that the agent wrote.
+namespace past.patch
+
+pub struct Change {
+    /// As the patch has it, so mostly from the folder on that the agent worked in.
+    pub file: str
+    pub how: past.entry.How
+}
+
+/// The files in the patch, in its order. A moved file is a change of the old one and a new one.
+pub fn changes(patch: str) -> Vec<Change> {
+    let out: Vec<Change> = []
+    // The lines of an update start with a space, `+` or `-`, so that one with ` *** Add File: ` belongs to the file.
+    // Around the other parts, Codex allows spaces before a header.
+    let in_update = false
+    for line in patch.lines() {
+        let head = if in_update { line.trim_end() } else { line.trim() }
+        if after(head, "*** Add File: ") is .Some(file) {
+            out.push(Change { file, how: .Created })
+            in_update = false
+        } else if after(head, "*** Delete File: ") is .Some(file) {
+            out.push(Change { file, how: .Deleted })
+            in_update = false
+        } else if after(head, "*** Update File: ") is .Some(file) {
+            out.push(Change { file, how: .Changed })
+            in_update = true
+        } else if after(head, "*** Move to: ") is .Some(file) {
+            out.push(Change { file, how: .Created })
+        }
+    }
+    out
+}
+
+fn after(line: str, mark: str) -> Option<str> { if line.starts_with(mark) { .Some(line[mark.len()..].clone()) } else { .None } }

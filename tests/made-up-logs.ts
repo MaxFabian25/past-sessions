@@ -5,24 +5,76 @@
 import { zstdCompressSync } from "node:zlib";
 
 export type Step =
-  | { readonly you: string; readonly queued?: boolean }
+  /** A list stands for a message with a picture between its texts. */
+  | {
+      readonly you: string | ReadonlyArray<string>;
+      readonly queued?: boolean;
+    }
   | { readonly agent: string }
   | { readonly thinks: string }
+  | { readonly slash: string; readonly args?: string }
+  | {
+      readonly asks: string;
+      readonly options: ReadonlyArray<readonly [string, string?]>;
+      readonly answer?: string;
+    }
+  | { readonly plans: string }
   | {
       readonly run: string;
       readonly prints: string;
+      /** What it printed to standard error. */
+      readonly complains?: string;
       /** Absent for a command that never finished. */
       readonly exit?: number;
+      /** The app called this exit status fine, and left the number out. */
+      readonly fine?: boolean;
       readonly background?: boolean;
+      /** Who refused it, so that it never ran. */
+      readonly refused?: "person" | "hook" | "rule" | "app";
     }
-  | { readonly edits: string; readonly to?: string }
+  | { readonly monitors: string }
+  /** A command that the person ran with `!`. */
+  | {
+      readonly byHand: string;
+      readonly prints?: string;
+      readonly complains?: string;
+    }
+  | {
+      readonly edits: string;
+      readonly to?: string;
+      readonly renamed?: string;
+      readonly fails?: boolean;
+    }
   | { readonly writes: string; readonly to?: string }
+  | { readonly deletes: string }
   | { readonly reads: string; readonly prints?: string }
+  /** The agent looks at a picture. */
+  | { readonly views: string; readonly fails?: boolean }
+  /** The next steps happen in this folder. */
+  | { readonly goes: string }
   /** A line that is put in the file as it is. */
   | { readonly raw: string };
 
+/**
+ * Versions of Codex, one for each form that its logs had. `docs/codex-logs.md` says what each of them wrote and which
+ * tags of its source that was read from.
+ */
+export const VERSIONS = [
+  "0.62",
+  "0.98",
+  "0.110",
+  "0.128",
+  "0.130",
+  "0.137",
+  "0.144",
+  "0.180",
+] as const;
+export type Version = (typeof VERSIONS)[number];
+
 export interface Story {
-  readonly app: "claude" | "codex" | "codex-legacy";
+  readonly app: "claude" | "codex";
+  /** For Codex. The newest one when it is absent. */
+  readonly version?: Version;
   readonly id: string;
   readonly folder: string;
   readonly title?: string;
@@ -54,11 +106,27 @@ function clock(story: Story) {
   };
 }
 
+const REFUSALS = {
+  person:
+    "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).",
+  hook: "PreToolUse:Bash hook error: [check.sh]: Not here",
+  rule: "Permission to use Bash with command x has been denied.",
+  app: "<tool_use_error>InputValidationError: Bash failed</tool_use_error>",
+};
+
+/** What Codex and Claude Code show as one text. */
+const oneText = (texts: string | ReadonlyArray<string>) =>
+  typeof texts === "string" ? texts : texts.join("\n");
+
+const below = (...texts: ReadonlyArray<string>) =>
+  texts.filter((text) => text !== "").join("\n");
+
 function claudeLines(story: Story): Array<string> {
   const next = clock(story);
   const lines: Array<string> = [];
   let count = 0;
   let parentUuid: string | null = null;
+  let folder = story.folder;
   const put = (record: Json) => lines.push(JSON.stringify(record));
   const uuid = () =>
     `${story.id.slice(0, 8)}-0000-4000-8000-${String(++count).padStart(12, "0")}`;
@@ -72,7 +140,7 @@ function claudeLines(story: Story): Array<string> {
       uuid: id,
       userType: "external",
       entrypoint: "cli",
-      cwd: story.folder,
+      cwd: folder,
       sessionId: story.parent ?? story.id,
       version: "2.1.357",
       gitBranch: "main",
@@ -132,6 +200,20 @@ function claudeLines(story: Story): Array<string> {
     );
     return id;
   };
+  const person = (content: string, timestamp: string) => {
+    envelope({ type: "user", message: { role: "user", content }, timestamp });
+  };
+  /** A command that changed files, as the app found out. */
+  const byCommand = (command: string, bashEditDiff: Json) => {
+    const id = tool("Bash", { command, description: "Run it" }, next());
+    result(
+      id,
+      "",
+      false,
+      { stdout: "", stderr: "", interrupted: false, bashEditDiff },
+      next(),
+    );
+  };
   if (story.title !== undefined)
     put({
       type: "custom-title",
@@ -156,10 +238,84 @@ function claudeLines(story: Story): Array<string> {
       else
         envelope({
           type: "user",
-          message: { role: "user", content: step.you },
+          message: {
+            role: "user",
+            content:
+              typeof step.you === "string"
+                ? step.you
+                : step.you.flatMap((text, i) => [
+                    ...(i === 0 ? [] : [{ type: "image", source: {} }]),
+                    { type: "text", text },
+                  ]),
+          },
           timestamp: now,
         });
-      put({ type: "last-prompt", lastPrompt: step.you, sessionId: story.id });
+      put({
+        type: "last-prompt",
+        lastPrompt: oneText(step.you),
+        sessionId: story.id,
+      });
+    } else if ("slash" in step)
+      person(
+        `<command-message>${step.slash.slice(1)}</command-message>\n<command-name>${step.slash}</command-name>${step.args === undefined ? "" : `\n<command-args>${step.args}</command-args>`}`,
+        now,
+      );
+    else if ("byHand" in step) {
+      const input = `<bash-input>${step.byHand}</bash-input>`;
+      if (step.prints === undefined) {
+        person(input, now);
+        continue;
+      }
+      const output = `<bash-stdout>${step.prints}</bash-stdout><bash-stderr>${step.complains ?? ""}</bash-stderr>`;
+      // The app writes one message or two.
+      if (count % 3 === 0) person(input + output, now);
+      else {
+        person(input, now);
+        person(output, next());
+      }
+    } else if ("goes" in step) folder = step.goes;
+    else if ("asks" in step) {
+      const id = tool(
+        "AskUserQuestion",
+        {
+          questions: [
+            {
+              question: step.asks,
+              header: "Choice",
+              multiSelect: false,
+              options: step.options.map(([label, description]) => ({
+                label,
+                ...(description === undefined ? {} : { description }),
+              })),
+            },
+          ],
+        },
+        now,
+      );
+      if (step.answer !== undefined)
+        result(
+          id,
+          `User has answered your questions: "${step.asks}"="${step.answer}"`,
+          false,
+          { questions: [], answers: { [step.asks]: step.answer } },
+          next(),
+        );
+    } else if ("plans" in step) {
+      const id = tool("ExitPlanMode", { plan: step.plans }, now);
+      result(id, "User has approved your plan.", false, {}, next());
+    } else if ("monitors" in step) {
+      const id = tool(
+        "Monitor",
+        { command: step.monitors, description: "Watch it", persistent: false },
+        now,
+      );
+      result(
+        id,
+        "Monitor started (task m1, timeout 300000ms).",
+        false,
+        { taskId: "m1", timeoutMs: 300_000, persistent: false },
+        next(),
+      );
     } else if ("agent" in step)
       assistant({ type: "text", text: step.agent }, now);
     else if ("thinks" in step)
@@ -174,7 +330,18 @@ function claudeLines(story: Story): Array<string> {
         now,
       );
       const done = next();
-      if (step.background === true)
+      const complains = step.complains ?? "";
+      if (step.refused !== undefined)
+        result(
+          id,
+          REFUSALS[step.refused],
+          true,
+          step.refused === "person"
+            ? "User rejected tool use"
+            : `Error: ${REFUSALS[step.refused]}`,
+          done,
+        );
+      else if (step.background === true)
         result(
           id,
           `Command running in background with ID: b${String(count)}`,
@@ -183,24 +350,34 @@ function claudeLines(story: Story): Array<string> {
             stdout: "",
             stderr: "",
             interrupted: false,
-            backgroundTaskId: `b${String(count)}`,
+            // Many logs lack the field.
+            ...(count % 2 === 0
+              ? {}
+              : { backgroundTaskId: `b${String(count)}` }),
           },
           done,
         );
-      else if (step.exit === 0)
+      else if (step.exit === 0 || step.fine === true)
         result(
           id,
-          step.prints,
+          below(step.prints, complains),
           false,
-          { stdout: step.prints, stderr: "", interrupted: false },
+          {
+            stdout: step.prints,
+            stderr: complains,
+            interrupted: false,
+            ...(step.fine === true
+              ? { returnCodeInterpretation: "No matches found" }
+              : {}),
+          },
           done,
         );
       else if (step.exit !== undefined)
         result(
           id,
-          `Exit code ${String(step.exit)}\n${step.prints}`,
+          `Exit code ${String(step.exit)}\n${below(step.prints, complains)}`,
           true,
-          `Error: Exit code ${String(step.exit)}\n${step.prints}`,
+          `Error: Exit code ${String(step.exit)}\n${below(step.prints, complains)}`,
           done,
         );
     } else if ("edits" in step) {
@@ -214,13 +391,29 @@ function claudeLines(story: Story): Array<string> {
         },
         now,
       );
-      result(
-        id,
-        `The file ${step.edits} has been updated successfully.`,
-        false,
-        { filePath: step.edits },
-        next(),
-      );
+      if (step.fails === true)
+        result(
+          id,
+          "<tool_use_error>String to replace not found in file.</tool_use_error>",
+          true,
+          "Error: String to replace not found in file.",
+          next(),
+        );
+      else
+        result(
+          id,
+          `The file ${step.edits} has been updated successfully.`,
+          false,
+          { filePath: step.edits },
+          next(),
+        );
+      // The app has no tool that renames a file, so agents use a command.
+      if (step.renamed !== undefined)
+        byCommand(`mv ${step.edits} ${step.renamed}`, {
+          changedFiles: [step.edits, step.renamed],
+          createdFiles: [step.renamed],
+          deletedFiles: [step.edits],
+        });
     } else if ("writes" in step) {
       const id = tool(
         "Write",
@@ -234,6 +427,30 @@ function claudeLines(story: Story): Array<string> {
         { type: "create", filePath: step.writes },
         next(),
       );
+    } else if ("deletes" in step)
+      byCommand(`rm ${step.deletes}`, {
+        changedFiles: [step.deletes],
+        createdFiles: [],
+        deletedFiles: [step.deletes],
+      });
+    else if ("views" in step) {
+      const id = tool("Read", { file_path: step.views }, now);
+      if (step.fails === true)
+        result(
+          id,
+          "File does not exist.",
+          true,
+          "Error: File does not exist.",
+          next(),
+        );
+      else
+        result(
+          id,
+          [{ type: "image", source: { type: "base64", data: "iVBORw0" } }],
+          false,
+          { type: "image", file: {} },
+          next(),
+        );
     } else {
       const id = tool("Read", { file_path: step.reads }, now);
       result(
@@ -248,17 +465,40 @@ function claudeLines(story: Story): Array<string> {
   return lines;
 }
 
+/** What a tool's end said to the model: a structure at first, and plain text later. */
+const structured = (output: string, exit: number) =>
+  JSON.stringify({
+    output,
+    metadata: { exit_code: exit, duration_seconds: 0.4 },
+  });
+const inWords = (output: string, exit: number) =>
+  `Exit code: ${String(exit)}\nWall time: 0.4 seconds\nOutput:\n${output}`;
+const inChunks = (output: string, exit: number) =>
+  `Chunk ID: 1a2b3c\nWall time: 0.4 seconds\nProcess exited with code ${String(exit)}\nOriginal token count: 9\nOutput:\n${output}`;
+
 function codexLines(story: Story): Array<string> {
   const next = clock(story);
-  const legacy = story.app === "codex-legacy";
+  const version = story.version ?? "0.180";
+  const minor = Number(version.slice(2));
+  /** Finished messages, commands and changes are items since 0.158. */
+  const hasItems = minor >= 158;
   const lines: Array<string> = [];
-  let ordinal = 0;
+  let folder = story.folder;
+  let calls = 0;
   const put = (timestamp: string, type: string, payload: Json) =>
     lines.push(
-      JSON.stringify({ timestamp, ordinal: ordinal++, type, payload }),
+      JSON.stringify({
+        timestamp,
+        ...(hasItems ? { ordinal: lines.length } : {}),
+        type,
+        payload,
+      }),
     );
+  const event = (timestamp: string, payload: Json) => {
+    put(timestamp, "event_msg", payload);
+  };
   const item = (timestamp: string, value: Json) => {
-    put(timestamp, "event_msg", {
+    event(timestamp, {
       type: "item_completed",
       thread_id: story.id,
       turn_id: "turn-1",
@@ -270,146 +510,395 @@ function codexLines(story: Story): Array<string> {
   const response = (timestamp: string, payload: Json) => {
     put(timestamp, "response_item", payload);
   };
+  const message = (timestamp: string, role: string, text: string) => {
+    response(timestamp, {
+      type: "message",
+      role,
+      content: [{ type: role === "user" ? "input_text" : "output_text", text }],
+    });
+  };
+  const called = (timestamp: string, id: string, name: string, input: Json) => {
+    response(timestamp, {
+      type: "function_call",
+      name,
+      arguments: JSON.stringify(input),
+      call_id: id,
+    });
+  };
+  const custom = (
+    timestamp: string,
+    id: string,
+    name: string,
+    input: string,
+  ) => {
+    response(timestamp, {
+      type: "custom_tool_call",
+      status: "completed",
+      call_id: id,
+      name,
+      input,
+    });
+  };
+  const answered = (
+    timestamp: string,
+    id: string,
+    output: unknown,
+    isCustom = false,
+  ) => {
+    response(timestamp, {
+      type: isCustom ? "custom_tool_call_output" : "function_call_output",
+      call_id: id,
+      output,
+    });
+  };
+  const turn = (timestamp: string) => {
+    put(timestamp, "turn_context", {
+      cwd: folder,
+      approval_policy: "on-request",
+      sandbox_policy: { mode: "workspace-write" },
+      model: "gpt-6.3-astra",
+      summary: "auto",
+    });
+  };
+  const said = (timestamp: string, texts: string | ReadonlyArray<string>) => {
+    message(timestamp, "user", oneText(texts));
+    if (hasItems)
+      item(timestamp, {
+        type: "UserMessage",
+        id: "u1",
+        content:
+          typeof texts === "string"
+            ? [{ type: "text", text: texts, text_elements: [] }]
+            : texts.flatMap((text, i) => [
+                ...(i === 0 ? [] : [{ type: "image", image_url: "data:" }]),
+                { type: "text", text, text_elements: [] },
+              ]),
+      });
+    else event(timestamp, { type: "user_message", message: oneText(texts) });
+  };
+  const replied = (timestamp: string, text: string) => {
+    message(timestamp, "assistant", text);
+    if (hasItems)
+      item(timestamp, {
+        type: "AgentMessage",
+        id: "a1",
+        content: [{ type: "Text", text }],
+        phase: "final_answer",
+      });
+    else event(timestamp, { type: "agent_message", message: text });
+  };
+
+  /** Starts a command as this version's models did, and gives back how its end is written. */
+  const start = (timestamp: string, id: string, command: string) => {
+    const words = ["/bin/bash", "-lc", command];
+    if (minor === 110) {
+      response(timestamp, {
+        type: "local_shell_call",
+        call_id: id,
+        status: "completed",
+        action: { type: "exec", command: words, working_directory: folder },
+      });
+      return structured;
+    }
+    if (minor < 98) {
+      called(timestamp, id, "shell", { command: words, workdir: folder });
+      return structured;
+    }
+    if (minor === 98 || minor === 137) {
+      called(timestamp, id, "shell_command", { command, workdir: folder });
+      return inWords;
+    }
+    called(timestamp, id, "exec_command", { cmd: command, workdir: folder });
+    return inChunks;
+  };
+
+  const execution = (
+    timestamp: string,
+    command: string,
+    more: Readonly<Record<"status" | "output" | "source", string>>,
+    exit: number | undefined,
+  ) => {
+    item(timestamp, {
+      type: "CommandExecution",
+      id: "c1",
+      command: ["/bin/bash", "-lc", command],
+      cwd: folder,
+      parsed_cmd: [{ type: "unknown", cmd: command }],
+      source: more.source,
+      aggregated_output: more.output,
+      ...(exit === undefined ? {} : { exit_code: exit }),
+      duration: { secs: 0, nanos: 400_000_000 },
+      status: more.status,
+    });
+  };
+
+  const runs = (
+    timestamp: string,
+    id: string,
+    step: Extract<Step, { readonly run: string }>,
+  ) => {
+    const { run, exit, refused, background } = step;
+    const prints = below(step.prints, step.complains ?? "");
+    if (minor === 144) {
+      custom(
+        timestamp,
+        id,
+        "exec",
+        `const r = await tools.exec_command({ cmd: ${JSON.stringify(run)} });\ntext(r.output);\n`,
+      );
+      if (exit === undefined) return;
+      const state =
+        background === true
+          ? "Script running with cell ID 7"
+          : refused === undefined
+            ? "Script completed"
+            : "Script failed";
+      answered(
+        next(),
+        id,
+        [
+          {
+            type: "input_text",
+            text: `${state}\nWall time 0.4 seconds\nOutput:\n`,
+          },
+          { type: "input_text", text: prints },
+        ],
+        true,
+      );
+      return;
+    }
+    const written = start(timestamp, id, run);
+    const isRefused = refused !== undefined;
+    if (exit === undefined && !isRefused) return;
+    const done = next();
+    if (isRefused) answered(done, id, "exec command rejected by user");
+    else if (background === true)
+      answered(
+        done,
+        id,
+        written === inChunks
+          ? `Chunk ID: 1a2b3c\nWall time: 10.0 seconds\nProcess running with session ID 7\nOutput:\n${prints}`
+          : "aborted by user after 1.2s",
+      );
+    else answered(done, id, written(prints, exit ?? 0));
+    if (!hasItems) return;
+    if (isRefused)
+      execution(
+        done,
+        run,
+        {
+          status: "declined",
+          output: "exec command rejected by user",
+          source: "agent",
+        },
+        -1,
+      );
+    // An item comes when the command has ended, also in the background.
+    else
+      execution(
+        done,
+        run,
+        {
+          status: exit === 0 ? "completed" : "failed",
+          output: prints,
+          source: "unified_exec_startup",
+        },
+        exit,
+      );
+  };
+
+  /** Models name files from the folder on in which they work. */
+  const named = (file: string) =>
+    file.startsWith(`${folder}/`) ? file.slice(folder.length + 1) : file;
+
+  const patches = (
+    timestamp: string,
+    id: string,
+    patch: string,
+    changes: Json,
+    fails: boolean,
+  ) => {
+    const input = `*** Begin Patch\n${patch}\n*** End Patch`;
+    const asFunction = minor === 110;
+    if (asFunction) called(timestamp, id, "apply_patch", { input });
+    else custom(timestamp, id, "apply_patch", input);
+    const done = next();
+    if (fails) {
+      if (hasItems)
+        item(done, {
+          type: "FileChange",
+          id,
+          changes,
+          status: "failed",
+          stdout: "",
+          stderr: "",
+        });
+      answered(
+        done,
+        id,
+        "apply_patch verification failed: Failed to find expected lines",
+        !asFunction,
+      );
+      return;
+    }
+    const outcome = {
+      status: "completed",
+      stdout: "Success. Updated the following files:\n",
+      stderr: "",
+      changes,
+    };
+    if (hasItems) item(done, { type: "FileChange", id, ...outcome });
+    else if (minor >= 130)
+      event(done, {
+        type: "patch_apply_end",
+        call_id: id,
+        turn_id: "turn-1",
+        success: true,
+        ...outcome,
+      });
+    const list = Object.keys(changes).map((file) => `M ${named(file)}\n`);
+    answered(
+      done,
+      id,
+      (minor <= 130 ? structured : inWords)(
+        `Success. Updated the following files:\n${list.join("")}`,
+        0,
+      ),
+      !asFunction,
+    );
+  };
+
   put(story.start, "session_meta", {
-    session_id: story.parent ?? story.id,
+    ...(minor >= 144 ? { session_id: story.parent ?? story.id } : {}),
     id: story.id,
     timestamp: story.start,
     cwd: story.folder,
     originator: "codex-tui",
-    cli_version: "0.180.0",
+    cli_version: `${version}.0`,
     source:
-      story.parent === undefined
+      story.parent === undefined || minor < 98
         ? "cli"
-        : { subagent: { thread_spawn: { parent_thread_id: story.parent } } },
-    ...(story.parent === undefined ? {} : { parent_thread_id: story.parent }),
-    base_instructions: { text: "You are Codex, a coding agent." },
-    ...(legacy ? {} : { history_mode: "paginated" }),
+        : {
+            subagent: {
+              thread_spawn: { parent_thread_id: story.parent, depth: 1 },
+            },
+          },
+    ...(story.parent === undefined || minor < 137
+      ? {}
+      : { parent_thread_id: story.parent }),
+    ...(minor < 98
+      ? { instructions: null }
+      : { base_instructions: { text: "You are Codex, a coding agent." } }),
+    ...(minor < 144 ? {} : { history_mode: hasItems ? "paginated" : "legacy" }),
   });
-  response(story.start, {
-    type: "message",
-    role: "user",
-    content: [
-      {
-        type: "input_text",
-        text: `<environment_context>\n  <cwd>${story.folder}</cwd>\n</environment_context>`,
-      },
-    ],
-  });
+  message(
+    story.start,
+    "user",
+    `<environment_context>\n  <cwd>${story.folder}</cwd>\n</environment_context>`,
+  );
+  turn(story.start);
   for (const step of story.steps) {
     const now = next();
-    const id = `call_${story.id.slice(0, 8)}${String(ordinal).padStart(4, "0")}`;
+    calls += 1;
+    const id = `call_${story.id.slice(0, 8)}${String(calls).padStart(4, "0")}`;
     if ("raw" in step) lines.push(step.raw);
-    else if ("you" in step) {
-      response(now, {
-        type: "message",
-        role: "user",
-        content: [{ type: "input_text", text: step.you }],
-      });
-      if (legacy)
-        put(now, "event_msg", { type: "user_message", message: step.you });
-      else
-        item(now, {
-          type: "UserMessage",
-          id,
-          content: [{ type: "text", text: step.you, text_elements: [] }],
-        });
-    } else if ("agent" in step) {
-      response(now, {
-        type: "message",
-        id,
-        role: "assistant",
-        content: [{ type: "output_text", text: step.agent }],
-      });
-      if (legacy)
-        put(now, "event_msg", { type: "agent_message", message: step.agent });
-      else
-        item(now, {
-          type: "AgentMessage",
-          id,
-          content: [{ type: "Text", text: step.agent }],
-          phase: "final_answer",
-        });
+    else if ("you" in step) said(now, step.you);
+    else if ("slash" in step)
+      said(now, `${step.slash} ${step.args ?? ""}`.trim());
+    else if ("agent" in step) replied(now, step.agent);
+    else if ("asks" in step) {
+      replied(now, step.asks);
+      if (step.answer !== undefined) said(next(), step.answer);
+    } else if ("plans" in step) {
+      if (minor < 98) replied(now, step.plans);
+      else item(now, { type: "Plan", id, text: step.plans });
     } else if ("thinks" in step)
       response(now, {
         type: "reasoning",
         summary: [],
         encrypted_content: "gAAAAAB",
       });
-    else if ("run" in step || "reads" in step) {
-      const command = "run" in step ? step.run : `cat ${step.reads}`;
-      const prints = step.prints ?? "const a = 1";
-      const exit = "run" in step ? step.exit : 0;
-      const words = ["/bin/bash", "-lc", command];
-      response(now, {
-        type: "function_call",
-        name: legacy ? "shell" : "exec_command",
-        arguments: JSON.stringify(
-          legacy ? { command: words } : { cmd: command, workdir: story.folder },
-        ),
-        call_id: id,
+    else if ("goes" in step) {
+      folder = step.goes;
+      turn(now);
+    } else if ("run" in step) runs(now, id, step);
+    else if ("reads" in step)
+      runs(now, id, {
+        run: `cat ${step.reads}`,
+        prints: step.prints ?? "const a = 1",
+        exit: 0,
       });
+    else if ("monitors" in step)
+      runs(now, id, {
+        run: step.monitors,
+        prints: "",
+        exit: 0,
+        background: !hasItems,
+      });
+    else if ("byHand" in step) {
+      const prints = below(step.prints ?? "", step.complains ?? "");
+      message(
+        now,
+        "user",
+        `<user_shell_command>\n<command>\n${step.byHand}\n</command>\n<result>\nExit code: 0\nDuration: 0.0123 seconds\nOutput:\n${prints}\n</result>\n</user_shell_command>`,
+      );
+      if (hasItems)
+        execution(
+          now,
+          step.byHand,
+          { status: "completed", output: prints, source: "user_shell" },
+          0,
+        );
+    } else if ("views" in step) {
+      called(now, id, "view_image", { path: named(step.views) });
       const done = next();
-      if (exit === undefined) continue;
-      response(done, {
-        type: "function_call_output",
-        call_id: id,
-        output: legacy
-          ? JSON.stringify({
-              output: prints,
-              metadata: { exit_code: exit, duration_seconds: 0.4 },
-            })
-          : `Chunk ID: 1a2b3c\nWall time: 0.4 seconds\nProcess exited with code ${String(exit)}\nOutput:\n${prints}`,
-      });
-      if (!legacy)
-        item(done, {
-          type: "CommandExecution",
+      if (step.fails === true)
+        answered(
+          done,
           id,
-          command: words,
-          cwd: story.folder,
-          parsed_cmd: [
-            "reads" in step
-              ? { type: "read", cmd: command, name: "a", path: step.reads }
-              : { type: "unknown", cmd: command },
-          ],
-          source: "unified_exec_startup",
-          aggregated_output: prints,
-          exit_code: exit,
-          duration: { secs: 0, nanos: 400_000_000 },
-          status: exit === 0 ? "completed" : "failed",
+          `unable to locate image at \`${step.views}\`: No such file`,
+        );
+      else if (minor <= 98) answered(done, id, "attached local image path");
+      else
+        answered(done, id, [
+          { type: "input_image", image_url: "data:image/png;base64,iVBORw0" },
+        ]);
+      if (hasItems && step.fails !== true)
+        item(done, {
+          type: "ImageView",
+          id,
+          path: Bun.pathToFileURL(step.views).href,
         });
-    } else {
-      const path = "edits" in step ? step.edits : step.writes;
-      const change =
-        "edits" in step
-          ? {
-              type: "update",
-              unified_diff: `@@ -1 +1 @@\n-before\n+${step.to ?? "after"}\n`,
-              move_path: null,
-            }
-          : { type: "add", content: step.to ?? "new" };
-      response(now, {
-        type: "custom_tool_call",
-        status: "completed",
-        call_id: id,
-        name: "apply_patch",
-        input: `*** Begin Patch\n*** ${"edits" in step ? "Update" : "Add"} File: ${path}\n+${step.to ?? "x"}\n*** End Patch`,
-      });
-      const done = next();
-      const outcome = {
-        status: "completed",
-        stdout: "Success.",
-        stderr: "",
-        changes: { [path]: change },
-      };
-      if (legacy)
-        put(done, "event_msg", {
-          type: "patch_apply_end",
-          call_id: id,
-          success: true,
-          ...outcome,
-        });
-      else item(done, { type: "FileChange", id, ...outcome });
-    }
+    } else if ("deletes" in step)
+      patches(
+        now,
+        id,
+        `*** Delete File: ${named(step.deletes)}`,
+        { [step.deletes]: { type: "delete", content: "old" } },
+        false,
+      );
+    else if ("edits" in step)
+      patches(
+        now,
+        id,
+        `*** Update File: ${named(step.edits)}\n${step.renamed === undefined ? "" : `*** Move to: ${named(step.renamed)}\n`}@@\n-before\n+${(step.to ?? "after").replaceAll("\n", "\n+")}`,
+        {
+          [step.edits]: {
+            type: "update",
+            unified_diff: `@@ -1 +1 @@\n-before\n+${step.to ?? "after"}\n`,
+            move_path: step.renamed ?? null,
+          },
+        },
+        step.fails === true,
+      );
+    else
+      patches(
+        now,
+        id,
+        `*** Add File: ${named(step.writes)}\n+${(step.to ?? "new").replaceAll("\n", "\n+")}`,
+        { [step.writes]: { type: "add", content: step.to ?? "new" } },
+        false,
+      );
   }
   return lines;
 }
