@@ -1,6 +1,6 @@
 # The forms of Antigravity's logs
 
-Antigravity has no public source, and nothing describes its logs. The forms below were read from 3,626 real sessions on three computers, by counting the names of fields, their types, and the app's own words. The oldest of these sessions is from November 2026. What an older version wrote wasn't tried.
+Antigravity has no public source, and nothing describes its logs. The forms below were read from 3,215 real sessions on three computers, by counting the names of fields, their types, and the app's own words. The oldest of these sessions is from November 2026. What an older version wrote wasn't tried.
 
 ## Where they are
 
@@ -39,7 +39,7 @@ Each line is a step with a number, `step_index`, and a time in whole seconds, `c
 
 T3 Code puts its own instructions for the agent into the person's first message, and the person's text between `<user_request>` tags below them. `past` leaves the instructions out.
 
-**A result has no ID of the call.** The result of the first tool in a message has the number after that message, the result of the second the next number, and so on. Of 185,215 results, 325 didn't fit the tool that this leads to. 317 of these belong to `schedule`, which runs another tool later, and the calls of the other 8 aren't in the log.
+**A result has no ID of the call.** The result of the first tool in a message has the number after that message, the result of the second the next number, and so on. On one computer, 185,215 results show in their text which tool they come from, and 325 of them didn't fit the tool that this leads to. 317 of these belong to `schedule`, which runs another tool later, and the calls of the other 8 aren't in the log.
 
 **A message of the app** starts its text with `[Message] timestamp=… sender=… priority=… content=`. `past` reads two kinds:
 
@@ -71,4 +71,4 @@ The paths are always whole ones.
 
 Lines with the time that a step began and ended come before the text, once or twice. When the output is long, a note about that stands there too. Newer versions also have the field `exit_code`.
 
-**A command that takes longer than the agent wants to wait goes on in the background.** That is about a tenth of all commands. When it ends, the app writes a message with `Task id "ID/task-7" finished with result:`, the exit status, and the output, or with `was canceled with result:`. `past` shows that end beside the command. Of 2,125 such commands, 2,112 had one, half of them within 3 lines. The others are shown as `background`.
+**A command that takes longer than the agent wants to wait goes on in the background.** That is about one command in seven. When it ends, the app writes a message with `Task id "ID/task-7" finished with result:`, the exit status, and the output, or with `was canceled with result:`. `past` shows that end beside the command. Of 13,020 such commands, 12,585 had one, mostly a few lines later. The others are shown as `background`.

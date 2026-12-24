@@ -58,7 +58,7 @@ payments-api · Claude Code · Keep the connection pool small
 3 matches in 2 of 4 sessions.
 ```
 
-**What was I working on?** `sessions` lists your sessions, newest first. The command after `open again:` continues one.
+**What was I working on?** `sessions` lists your sessions, newest first. The command after `open again:` continues one. For a session of Antigravity's own app or of T3 Code, it says where to look instead, because no command opens those.
 
 `past show 7c1e52d0` prints a whole session, and `past show 7c1e52d0:20` prints the ten entries around line 20 of its log.
 
