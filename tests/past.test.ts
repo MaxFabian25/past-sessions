@@ -1612,6 +1612,35 @@ describe("Antigravity", () => {
     expect(stdout).toMatch(/ exit 2 +make c\n/);
   });
 
+  test("a number that comes again gives its result to the last command that had it", () => {
+    const step = (index: number, more: object) => ({
+      raw: JSON.stringify({ step_index: index, status: "DONE", ...more }),
+    });
+    const calls = (index: number, ...commands: ReadonlyArray<string>) =>
+      step(index, {
+        type: "PLANNER_RESPONSE",
+        tool_calls: commands.map((CommandLine) => ({
+          name: "run_command",
+          args: { CommandLine },
+        })),
+      });
+    const content = "Command exited with code 1.";
+    const home = homeOf(
+      story(
+        [
+          calls(1, "make one", "make two", "make three"),
+          step(2, { type: "USER_INPUT", content: "Stop" }),
+          calls(3, "make four"),
+          step(4, { type: "GENERIC", content }),
+        ],
+        agy,
+      ),
+    );
+    // The first of these searches has no reason to read the message with the last command.
+    expect(run(home, ["ran", "three"]).stdout).toMatch(/ no end +make three\n/);
+    expect(run(home, ["ran", "four"]).stdout).toMatch(/ exit 1 +make four\n/);
+  });
+
   test("only the start of a title's file is read, and a pipe in its place holds nothing up", () => {
     const { title: _, ...untitled } = story([{ you: "The pool" }], agy);
     const home = homeOf(untitled);

@@ -143,7 +143,7 @@ fn piece(
     let at: u64 = 0
     let line = first
     let next = if mark.is_empty() { 0 } else { past.seek.find(bytes, 0, mark) }
-    look_for_ends(bytes, 0, mut s)
+    look_for_ends(file.app, bytes, 0, mut s)
     while at < n && !s.elsewhere {
         let every = mark.is_empty() || line == 1 || s.every || (s.log.folder.is_empty() && file.app.names_folder()) || is_spread(q, file, s.log)
         let place = if every { at } else { next }
@@ -161,7 +161,7 @@ fn piece(
         line += 1
         if at < n {
             if !mark.is_empty() && next < at { next = past.seek.find(bytes, at, mark) }
-            look_for_ends(bytes, at, mut s)
+            look_for_ends(file.app, bytes, at, mut s)
         }
     }
 }
@@ -173,7 +173,7 @@ fn is_spread(q: past.query.Query, file: past.logs.File, log: past.entry.Log) -> 
 }
 
 /// Finds the next line from `at` on for each command whose end is still to come.
-fn look_for_ends(bytes: [u8], at: u64, mut s: State) {
+fn look_for_ends(app: past.entry.App, bytes: [u8], at: u64, mut s: State) {
     if s.log.pending.is_empty() {
         s.waits.clear()
         return
@@ -186,6 +186,8 @@ fn look_for_ends(bytes: [u8], at: u64, mut s: State) {
             .Some(k) => s.waits[k].place,
             .None => if p.id.is_empty() { bytes.len() } else { std.bytes.find(bytes, at, bytes.len(), p.id) },
         }
+        // A later message of Antigravity can take the number that stands for the ID.
+        if app is .Antigravity && p.sender.is_empty() { place = std.num.min(place, std.bytes.find(bytes, at, bytes.len(), past.antigravity.CALLS)) }
         waits.push(Wait { id: p.id.clone(), place })
     }
     s.waits = waits

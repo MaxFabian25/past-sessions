@@ -7,6 +7,9 @@ namespace past.antigravity
 /// Record types that hold nothing said, run or changed: the app's own errors, and its summary of what came before.
 const SILENT: [str; 2] = ["CHECKPOINT", "ERROR_MESSAGE"]
 
+/// The type of the record that calls tools.
+pub const CALLS: str = "PLANNER_RESPONSE"
+
 /// The plain fields of a record. The list of tools is looked up when it is needed.
 struct Step {
     kind: str = ""
@@ -55,7 +58,7 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
         let (sender, text) = message(s.content)
         if sent_by(sender, mut log) is .Some(p) { left(p, text, mut log) }
         else if want.said() && log.subagent && sender == log.parent { said(.LeadAgent, text, number, s.time, mut log) }
-    } else if s.kind == "PLANNER_RESPONSE" {
+    } else if s.kind == CALLS {
         if want.said() { said(.Agent, s.content.clone(), number, s.time, mut log) }
         if s.index < 0 || s.index > std.i64.MAX / 2 { return }
         if past.json.field(top, "tool_calls")? is .Some(calls) {
