@@ -5,14 +5,19 @@
 import * as fs from "node:fs";
 import { cpus, homedir, loadavg } from "node:os";
 import * as path from "node:path";
-import { Console, Data, Effect, Schedule } from "effect";
+import { Console, Effect, Schedule, Schema } from "effect";
 import { antigravityFolders } from "../tests/oracle.ts";
 
 const [rounds = "9", word = "deploy"] = process.argv.slice(2);
 const PROGRAM =
   process.env["PAST"] ?? path.resolve(import.meta.dirname, "../dist/past");
 
-class NoLogs extends Data.TaggedError("NoLogs")<{ readonly cause: unknown }> {}
+class NoLogs extends Schema.TaggedError<
+  NoLogs,
+  { readonly brand: unique symbol }
+>()("NoLogs", {
+  cause: Schema.Defect(),
+}) {}
 
 /** The places that `rg` searches, and how many bytes of logs they hold. */
 const logs = Effect.try({
