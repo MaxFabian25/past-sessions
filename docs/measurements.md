@@ -1,6 +1,6 @@
 # Measurements
 
-Every number here comes from a run on 23 or 24 December 2026. The program changed on 24 December, after a review, and the answers, damaged logs, and times were then measured again. A second review led to small changes on the same day, and [the last section](#after-the-second-review) says what was run again for them. The logs are those of one person who uses both apps for daily work, on three computers. Only counts, times, and sizes were printed.
+Every number here comes from a run on 23 or 24 December 2026. The program changed on 24 December, after a review, and the answers, damaged logs, and times were then measured again. Two more reviews led to small changes on the same day, and [the last two sections](#after-the-second-review) say what was run again for them. The logs are those of one person who uses both apps for daily work, on three computers. Only counts, times, and sizes were printed.
 
 ## Right answers
 
@@ -108,3 +108,17 @@ The changes were small: the command that opens a session, logs that Codex packs 
 | Planted mistakes, at all 26 places in the changed lines     | 26 mistakes     | 19 noticed, 3 refused by the compiler, 4 missed; with two tests added, none missed |
 
 The version before lost a match in 23 of 503 searches while logs were being packed. Times and the check for races between threads weren't repeated.
+
+## After the third review
+
+These changes were smaller still: large folders are listed twice, a first line that lost its start gets a note, and three more refusals in older Codex logs are recognised. This was run again on the PC and the laptop:
+
+| Check                                                         | Size            | Result                                             |
+| ------------------------------------------------------------- | --------------- | -------------------------------------------------- |
+| Random logs against the second reader, 16 new sets            | 2,510 questions | no difference                                      |
+| Searches while the 3,000 logs of one folder were being packed | 117 searches    | no match lost                                      |
+| A first line with its end or its start cut off, or joined     | 678 places      | a note for each                                    |
+| Four questions on 965 real sessions, before and after         | 4 questions     | the same counts, and no note                       |
+| Planted mistakes in the changed lines                         | 13 mistakes     | 11 noticed, 2 refused by the compiler, none missed |
+
+The version before lost matches in 12 of 128 searches while the large folder was being packed.

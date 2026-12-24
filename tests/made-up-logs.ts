@@ -125,7 +125,10 @@ function refusal(
   const why = {
     person: "rejected by user",
     rule: `\`${command}\` rejected: blocked by policy`,
-    app: "This action was rejected due to unacceptable risk.\nReason: It deletes files",
+    app:
+      minor < 110
+        ? "approval policy is Never; reject command — you should not ask for escalated permissions if the approval policy is Never"
+        : "This action was rejected due to unacceptable risk.\nReason: It deletes files",
   }[by];
   // These versions have the command in `exec_command`, which puts Rust's way to write a value around the reason.
   if (minor === 128 || minor === 130)

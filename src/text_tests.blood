@@ -144,6 +144,9 @@ test "a word to paste is one word for every shell" {
     // Fish would take a backslash before the last quote for a part of the word.
     assert pasted("a b\\") == "'a b'\\\\''"
     assert pasted("") == "''"
+    // Zsh would look for the program `ls`.
+    assert pasted("=ls") == "'=ls'"
+    assert pasted("a=ls") == "a=ls"
 }
 
 test "what a terminal would act on is printed as numbers" {

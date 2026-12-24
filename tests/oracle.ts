@@ -611,14 +611,14 @@ function oldEnd(
       "background",
     ],
     [/^Script failed/, "failed"],
-    [/rejected by user/, "refused"],
+    [/^(?!exec_command failed)[^]*rejected by user/, "refused"],
     [/^`[^]*` rejected: /, "refused"],
     [
-      /^exec_command failed[^]*: CreateProcess \{ message: "Rejected\(/,
+      /^exec_command failed[^]*: Create(?:Process|Session) \{ message: "Rejected\(/,
       "refused",
     ],
     [
-      /^(?:approval required by policy|approval policy disallowed|execpolicy (?:forbids|requires approval)|This action was rejected|The automatic permission approval review did not finish|Command blocked by PreToolUse hook: )/,
+      /^(?:approval required by policy|approval policy disallowed|execpolicy (?:forbids|requires approval)|This action was rejected|The automatic permission approval review did not finish|Command blocked by PreToolUse hook: |approval policy is |PermissionRequest hook denied approval)/,
       "refused",
     ],
   ] as const;
