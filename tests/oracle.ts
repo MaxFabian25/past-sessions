@@ -870,8 +870,8 @@ export function readEach(home: string, f: (session: Session) => void): void {
   }
 }
 
-/** Where Antigravity keeps its sessions: its own folders, and one for each account that T3 Code has. */
-function antigravityFolders(home: string): Array<string> {
+/** Where Antigravity keeps its sessions: its own folders, and one for each account in T3 Code. */
+export function antigravityFolders(home: string): Array<string> {
   const below = (folder: string) =>
     fs.existsSync(folder)
       ? fs.readdirSync(folder).map((name) => path.join(folder, name))

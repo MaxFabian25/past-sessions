@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import { cpus, homedir, loadavg } from "node:os";
 import * as path from "node:path";
 import { Console, Effect, Schedule } from "effect";
+import { antigravityFolders } from "../tests/oracle.ts";
 
 const [rounds = "9", word = "deploy"] = process.argv.slice(2);
 const PROGRAM =
@@ -17,14 +18,36 @@ const roots = [
 ]
   .map((folder) => path.join(homedir(), folder))
   .filter((folder) => fs.existsSync(folder));
+/** Antigravity keeps many other files beside its logs. */
+const transcripts = antigravityFolders(homedir())
+  .map((folder) => path.join(folder, "brain"))
+  .filter((folder) => fs.existsSync(folder))
+  .flatMap((folder) =>
+    fs
+      .readdirSync(folder)
+      .map((id) =>
+        path.join(folder, id, ".system_generated/logs/transcript_full.jsonl"),
+      ),
+  )
+  .filter((file) => fs.existsSync(file));
 
 const SIDES: Readonly<Record<string, ReadonlyArray<string>>> = {
   "past said": [PROGRAM, "said", word],
   "past ran": [PROGRAM, "ran", word],
   "past ran --output": [PROGRAM, "ran", "--output", word],
   "past touched": [PROGRAM, "touched", "package.json"],
-  "rg -c": ["rg", "-c", "-z", "-uu", "-F", word, ...roots],
-  "rg -c -i": ["rg", "-c", "-z", "-uu", "-F", "-i", word, ...roots],
+  "rg -c": ["rg", "-c", "-z", "-uu", "-F", word, ...roots, ...transcripts],
+  "rg -c -i": [
+    "rg",
+    "-c",
+    "-z",
+    "-uu",
+    "-F",
+    "-i",
+    word,
+    ...roots,
+    ...transcripts,
+  ],
 };
 
 /** The time and, on Linux, the most memory that the process held. */
@@ -65,7 +88,9 @@ const load = () => (loadavg()[0] ?? 0).toFixed(1);
 
 await Effect.runPromise(
   Effect.gen(function* () {
-    const size = roots.reduce((sum, folder) => sum + bytesIn(folder), 0);
+    const size =
+      roots.reduce((sum, folder) => sum + bytesIn(folder), 0) +
+      transcripts.reduce((sum, file) => sum + fs.statSync(file).size, 0);
     yield* Console.log(
       `${(size / 1e6).toFixed(0)} MB of logs, ${String(cpus().length)} threads, load ${load()} at the start`,
     );

@@ -1421,7 +1421,7 @@ describe("Antigravity", () => {
           time: __,
           log,
           ...rest
-        } = Schema.decodeSync(Line)(line);
+        } = Schema.decodeSync(Line, { onExcessProperty: "error" })(line);
         return { app, session, log, rest };
       });
   /** The app's words in place of what a command printed that never ran. */

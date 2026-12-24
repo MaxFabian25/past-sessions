@@ -177,3 +177,12 @@ test "what stands between two marks" {
     assert between("a <b>c", "<b>", "</b>") == "c"
     assert between("a c</b>", "<b>", "</b>") == ""
 }
+
+test "a text of Protocol Buffers" {
+    assert unescaped("it\\'s \\\"big\\\"\\n\\t\\\\\" more") == "it's \"big\"\n\t\\"
+    assert unescaped("\\303\\206r\\xc3\\xb8 \\0011\"") == "Ærø \u{1}1"
+    assert unescaped("no end") == "no end"
+    assert unescaped("a\\") == "a\\"
+    assert unescaped("\\377") == ""
+    assert unescaped("\"") == ""
+}

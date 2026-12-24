@@ -7,7 +7,7 @@ import { homedir, tmpdir } from "node:os";
 import * as path from "node:path";
 import { Console, Effect } from "effect";
 import { argumentsOf, keysOf, run, typedOf } from "./compare.ts";
-import { answer, keyOf, readEach } from "./oracle.ts";
+import { answer, antigravityFolders, keyOf, readEach } from "./oracle.ts";
 import type { Question } from "./oracle.ts";
 
 const QUESTIONS: ReadonlyArray<Question> = [
@@ -30,6 +30,14 @@ const QUESTIONS: ReadonlyArray<Question> = [
 function settled(home: string, to: string) {
   const before = Date.now() - 600_000;
   const logs: Array<{ readonly link: string; readonly size: number }> = [];
+  const add = (name: string) => {
+    const about = fs.statSync(path.join(home, name), { throwIfNoEntry: false });
+    if (about === undefined || about.mtimeMs > before) return;
+    const link = path.join(to, name);
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.symlinkSync(path.join(home, name), link);
+    logs.push({ link, size: about.size });
+  };
   for (const root of [
     ".claude/projects",
     ".codex/sessions",
@@ -41,13 +49,21 @@ function settled(home: string, to: string) {
       recursive: true,
       encoding: "utf8",
     })) {
-      if (!/\.jsonl(\.zst)?$/.test(name)) continue;
-      const about = fs.statSync(path.join(folder, name));
-      if (about.mtimeMs > before) continue;
-      const link = path.join(to, root, name);
+      if (/\.jsonl(\.zst)?$/.test(name)) add(path.join(root, name));
+    }
+  }
+  for (const folder of antigravityFolders(home)) {
+    const brain = path.join(folder, "brain");
+    if (!fs.existsSync(brain)) continue;
+    for (const id of fs.readdirSync(brain)) {
+      const inside = path.join(brain, id, ".system_generated");
+      add(path.relative(home, path.join(inside, "logs/transcript_full.jsonl")));
+      // These say which session started a subagent.
+      const from = path.join(inside, "subagents");
+      if (!fs.existsSync(from)) continue;
+      const link = path.join(to, path.relative(home, from));
       fs.mkdirSync(path.dirname(link), { recursive: true });
-      fs.symlinkSync(path.join(folder, name), link);
-      logs.push({ link, size: about.size });
+      fs.symlinkSync(from, link);
     }
   }
   return logs;
