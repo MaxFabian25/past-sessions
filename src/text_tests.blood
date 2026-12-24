@@ -1,0 +1,174 @@
+namespace past.text
+
+fn found(text: str, needle: str) -> Option<u64> { Needle.new(needle).find(text) }
+
+test "a needle is found whatever its case" {
+    assert found("Raise the POOL limit", "pool") == .Some(10)
+    assert found("raise the pool limit", "PoOl L") == .Some(10)
+    assert found("raise", "raised") == .None
+    assert found("På ØRESUND", "øresund") == .Some(4)
+    assert found("på øresund", "ØRESUND") == .Some(4)
+    assert found("ΣΊΣΥΦΟΣ", "σίσυφος") == .Some(0)
+    assert found("ab", "") == .Some(0)
+}
+
+test "a letter from outside ASCII is never one of ASCII" {
+    // The Kelvin sign and the long s, whose small forms are k and s.
+    assert found("\u{212A}ø", "kø") == .None
+    assert found("\u{212A}ø", "\u{212A}Ø") == .Some(0)
+    assert found("\u{17F}", "s") == .None
+    assert found("kø", "\u{212A}ø") == .None
+}
+
+test "the run of a needle leaves out what JSON escapes" {
+    assert longest(Needle.new("say\"Hello\"there").runs) == "hello"
+    assert longest(Needle.new("src/pool.ts").runs) == "pool.ts"
+    assert longest(Needle.new("ø").runs) == ""
+    assert longest(Needle.new("blåbærgrød").runs) == "rgr"
+}
+
+test "the run of a needle leaves out what a seam can have made" {
+    assert longest(Needle.new("connection pool").runs) == "connection"
+    assert longest(Needle.new("max: 20").runs) == "max"
+    assert longest(Needle.new("a: b").runs) == "a"
+    assert longest(Needle.new("- a").runs) == "a"
+    assert longest(Needle.new("ab:").runs) == "ab"
+    // None of these can be a part of a seam.
+    assert longest(Needle.new("-rf").runs) == "-rf"
+    assert longest(Needle.new("claude-opus-5").runs) == "claude-opus-5"
+    assert longest(Needle.new("10:20").runs) == "10:20"
+    assert longest(Needle.new("--").runs) == "--"
+}
+
+test "a line needs all the parts of a needle" {
+    assert Needle.new("Two  words/three").runs == ["two", "words", "three"]
+    assert Needle.new(" ").runs.is_empty()
+    assert longest(["a", "bc", "de"]) == "bc"
+    assert longest([]) == ""
+}
+
+test "a phrase that crosses a seam is looked for in one of its fields" {
+    // A new seam is tried here by itself.
+    for seam in Seam.values() {
+        for (left, right) in [("left", "right"), ("a-", "-b"), ("a:", ": b"), ("- ", "x"), ("\n", "- y")] {
+            let text = left.clone()
+            seam.add(mut text, right)
+            for from in 0..text.len() {
+                for to in from + 1..text.len() + 1 {
+                    let run = longest(Needle.new(text[from..to]).runs)
+                    assert left.contains(run) || right.contains(run)
+                }
+            }
+        }
+    }
+}
+
+test "a seam stands only between two texts" {
+    let text = ""
+    Seam.Choice.add(mut text, "a")
+    Seam.Choice.add(mut text, "")
+    Seam.Choice.add(mut text, "b")
+    assert text == "a\n- b"
+}
+
+test "a file's name is looked for without what a URL writes as a number" {
+    assert longest(runs_of_name("pool.ts")) == "pool.ts"
+    assert longest(runs_of_name("100% done #1.png")) == "1.png"
+    assert longest(runs_of_name("bær_a-1.ts")) == "r_a-1.ts"
+    assert longest(runs_of_name("")) == ""
+}
+
+test "clean text can't drive a terminal" {
+    assert clean("\x1b[31mred\x1b[0m and \x1b]0;title\x07plain", true) == "red and plain"
+    assert clean("a\x1b]8;;http://x\x1b\\b", true) == "ab"
+    assert clean("a\x07b\u{202E}c\u{9b}d\u{200B}e\u{2028}f", true) == "abcdef"
+    assert clean("a\x1b[0 qb", true) == "ab"
+    assert clean("a\x1béb\x1b\x1b[31mc", true) == "aébc"
+    assert clean("  a \n\t b\r\n", true) == "a b"
+    assert clean("a\n  b\r\n", false) == "a\n  b\n"
+    assert clean("ends in \x1b", true) == "ends in"
+    assert clean("ends in \x1b[3", true) == "ends in"
+}
+
+test "clean text leaves out all that a terminal acts on, and nothing beside it" {
+    let hidden: Vec<(str, str)> = [
+        ("\x01", "\x1a"), ("\x7f", "\u{9f}"), ("\u{61C}", "\u{61C}"), ("\u{200B}", "\u{200F}"), ("\u{2028}", "\u{202E}"),
+        ("\u{2060}", "\u{2069}"), ("\u{FEFF}", "\u{FEFF}"),
+    ]
+    for (first, last) in hidden { assert clean("a${first}b${last}c", true) == "abc" }
+    for shown in ["~", "\u{61B}", "\u{61D}", "\u{2010}", "\u{2027}", "\u{206A}", "\u{FEFE}"] {
+        assert clean("a${shown}b", true) == "a${shown}b"
+    }
+}
+
+test "an excerpt keeps the match and says what it left out" {
+    assert excerpt("short text", 6) == "short text"
+    assert excerpt("two\nlines", 4) == "two lines"
+    assert excerpt("three\nmore\nlines", 6) == "three more lines"
+    let long = ""
+    for i in 0..100 { long.push("word$i ") }
+    let at = long.find("word50")?
+    let cut = excerpt(long, at)
+    assert cut.contains("word50")
+    assert cut.starts_with("…word4")
+    assert cut.ends_with("…")
+    assert cut.char_count() <= EXCERPT + 2
+    let one_word = "a".repeat(5000)
+    assert excerpt(one_word, 2500).contains("aaa")
+    assert excerpt(one_word, 0).char_count() == EXCERPT + 1
+    let wide = "æ".repeat(3000)
+    assert excerpt(wide, 3000).char_count() <= EXCERPT + 2
+}
+
+test "the head of a text ends with a whole word, unless all of it fits" {
+    assert head("ab cd", 5) == "ab cd"
+    assert head("ab cde", 5) == "ab"
+    assert head("abcdef", 5) == "abcde"
+}
+
+test "a word is quoted as people write it" {
+    assert quoted("/home/ada/payments-api") == "/home/ada/payments-api"
+    assert quoted("a@b:c%d,e=f+g_h-ø") == "a@b:c%d,e=f+g_h-ø"
+    assert quoted("a b") == "'a b'"
+    assert quoted("it's") == "'it'\\''s'"
+    assert quoted("a\\b") == "'a\\b'"
+    assert quoted("$(id)") == "'$(id)'"
+    assert quoted("") == "''"
+}
+
+test "a word to paste is one word for every shell" {
+    assert pasted("/home/ada/payments-api") == "/home/ada/payments-api"
+    assert pasted("a'; rm -r ~") == "'a'\\''; rm -r ~'"
+    // Two spaces belong to the name.
+    assert pasted("a  b") == "'a  b'"
+    // Fish would take a backslash before the last quote for a part of the word.
+    assert pasted("a b\\") == "'a b'\\\\''"
+    assert pasted("") == "''"
+}
+
+test "what a terminal would act on is printed as numbers" {
+    assert pasted("it's\n\\\t\x1b\u{202E}é") == "$'it\\047s\\012\\134\\011\\033\\342\\200\\256é'"
+    // A digit after the number stays a letter of the name.
+    assert pasted("a\x011") == "$'a\\0011'"
+    // A family of three, a word in Persian, and a mark that turns text around.
+    assert pasted("👩\u{200D}👧") == "$'👩\\342\\200\\215👧'"
+    assert pasted("می\u{200C}خواهم") == "$'می\\342\\200\\214خواهم'"
+    assert pasted("a\u{61C}b") == "$'a\\330\\234b'"
+}
+
+test "a place in the lower case leads back to the text" {
+    assert lower("Src/BÆR.ts") == "src/bær.ts"
+    // The small form of Ⱥ is a byte longer, and that of ẞ a byte shorter. The Kelvin sign is a letter of its own.
+    for text in ["ȺȺẞ end", "end", "ẞẞ Ⱥ end", "\u{212A} END"] {
+        let at = lower(text).find("end")?
+        assert text[before_lower(text, at)..].starts_with("end") || text[before_lower(text, at)..].starts_with("END")
+    }
+    assert lower("\u{212A}Ⱥẞ") == "\u{212A}ⱥß"
+    assert before_lower("Ⱥb", 99) == 3
+}
+
+test "what stands between two marks" {
+    assert between("a <b>c</b> d</b>", "<b>", "</b>") == "c"
+    assert between("a <b>c", "<b>", "</b>") == "c"
+    assert between("a c</b>", "<b>", "</b>") == ""
+}

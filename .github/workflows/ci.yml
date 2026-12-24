@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  program:
+    name: Test and build for ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+          - target: macos-arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - run: bun audit --audit-level=high
+      # Zig's server can take ten minutes for the 55 MB.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/blood-toolchain
+          key: blood-toolchain-${{ matrix.target }}-${{ hashFiles('scripts/blood.ts') }}
+      - run: bun run verify
+      - name: Pack the program that was tested
+        env:
+          NAME: past-${{ matrix.target }}.tar.gz
+        run: tar -czf "$NAME" -C dist past -C .. LICENSE THIRD-PARTY-NOTICES
+      # The cache hands the file to the next job. Artifacts would use up the account's storage.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: past-${{ matrix.target }}.tar.gz
+          key: past-${{ matrix.target }}-${{ github.run_id }}
+
+  checksums:
+    name: Checksums
+    needs: program
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # To make the draft of a release.
+      contents: write
+    steps:
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: past-linux-x64.tar.gz
+          key: past-linux-x64-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: past-linux-arm64.tar.gz
+          key: past-linux-arm64-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: past-macos-arm64.tar.gz
+          key: past-macos-arm64-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - run: sha256sum past-*.tar.gz | tee SHA256SUMS
+      # A person reads the draft and publishes it.
+      - name: Draft a release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" --generate-notes past-*.tar.gz SHA256SUMS

@@ -1,0 +1,76 @@
+namespace past.query
+
+fn named_in(path: str, command: str) -> bool {
+    Place.new(path, "/home/ada/web").in_command(command, "/home/ada/web") is .Some(_)
+}
+
+test "a command names a file by any end of its path" {
+    assert named_in("pool.ts", "cat src/pool.ts")
+    assert named_in("src/pool.ts", "sed -n 1,9p ./src/pool.ts")
+    assert named_in("./src/pool.ts", "cat /home/ada/web/src/pool.ts")
+    assert named_in("pool.ts", "code --goto pool.ts:12")
+    assert named_in("pool.ts", "Look at pool.ts.")
+    assert named_in("POOL.ts", "cat Pool.TS")
+    assert named_in("é.ts", "cat xé.ts É.ts")
+    assert named_in("src/", "ls src/ && true")
+    assert named_in("src/", "cat src/a/b.ts")
+}
+
+test "the place of a file in a command counts from the command as it was written" {
+    let command = "cat ȺȺ bær.ts \u{212A}"
+    assert Place.new("bær.ts", "/").in_command(command, "/") == .Some(command.find("bær.ts")?)
+    assert Place.new("ⱥ.ts", "/").in_command("cat Ⱥ.ts", "/") == .Some(4)
+    assert Place.new("/w/ⱥ.ts", "/").in_command("ls ȺȺẞẞ Ⱥ.ts", "/w") is .Some(_)
+}
+
+test "a command that names another file is no match" {
+    assert !named_in("pool.ts", "cat src/carpool.ts")
+    assert !named_in("pool.ts", "cat src/pool.tsx")
+    assert !named_in("pool.ts", "cat pool.ts.bak")
+    assert !named_in("pool.ts", "cat my-pool.ts")
+    assert !named_in("é.ts", "cat xé.ts")
+    assert !named_in("src/pool.ts", "cat lib/pool.ts")
+    assert !named_in("/home/ada/web/src/pool.ts", "cat /srv/src/pool.ts")
+    assert !named_in("/home/ada/web/src/pool.ts", "cat old/src/pool.ts")
+}
+
+test "a whole path is also found from the session's folder on" {
+    assert named_in("/home/ada/web/src/pool.ts", "cat src/pool.ts")
+    assert named_in("/home/ada/web/src/pool.ts", "cat ./src/pool.ts")
+    assert named_in("/home/ada/web/src/pool.ts", "cat /home/ada/web/src/pool.ts")
+    assert named_in("../web/src/pool.ts", "cat src/pool.ts")
+}
+
+fn is_file(path: str, file: str) -> bool { Place.new(path, "/home/ada/web").is_file(file, "/home/ada/web") }
+
+test "a logged file is matched from the end of its path" {
+    assert is_file("pool.ts", "/home/ada/web/src/pool.ts")
+    assert is_file("src/pool.ts", "/home/ada/web/src/pool.ts")
+    assert is_file("src/pool.ts", "src/pool.ts")
+    assert is_file("/home/ada/web/src/pool.ts", "src/pool.ts")
+    assert is_file("/home/ada/web/src/", "/home/ada/web/src/a/pool.ts")
+    assert is_file("src/", "/home/ada/web/src/a/pool.ts")
+    assert !is_file("pool.ts", "/home/ada/web/src/carpool.ts")
+    assert !is_file("rc/pool.ts", "/home/ada/web/src/pool.ts")
+    assert !is_file("/src/pool.ts", "/home/ada/web/src/pool.ts")
+    assert !is_file("rc/", "/home/ada/web/src/a/pool.ts")
+    assert !is_file("pool.ts", "")
+    assert is_file("/home/ada/lib/pool.ts", "../lib/pool.ts")
+    assert is_file("BÆR.ts", "/home/ada/web/bær.ts")
+}
+
+test "a folder can be the one that the person is in, or one above" {
+    for typed in [".", "./", "../web/", "../web/.", "src/..", "/home/ada/web/", "/home/ada/web/src/.."] {
+        assert is_file(typed, "src/pool.ts")
+        assert !is_file(typed, "/home/ada/website/pool.ts")
+    }
+    for typed in ["..", "../", "/home/ada/"] { assert is_file(typed, "/home/ada/website/pool.ts") }
+    assert is_file("/", "/etc/hosts")
+    // Without the slash it is a file.
+    assert !is_file("../web", "/home/ada/web/pool.ts")
+}
+
+test "every line of a session is read when its whole folder is asked for" {
+    let all_of = [("web/", true), ("/home/ada/", true), ("/", true), ("./", true), ("src/", false), ("web", false), ("/srv/", false)]
+    for (typed, all) in all_of { assert Place.new(typed, "/home/ada/web").has_all_of("/home/ada/web") == all }
+}

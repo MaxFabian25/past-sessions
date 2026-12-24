@@ -1,0 +1,197 @@
+# past-sessions
+
+`past` finds what Claude Code or Codex said, ran, and changed in your past sessions. It reads the logs that both apps already keep on your computer. It is one program of 1.5 MB. There is no index to build and nothing else to install.
+
+```console
+$ past ran deploy staging
+payments-api · Codex · Release version 2.4 to staging.
+  01a19c3e-77aa:14  2026-12-02 15:42  ok      bun run deploy --to staging
+  01a19c3e-77aa:8   2026-12-02 15:40  exit 1  bun run deploy --to staging
+  open again: cd /home/ada/payments-api && codex resume 01a19c3e-77aa-7d10-8f52-6b1d0c9e4f20
+
+2 matches in 1 of 4 sessions.
+```
+
+> [!WARNING]
+>
+> - **Logs can hold secrets.** When an agent once printed a password, it is in the log, and `past` shows it when it matches. Look at the output before you paste it anywhere.
+> - **`past` is written in [Blood](https://github.com/anomalyco/blood), which is pre-alpha.** It only reads your logs. It writes no file and uses no network.
+
+## Four questions
+
+**What did we decide about this?** `said` searches your messages and the agent's.
+
+```console
+$ past said "connection pool" queue
+payments-api · Claude Code · Keep the connection pool small
+  7c1e52d0:20  2026-11-18 10:05  agent  …query never gave its client back. We keep the connection pool at 20 and let requests wait in a queue, because the database allows 100 connections and five…
+  open again: cd /home/ada/payments-api && claude --resume 7c1e52d0-4b0e-4c55-9d0a-2f6f3d1f8a11
+
+1 match in 1 of 4 sessions.
+```
+
+**When did I run this, and did it fail?** `ran` searches the agent's commands, and those that you ran with `!`. `--failed` keeps the ones that failed, and `--output` also searches what the commands printed.
+
+```console
+$ past ran --failed --output "timed out"
+payments-api · Claude Code · Keep the connection pool small
+  7c1e52d0:9  2026-11-18 10:03  exit 1  bun test pool
+      2 pass 1 fail timed out waiting for a client
+  open again: cd /home/ada/payments-api && claude --resume 7c1e52d0-4b0e-4c55-9d0a-2f6f3d1f8a11
+
+1 match in 1 of 4 sessions.
+```
+
+**Which session touched this file?** `touched` lists the sessions that read, changed, created, or deleted it, or named it in a command.
+
+```console
+$ past touched src/pool.ts
+payments-api · Codex · The connection pool warning is back. Look at src/pool.ts.
+  01a1b8f0-2c4d:11  2026-12-14 17:06  in a command  2×  rg -n 'max:' src/pool.ts
+  open again: cd /home/ada/payments-api && codex resume 01a1b8f0-2c4d-7e31-9a77-5e6f7a8b9c10
+
+payments-api · Claude Code · Keep the connection pool small
+  7c1e52d0:13  2026-11-18 10:03  changed  src/pool.ts
+  7c1e52d0:5   2026-11-18 10:02  read     src/pool.ts
+  open again: cd /home/ada/payments-api && claude --resume 7c1e52d0-4b0e-4c55-9d0a-2f6f3d1f8a11
+
+3 matches in 2 of 4 sessions.
+```
+
+**What was I working on?** `sessions` lists your sessions, newest first. The command after `open again:` continues one.
+
+`past show 7c1e52d0` prints a whole session, and `past show 7c1e52d0:20` prints the ten entries around line 20 of its log.
+
+## Install
+
+Download the program for your computer from the [latest release](https://github.com/MaxFabian25/past-sessions/releases/latest).
+
+| Computer               | File                      |
+| ---------------------- | ------------------------- |
+| Linux on Intel or AMD  | `past-linux-x64.tar.gz`   |
+| Linux on ARM           | `past-linux-arm64.tar.gz` |
+| Mac with Apple silicon | `past-macos-arm64.tar.gz` |
+
+On Linux, for example:
+
+```bash
+curl -fLO https://github.com/MaxFabian25/past-sessions/releases/latest/download/past-linux-x64.tar.gz
+curl -fLO https://github.com/MaxFabian25/past-sessions/releases/latest/download/SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf past-linux-x64.tar.gz past
+install -D past ~/.local/bin/past
+```
+
+On a Mac:
+
+```bash
+curl -fLO https://github.com/MaxFabian25/past-sessions/releases/latest/download/past-macos-arm64.tar.gz
+curl -fLO https://github.com/MaxFabian25/past-sessions/releases/latest/download/SHA256SUMS
+shasum -a 256 --check --ignore-missing SHA256SUMS
+tar -xzf past-macos-arm64.tar.gz past
+mkdir -p ~/.local/bin && mv past ~/.local/bin/
+```
+
+`~/.local/bin` has to be on your `PATH`. Use `curl` on a Mac and not a browser, because macOS blocks a program from a browser when no registered developer has signed it.
+
+The Linux programs run on every x86-64 or ARM64 processor, with glibc 2.17 or later. Alpine Linux has another C library, so they don't run there. The Mac program needs macOS 15 or later. There is none for Windows or for Intel Macs. On Windows, `past` runs inside WSL and finds the logs that are kept there.
+
+## Commands
+
+| Command                    | What it finds                                                          |
+| -------------------------- | ---------------------------------------------------------------------- |
+| `past said TEXT...`        | Messages, yours and the agent's                                        |
+| `past ran TEXT...`         | Shell commands, with how each one ended                                |
+| `past touched FILE`        | Files that were read, changed, created, deleted, or named in a command |
+| `past sessions`            | Sessions, newest first                                                 |
+| `past show SESSION[:LINE]` | One session, or the ten entries around a line                          |
+
+Upper and lower case count as the same. Every `TEXT` has to occur in the same message or command. Put quotes around words that belong together, such as `"connection pool"`.
+
+`FILE` can be a name (`pool.ts`), the end of a path (`src/pool.ts`) or a whole path. With a slash at the end, as in `src/payments/`, it stands for everything in that folder. `./`, `..`, and a path that starts with `../` count from the folder that you are in.
+
+`SESSION` is the start of a session's ID, as the results show it, or the path of its log.
+
+| Option           | What it does                                                                              |
+| ---------------- | ----------------------------------------------------------------------------------------- |
+| `--project TEXT` | Only sessions whose folder has this text in its path                                      |
+| `--since WHEN`   | Only what happened since a date (`2026-12-01`) or in the last days or hours (`7d`, `12h`) |
+| `--limit N`      | Show the newest N matches, up to 1,000. The default is 20                                 |
+| `--json`         | One JSON object per line, for scripts and agents                                          |
+| `--failed`       | With `ran`: only commands that failed, and not those that were refused                    |
+| `--output`       | With `ran`: also search what the commands printed. With `show`: print it                  |
+
+`past` ends with 0 when it found something and with 1 when it found nothing. It ends with 2 when the call was wrong, when it could not write the results, or when it found nothing and could not read all of the logs.
+
+### For agents
+
+Tell your agent about it in `CLAUDE.md` or `AGENTS.md`:
+
+```markdown
+To find what was said, run, or changed in an earlier session, use `past said TEXT --json`,
+`past ran TEXT --json` or `past touched FILE --json`. `past --help` lists the options.
+```
+
+Each line of `--json` has the fields below. Those that don't apply are left out.
+
+| Field                       | Meaning                                                                                                  |
+| --------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `app`                       | `claude` or `codex`                                                                                      |
+| `session`, `line`           | The ID of the session or subagent, and the line in its log                                               |
+| `parent`                    | For a subagent, the session that started it                                                              |
+| `project`, `title`          | The folder that the session started in, and its title                                                    |
+| `time`                      | When it happened, in UTC                                                                                 |
+| `role`                      | `you`, `agent`, or `lead agent` for the task that an agent gave a subagent                               |
+| `text`                      | The message                                                                                              |
+| `command`, `result`, `exit` | The command, how it ended, as in the next table, and its exit status if the log has it                   |
+| `output`                    | The part of the output that matched. With `show`, all of it                                              |
+| `file`, `how`, `times`      | The file, what happened to it, and how often in that session                                             |
+| `cut`                       | `true` when a text or a command is longer than 8,000 bytes. Then only the part around the match is there |
+| `log`                       | The log file                                                                                             |
+| `open`                      | The command that continues the session                                                                   |
+
+| `result`     | How the command ended                                                                     |
+| ------------ | ----------------------------------------------------------------------------------------- |
+| `ok`         | It succeeded                                                                              |
+| `failed`     | It failed                                                                                 |
+| `refused`    | It never ran, because you, a rule, a hook, or the app refused it                          |
+| `background` | It went on in the background, and the log doesn't say here how it ended                   |
+| `ended`      | It ended, and the log doesn't say how, as with those that you ran with `!` in Claude Code |
+| `unknown`    | The log has no end for it, for example because the app was stopped. Shown as `no end`     |
+
+## Limits
+
+- **Deleted sessions are gone.** Claude Code deletes its logs after 30 days, unless you set [`cleanupPeriodDays`](https://docs.claude.com/en/docs/claude-code/settings) to more.
+- **Thinking is left out.** `past` skips Claude's, and Codex encrypts its own.
+- **Some changed files are missing.** When a command changes a file without naming it, only the app can have noted that.
+- **Codex's logs from before version 0.62 weren't tried.** That is November 2025. [docs/codex-logs.md](docs/codex-logs.md) lists the forms since then, and what the older ones can't tell.
+- **Only Claude Code and Codex on this computer are searched.** For other agents, look at the tools in the [comparison](docs/comparison.md).
+- **A line of more than 16 MiB is skipped,** with a note.
+
+`past` looks for the logs in `~/.claude` and `~/.codex`, or where `CLAUDE_CONFIG_DIR` and `CODEX_HOME` point.
+
+## Reading the logs
+
+`past` reads the logs afresh each time, on up to 8 processor cores, and holds a small part of them in memory. Searching 1.8 GB of logs for a word took about 0.6 seconds and 20 MB of memory on a busy computer. It picks out the lines that can match before it reads them as JSON, and it unpacks the logs that Codex has packed.
+
+Both apps may change their formats. When a line that may have your text is a record of a type that `past` doesn't know, or has a part of such a type, `past` names that line instead of leaving it out silently. New tools and attachments of Claude Code aren't named, because there are many and they seldom hold a message, a shell command, or a file.
+
+[docs/measurements.md](docs/measurements.md) has the times, the memory, and how the answers were checked. [docs/comparison.md](docs/comparison.md) compares `past` with eight other tools and with `rg`.
+
+## Build it yourself
+
+You need [Bun](https://bun.sh). It downloads the Blood compiler and [Zig](https://ziglang.org), which links the program, and checks both against pinned checksums.
+
+```bash
+git clone https://github.com/MaxFabian25/past-sessions
+cd past-sessions
+bun install
+bun run build   # writes dist/past
+bun run test
+```
+
+Linux also needs a C compiler such as `gcc` for the tests, and `xz`. A Mac needs Xcode's command line tools.
+
+## Licence
+
+[MIT](LICENSE). The program contains parts of Blood, whose licences are in [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES).

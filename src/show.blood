@@ -1,0 +1,100 @@
+/// Prints one session, entry by entry.
+namespace past.show
+
+/// How many entries come before the asked line, and how many from it on.
+const AROUND: u64 = 5
+
+@derive(Copy)
+pub struct Order {
+    pub style: past.print.Style
+    pub output: bool
+    /// Only the entries around this line. 0 for the whole session.
+    pub line: u64
+}
+
+struct Progress {
+    log: past.entry.Log
+    before: Vec<past.entry.Entry>
+    shown: u64 = 0
+    broken: u64 = 0
+}
+
+@derive(Copy)
+pub struct Outcome {
+    pub shown: u64
+    /// Lines that couldn't be read.
+    pub skipped: u64
+}
+
+pub fn session(
+    file: past.logs.File, card: past.print.Card, order: Order, mut room: past.reader.Room, mut out: past.out.Out,
+) -> Outcome
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { past.reader.Problem } {
+    let p = Progress { log: past.entry.Log.new(card.about.subagent), before: [] }
+    if !order.style.json { out.say("${past.print.header(order.style, file.app, card)}\n") }
+    let long = file.read(mut room) { bytes, first =>
+        let at: u64 = 0
+        let line = first
+        while at < bytes.len() {
+            let end = std.bytes.find_byte(bytes, at, bytes.len(), '\n')
+            one(bytes[at..end], line, end == bytes.len(), file, mut p)
+            at = end + 1
+            line += 1
+        }
+        flush(file, card, order, mut p, mut out)
+        !out.closed && !(order.line > 0 && p.shown >= 2 * AROUND)
+    }?
+    p.log.settle()
+    flush(file, card, order, mut p, mut out)
+    if order.line > 0 && p.shown < 2 * AROUND { rest(file, card, order, mut p, mut out) }
+    if !order.style.json { out.say(past.print.open_line(order.style, card)) }
+    Outcome { shown: p.shown, skipped: long.len() + p.broken }
+}
+
+fn one(line: [u8], number: u64, last: bool, file: past.logs.File, mut p: Progress) {
+    if line.is_empty() { return }
+    let had = p.log.found.len()
+    let read = if file.app is .Codex { try past.codex.read(line, number, .All, mut p.log) } else { try past.claude.read(line, number, .All, mut p.log) }
+    if read.is_err() {
+        p.log.found.truncate(had)
+        if !last { p.broken += 1 }
+    }
+    p.log.strange.clear()
+}
+
+/// Prints what is complete. An entry waits while an earlier command has no end yet.
+fn flush(file: past.logs.File, card: past.print.Card, order: Order, mut p: Progress, mut out: past.out.Out) needs { std.sys.Clock, std.sys.Stdio } {
+    let open = std.u64.MAX
+    for w in p.log.pending { open = std.num.min(open, w.line) }
+    let found = std.mem.replace(mut p.log.found, [])
+    found.sort_by { a, b => a.line.cmp(b.line) }
+    for e in move found {
+        if e.line >= open {
+            p.log.found.push(e)
+            continue
+        }
+        // The command itself is an entry already.
+        if e.what is .Touched { how, .. } && how is .InCommand { continue }
+        if order.line == 0 {
+            print(file, card, order, e, mut p, mut out)
+        } else if e.line < order.line {
+            p.before.push(e)
+            if p.before.len() > AROUND { let _ = p.before.try_remove(0) }
+        } else if p.shown < 2 * AROUND {
+            rest(file, card, order, mut p, mut out)
+            if p.shown < 2 * AROUND { print(file, card, order, e, mut p, mut out) }
+        }
+    }
+}
+
+/// Prints the entries that were kept from before the asked line.
+fn rest(file: past.logs.File, card: past.print.Card, order: Order, mut p: Progress, mut out: past.out.Out) needs { std.sys.Clock, std.sys.Stdio } {
+    let before = std.mem.replace(mut p.before, [])
+    for e in before { print(file, card, order, e, mut p, mut out) }
+}
+
+fn print(file: past.logs.File, card: past.print.Card, order: Order, e: past.entry.Entry, mut p: Progress, mut out: past.out.Out) needs { std.sys.Clock, std.sys.Stdio } {
+    p.shown += 1
+    let text = if order.style.json { past.print.entry_json(file, card, e) } else { past.print.entry(order.style, e, card.about.folder, order.output) }
+    out.say(text)
+}

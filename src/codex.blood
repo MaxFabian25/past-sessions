@@ -1,0 +1,348 @@
+/// Reads the records of Codex's logs, `~/.codex/sessions/YEAR/MONTH/DAY/rollout-TIME-ID.jsonl`.
+///
+/// Since version 0.158, Codex writes each finished message, command and file change as an item, and says
+/// `"history_mode":"paginated"` in the first line. Its older logs have the messages as events, and commands and patches
+/// only in what went to and from the model. The model's side is in newer logs too, so it is read only in the older
+/// ones. `docs/codex-logs.md` lists the forms and the versions that wrote them.
+namespace past.codex
+
+/// Record types without anything new in them.
+const SILENT: [str; 13] = [
+    "compacted", "dynamic_tools_updated", "inter_agent_communication", "inter_agent_communication_metadata",
+    "ghost_snapshot", "realtime_item", "retained_context", "security_risk_score", "session_meta", "session_state",
+    "token_usage_record", "turn_context", "world_state",
+]
+
+/// The events, items and parts of the model's side that this program reads, or that hold nothing it could show.
+const EVENTS: [str; 36] = [
+    "agent_message", "agent_reasoning", "agent_reasoning_raw_content", "collab_agent_interaction_end",
+    "collab_agent_spawn_end", "collab_close_end", "collab_resume_end", "collab_waiting_end", "context_compacted",
+    "dynamic_tool_call_request", "dynamic_tool_call_response", "entered_review_mode", "error", "exec_command_end",
+    "exited_review_mode", "guardian_assessment", "image_generation_end", "item_completed", "mcp_tool_call_end",
+    "patch_apply_end", "raw_response_completed", "sub_agent_activity", "task_complete", "task_started",
+    "thread_goal_updated", "thread_name_updated", "thread_rolled_back", "thread_settings_applied", "token_count",
+    "turn_aborted", "turn_complete", "turn_started", "undo_completed", "user_message", "view_image_tool_call",
+    "web_search_end",
+]
+const ITEMS: [str; 19] = [
+    "AgentMessage", "CollabAgentToolCall", "CommandExecution", "ContextCompaction", "DynamicToolCall",
+    "EnteredReviewMode", "ExitedReviewMode", "Extension", "FileChange", "FunctionCallOutput", "HookPrompt",
+    "ImageGeneration", "ImageView", "McpToolCall", "Plan", "Reasoning", "SubAgentActivity", "UserMessage", "WebSearch",
+]
+const RESPONSES: [str; 20] = [
+    "additional_tools", "agent_message", "compaction", "compaction_summary", "compaction_trigger",
+    "configuration_update", "context_compaction", "custom_tool_call", "custom_tool_call_output", "function_call",
+    "function_call_output", "ghost_snapshot", "image_generation_call", "local_shell_call", "message", "other",
+    "reasoning", "tool_search_call", "tool_search_output", "web_search_call",
+]
+
+/// Notes a part of a record that has a type which this program doesn't know.
+fn check(kind: str, known: [str], record: str, mut log: past.entry.Log) {
+    if !kind.is_empty() && !past.entry.is_among(kind, known) { log.strange.push("$record/$kind") }
+}
+
+/// What the first line of a log says about the session.
+pub struct Session {
+    pub id: str
+    pub parent: str
+    /// Another agent started it, or Codex itself did, for a review for example.
+    pub subagent: bool
+    pub folder: str
+    pub items: bool
+    pub own_from: u64
+}
+
+pub fn session(line: [u8]) -> Option<Session> fails { std.json.Bad } {
+    let top = std.json.Cursor.new(line)
+    if past.json.text_in(top, "type")? != "session_meta" { return .None }
+    let .Some(p) = past.json.field(top, "payload")? else { return .None }
+    let own_from = past.json.whole_in(p, "subagent_history_start_ordinal")? ?? 0
+    let source = past.json.field(p, "source")?
+    let started_by = match source { .Some(from) => past.json.field(from, "subagent")?, .None => source }
+    let parent = past.json.text_in(p, "parent_thread_id")?
+    if parent.is_empty() && started_by is .Some(by) && past.json.field(by, "thread_spawn")? is .Some(spawn) {
+        parent = past.json.text_in(spawn, "parent_thread_id")?
+    }
+    .Some(Session {
+        id: past.json.text_in(p, "id")?
+        subagent: !parent.is_empty() || !(started_by is .None)
+        parent
+        folder: past.json.text_in(p, "cwd")?
+        items: past.json.text_in(p, "history_mode")? == "paginated"
+        own_from: if own_from > 0 { own_from.to_u64() } else { 0 }
+    })
+}
+
+/// Adds what `line` says to `log`.
+pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.Log) fails { std.json.Bad } {
+    if number == 1 {
+        if session(line)? is .Some(s) {
+            log.folder = s.folder.clone()
+            log.here = s.folder.clone()
+            log.items = s.items
+            log.own_from = s.own_from
+            log.parent = s.parent.clone()
+            if s.subagent { log.subagent = true }
+        }
+        return
+    }
+    let top = std.json.Cursor.new(line)
+    let kind = ""
+    let time = ""
+    let ordinal = std.i64.MAX
+    // This goes through the whole line, so a line that was cut off fails here.
+    let rest = top
+    while rest.next_field()? is .Some(f) {
+        if f.key_eq("type") { kind = past.json.text(f.value)? }
+        else if f.key_eq("timestamp") { time = past.json.text(f.value)? }
+        else if f.key_eq("ordinal") { ordinal = (try f.value.as_i64()).ok() ?? std.i64.MAX }
+    }
+    if kind == "turn_context" && !log.items && past.json.field(top, "payload")? is .Some(turn) {
+        let folder = past.json.text_in(turn, "cwd")?
+        if !folder.is_empty() { log.here = folder }
+    }
+    if kind.is_empty() || past.entry.is_among(kind, SILENT) { return }
+    if ordinal >= 0 && ordinal.to_u64() < log.own_from { return }
+    if kind != "event_msg" && kind != "response_item" {
+        log.strange.push(kind.clone())
+        return
+    }
+    let .Some(p) = past.json.field(top, "payload")? else { return }
+    if kind == "event_msg" { event(p, number, time, want, mut log)? }
+    else if !log.items { call(p, number, time, want, mut log)? }
+}
+
+fn add(move what: past.entry.What, number: u64, time: str, mut log: past.entry.Log) {
+    log.found.push(past.entry.Entry { line: number, time: time.clone(), what })
+}
+
+fn said(role: past.entry.Role, move text: str, number: u64, time: str, mut log: past.entry.Log) {
+    if !text.trim_view().is_empty() { add(.Said { role, text }, number, time, mut log) }
+}
+
+fn event(p: std.json.Cursor, number: u64, time: str, want: past.entry.Want, mut log: past.entry.Log) fails { std.json.Bad } {
+    let kind = past.json.text_in(p, "type")?
+    check(kind, EVENTS, "event_msg", mut log)
+    let person: past.entry.Role = if log.subagent { .LeadAgent } else { .You }
+    if kind == "item_completed" {
+        if past.json.field(p, "item")? is .Some(item) { finished(item, person, number, time, want, mut log)? }
+    } else if log.items {
+        return
+    } else if kind == "user_message" {
+        if want.said() { said(person, past.json.text_in(p, "message")?, number, time, mut log) }
+    } else if kind == "agent_message" {
+        if want.said() { said(.Agent, past.json.text_in(p, "message")?, number, time, mut log) }
+    } else if kind == "patch_apply_end" {
+        // This says more than the patch itself, which came before it.
+        let _ = log.end(past.json.text_in(p, "call_id")?)
+        if want.touched() && past.json.truth_in(p, "success")? { files(p, number, time, mut log)? }
+    }
+}
+
+/// One finished item of a newer log.
+fn finished(
+    item: std.json.Cursor, person: past.entry.Role, number: u64, time: str, want: past.entry.Want,
+    mut log: past.entry.Log,
+) fails { std.json.Bad } {
+    let kind = past.json.text_in(item, "type")?
+    check(kind, ITEMS, "item_completed", mut log)
+    if kind == "UserMessage" || kind == "AgentMessage" {
+        if want.said() {
+            let text = match past.json.field(item, "content")? { .Some(c) => past.json.message(c)?, .None => "" }
+            said(if kind == "UserMessage" { person } else { .Agent }, text, number, time, mut log)
+        }
+    } else if kind == "Plan" {
+        if want.said() { said(.Agent, past.json.text_in(item, "text")?, number, time, mut log) }
+    } else if kind == "CommandExecution" {
+        let command = script(past.json.texts_in(item, "command")?)
+        if want.touched() { add(.Touched { file: "", how: .InCommand, command: command.clone() }, number, time, mut log) }
+        if want.ran() {
+            let ending = ending(past.json.whole_in(item, "exit_code")?, past.json.text_in(item, "status")?)
+            add(.Ran { command, ending, output: past.json.text_in(item, "aggregated_output")? }, number, time, mut log)
+        }
+    } else if kind == "FileChange" {
+        let status = past.json.text_in(item, "status")?
+        if want.touched() && status != "failed" && status != "declined" { files(item, number, time, mut log)? }
+    } else if kind == "ImageView" {
+        if want.touched() {
+            add(.Touched { file: path_of(past.json.text_in(item, "path")?), how: .Read, command: "" }, number, time, mut log)
+        }
+    }
+}
+
+fn ending(exit: Option<i64>, status: str) -> past.entry.Ending {
+    // Codex writes the exit status -1 for a command that never ran.
+    if status == "declined" { return past.entry.Ending.of(.Refused) }
+    if exit is .Some(n) { return past.entry.Ending.with(n) }
+    past.entry.Ending.of(if status == "failed" { .Failed } else if status == "completed" { .Ok } else { .Unknown })
+}
+
+/// Codex writes the path of a picture as a URL, such as `file:///home/ada/a%20b.png`.
+fn path_of(url: str) -> str {
+    if !url.starts_with("file:///") { return url.clone() }
+    let out = ""
+    if (try std.enc.push_percent_decode(mut out, url[7..])).is_ok() { out } else { url.clone() }
+}
+
+/// The files of a patch: `changes` has a field for each, with what happened to it.
+fn files(p: std.json.Cursor, number: u64, time: str, mut log: past.entry.Log) fails { std.json.Bad } {
+    let .Some(changes) = past.json.field(p, "changes")? else { return }
+    if changes.kind()? != .Object { return }
+    let rest = changes
+    while rest.next_field()? is .Some(f) {
+        let kind = past.json.text_in(f.value, "type")?
+        let how: past.entry.How = if kind == "add" { .Created } else if kind == "delete" { .Deleted } else { .Changed }
+        add(.Touched { file: f.key_str()?, how, command: "" }, number, time, mut log)
+        let moved = past.json.text_in(f.value, "move_path")?
+        if !moved.is_empty() { add(.Touched { file: moved, how: .Created, command: "" }, number, time, mut log) }
+    }
+}
+
+/// A command as someone would type it. Codex runs most of them as `bash -lc SCRIPT`.
+pub fn script(words: Vec<str>) -> str {
+    if words.len() == 3 && (words[1] == "-lc" || words[1] == "-c" || words[1] == "-Command") { return words[2].clone() }
+    let out = ""
+    for word in words { past.text.Seam.Word.add(mut out, past.text.quoted(word)) }
+    out
+}
+
+/// A tool call of an older log, or its end.
+fn call(p: std.json.Cursor, number: u64, time: str, want: past.entry.Want, mut log: past.entry.Log) fails { std.json.Bad } {
+    let kind = past.json.text_in(p, "type")?
+    check(kind, RESPONSES, "response_item", mut log)
+    if !want.ran() && !want.touched() { return }
+    let id = past.json.text_in(p, "call_id")?
+    if kind == "message" {
+        if past.json.field(p, "content")? is .Some(content) { by_hand(past.json.message(content)?, number, time, want, mut log) }
+    } else if kind == "function_call" {
+        let name = past.json.text_in(p, "name")?
+        let arguments = past.json.text_in(p, "arguments")?
+        // The model wrote the arguments, and with broken ones nothing ran.
+        if (try look_through(arguments)).is_ok() { function(id, name, arguments, number, time, want, mut log)? }
+    } else if kind == "custom_tool_call" {
+        let name = past.json.text_in(p, "name")?
+        let input = past.json.text_in(p, "input")?
+        if name == "apply_patch" {
+            patched(id, input, number, time, want, mut log)
+        } else if name == "exec" && (input.contains("exec_command") || input.contains("shell_command")) {
+            // An older log has the commands of a script only in the script.
+            log.start(id, input, number, time, want)
+        }
+    } else if kind == "local_shell_call" {
+        if past.json.field(p, "action")? is .Some(action) {
+            log.start(id, script(past.json.texts_in(action, "command")?), number, time, want)
+        }
+    } else if kind == "function_call_output" || kind == "custom_tool_call_output" {
+        let .Some(w) = log.end(id) else { return }
+        over(w, match past.json.field(p, "output")? { .Some(o) => past.json.message(o)?, .None => "" }, mut log)
+    }
+}
+
+/// What stands for the ID of a command that the person ran, because it has none.
+const BY_HAND: str = "user_shell_command"
+
+/// A command that the person ran with `!`. Codex tells the model about it in one message.
+fn by_hand(text: str, number: u64, time: str, want: past.entry.Want, mut log: past.entry.Log) {
+    if !text.starts_with("<user_shell_command>") { return }
+    log.start(BY_HAND, past.text.between(text, "<command>\n", "\n</command>"), number, time, want)
+    if want.ran() && log.end(BY_HAND) is .Some(w) { over(w, past.text.between(text, "<result>\n", "\n</result>"), mut log) }
+}
+
+/// Fails unless `json` is a whole object.
+fn look_through(json: str) fails { std.json.Bad } {
+    let rest = std.json.Cursor.new(json)
+    while rest.next_field()? is .Some(_) { }
+}
+
+fn function(
+    id: str, name: str, arguments: str, number: u64, time: str, want: past.entry.Want, mut log: past.entry.Log,
+) fails { std.json.Bad } {
+    let input = std.json.Cursor.new(arguments)
+    if name == "shell" || name == "shell_command" || name == "exec_command" || name == "container.exec" {
+        let command = script(past.json.texts_in(input, "command")?)
+        if command.is_empty() { command = past.json.text_in(input, "command")? }
+        if command.is_empty() { command = past.json.text_in(input, "cmd")? }
+        log.start(id, command, number, time, want)
+    } else if name == "apply_patch" {
+        patched(id, past.json.text_in(input, "input")?, number, time, want, mut log)
+    } else if name == "view_image" && want.touched() {
+        let picture: past.entry.What = .Touched { file: from_here(past.json.text_in(input, "path")?, log), how: .Read, command: "" }
+        log.wait(past.entry.Pending { id: id.clone(), line: number, time: time.clone(), what: [picture] })
+    }
+}
+
+fn from_here(file: str, log: past.entry.Log) -> str {
+    if file.is_empty() { "" } else { std.path.normalize(std.path.join(log.here, file)) }
+}
+
+/// The files of a patch wait for its end, because a patch that doesn't fit changes nothing.
+fn patched(id: str, patch: str, number: u64, time: str, want: past.entry.Want, mut log: past.entry.Log) {
+    if !want.touched() { return }
+    let files: Vec<past.entry.What> = []
+    for c in past.patch.changes(patch) { files.push(.Touched { file: from_here(c.file, log), how: c.how, command: "" }) }
+    log.wait(past.entry.Pending { id: id.clone(), line: number, time: time.clone(), what: files })
+}
+
+/// Counts what `w` started, now that `printed` says how it ended.
+fn over(w: past.entry.Pending, printed: str, mut log: past.entry.Log) {
+    let (ending, output) = parted(printed)
+    for start in w.what {
+        if start is .Ran { command, .. } {
+            add(.Ran { command: command.clone(), ending, output: output.clone() }, w.line, w.time, mut log)
+        } else if start is .Touched { how, .. } {
+            // The answer to a picture is the picture, or this text. Any other text says what went wrong.
+            let done = if how is .Read { printed.is_empty() || printed == "attached local image path" } else { ending.result is .Ok }
+            if done { add(start.clone(), w.line, w.time, mut log) }
+        }
+    }
+}
+
+/// How the text starts that stands in an older log for a command which a rule, a hook or the app itself refused.
+const REFUSALS: [str; 7] = [
+    "approval required by policy", "approval policy disallowed", "execpolicy forbids", "execpolicy requires approval",
+    "This action was rejected", "The automatic permission approval review did not finish",
+    "Command blocked by PreToolUse hook: ",
+]
+
+fn is_refusal(printed: str) -> bool {
+    if printed.starts_with("exec_command failed") { return printed.contains(": CreateProcess { message: \"Rejected(") }
+    // The command stands first in this one, and it can have any text.
+    if printed.starts_with("`") { return printed.contains("` rejected: ") }
+    for start in REFUSALS { if printed.starts_with(start) { return true } }
+    false
+}
+
+/// How a call ended, and its output, in what an older log kept for the model. It had these forms over time:
+/// `{"output":"…","metadata":{"exit_code":1}}`, `Exit code: 1` and `Process exited with code 1` before a line with
+/// `Output:`, and `Script failed` there for a script.
+pub fn parted(printed: str) -> (past.entry.Ending, str) {
+    if printed.starts_with("{") {
+        let read = (try from_json(printed)).ok()
+        if move read is .Some(.Some(both)) { return both }
+    }
+    if is_refusal(printed) { return (past.entry.Ending.of(.Refused), printed.clone()) }
+    let head_end = printed.find("\nOutput:\n") ?? printed.len()
+    let head = printed[0..head_end]
+    let output = if head_end < printed.len() { printed[head_end + 9..].clone() } else { printed.clone() }
+    for mark in ["Exit code: ", "Process exited with code "] {
+        let at = head.find(mark) ?? continue
+        if past.claude.leading_number(head[at + mark.len()..]) is .Some(n) { return (past.entry.Ending.with(n), output) }
+    }
+    let result: past.entry.Result = if head.contains("Process running with session ID") || head.starts_with("Script running with cell ID") {
+        .Background
+    } else if head.starts_with("Script failed") {
+        .Failed
+    } else if head.contains("rejected by user") {
+        .Refused
+    } else {
+        .Ended
+    }
+    (past.entry.Ending.of(result), output)
+}
+
+fn from_json(printed: str) -> Option<(past.entry.Ending, str)> fails { std.json.Bad } {
+    let top = std.json.Cursor.new(printed)
+    let .Some(about) = past.json.field(top, "metadata")? else { return .None }
+    let .Some(exit) = past.json.whole_in(about, "exit_code")? else { return .None }
+    .Some((past.entry.Ending.with(exit), past.json.text_in(top, "output")?))
+}

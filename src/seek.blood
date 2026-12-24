@@ -1,0 +1,43 @@
+/// Finds text in raw log lines without regard to case, 32 bytes at a time.
+namespace past.seek
+
+/// 0x20 for a letter, so that `b | fold(b)` is the same for both cases.
+fn fold(b: u8) -> u8 { if std.text.is_ascii_lower(b) { 32 } else { 0 } }
+
+fn holds(bytes: [u8], at: u64, folded: [u8]) -> bool {
+    for i in 0..folded.len() { if std.text.ascii_lower(bytes[at + i]) != folded[i] { return false } }
+    true
+}
+
+/// Where `folded`, which is in lower case, first occurs in `bytes` from `from` on. The length of `bytes` if nowhere.
+pub fn find(bytes: [u8], from: u64, folded: [u8]) -> u64 {
+    let n = bytes.len()
+    let m = folded.len()
+    if m == 0 || from > n || m > n - from { return n }
+    // The two rarest bytes. A place is only compared in full where both fit.
+    let (k1, k2) = if m == 1 { (0u64, 0u64) } else { std.bytes.find_pair_offsets(folded) }
+    let c1 = folded[k1]
+    let c2 = folded[k2]
+    let f1 = std.simd.u8x32.splat(fold(c1))
+    let f2 = std.simd.u8x32.splat(fold(c2))
+    let w1 = std.simd.u8x32.splat(c1)
+    let w2 = std.simd.u8x32.splat(c2)
+    let last = n - m
+    let at = from
+    while at <= last && last - at >= 31 {
+        let a = std.simd.u8x32.load_slice(bytes, at + k1) | f1
+        let b = std.simd.u8x32.load_slice(bytes, at + k2) | f2
+        let hits = ((a == w1) & (b == w2)).bitmask().to_u64()
+        while hits != 0 {
+            let place = at + hits.trailing_zeros()
+            if holds(bytes, place, folded) { return place }
+            hits = hits & (hits - 1)
+        }
+        at += 32
+    }
+    while at <= last {
+        if std.text.ascii_lower(bytes[at + k1]) == c1 && holds(bytes, at, folded) { return at }
+        at += 1
+    }
+    n
+}

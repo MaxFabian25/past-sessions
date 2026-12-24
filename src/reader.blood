@@ -1,0 +1,149 @@
+/// Reads a log in pieces of whole lines, in a fixed amount of memory, also when it is compressed.
+namespace past.reader
+
+/// How much is read or unpacked at a time.
+const STEP: u64 = 256 * 1024
+
+/// The longest line that is read. Both apps keep pictures and long outputs in one line. The longest line in 2.9 GB of
+/// real logs had 4.8 million bytes.
+pub const LONGEST: u64 = 16 * 1024 * 1024
+
+/// The largest window of a compressed log. Codex uses 2 MiB, and 8 MiB is what every decoder should accept.
+const WINDOW: u64 = 8 * 1024 * 1024
+
+@derive(Copy)
+pub enum Problem {
+    /// The file is gone, or can't be opened or read.
+    Unreadable { kind: std.sys.IoKind }
+    /// The compressed data is damaged or cut off.
+    Damaged
+}
+
+pub fn Problem.message(p: Problem) -> str {
+    match p {
+        .Unreadable { kind } => kind.message(),
+        .Damaged => "its compressed data is damaged",
+    }
+}
+
+/// Whether there is no such file.
+pub fn Problem.is_gone(p: Problem) -> bool { p is .Unreadable { kind } && kind is .NotFound }
+
+/// The memory of one worker. It is used again for each log. The room for the longest line is only claimed here, and
+/// the system hands it out when a line needs it.
+pub struct Room {
+    priv lines: std.bytes.Bytes
+    priv packed: std.bytes.Bytes
+}
+
+pub fn Room.new() -> Room {
+    Room { lines: std.bytes.Bytes.with_capacity(LONGEST + STEP), packed: std.bytes.Bytes.with_capacity(STEP) }
+}
+
+/// What is left of a log.
+struct Rest {
+    /// The bytes to read. An app may add to its log meanwhile, and that isn't read.
+    left: u64
+    compressed: bool
+    decoder: std.compress.zstd.Decoder
+    /// How much of `Room.packed` is unpacked.
+    unpacked: u64 = 0
+}
+
+/// Adds the next piece to `room.lines`. False at the end of the log.
+fn more(fd: std.os.Fd, mut rest: Rest, mut room: Room) -> bool needs { std.sys.Fs } fails { Problem } {
+    try {
+        if !rest.compressed {
+            return read_step(fd, mut rest.left, mut room.lines)?
+        }
+        while true {
+            let made = unpack(mut rest, room.packed, mut room.lines)?
+            if made > 0 { return true }
+            if rest.unpacked < room.packed.len() { continue }
+            room.packed.clear()
+            rest.unpacked = 0
+            if !read_step(fd, mut rest.left, mut room.packed)? {
+                finish(mut rest)?
+                return false
+            }
+        }
+        false
+    } catch {
+        std.sys.IoError { kind, .. } => fail .Unreadable(kind),
+        _ => ?,
+    }
+}
+
+fn read_step(fd: std.os.Fd, mut left: u64, mut into: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if left == 0 { return false }
+    let got = std.sys.Fs.read_some_max(fd, mut into, if left < STEP { left } else { STEP })?
+    left = if got == 0 { 0 } else { left - got }
+    got > 0
+}
+
+/// Unpacks at most one step from `packed` and says how many bytes that made.
+fn unpack(mut rest: Rest, packed: std.bytes.Bytes, mut lines: std.bytes.Bytes) -> u64 fails { Problem } {
+    let from = rest.unpacked
+    let (used, made) = try {
+        rest.decoder.drain_with(packed.view_of()[from..], STEP) { bytes => lines.push_bytes(bytes) }?
+    } catch { _ => fail .Damaged }
+    rest.unpacked = from + used
+    made
+}
+
+/// Fails when the compressed data ends too early.
+fn finish(mut rest: Rest) fails { Problem } {
+    try { let _ = rest.decoder.finish_with_reuse() { _ => () }? } catch { _ => fail .Damaged }
+}
+
+/// Gives `each` the log in pieces of whole lines, with the number of a piece's first line. `each` answers false to
+/// stop. Only the last piece can lack the end of its last line, when the app is still writing it or was stopped. The
+/// answer is the numbers of the lines that were left out because they are longer than `LONGEST`.
+///
+/// When a log can't be read to its end, `each` gets what came before that.
+pub fn read(
+    path: str, compressed: bool, mut room: Room, each: ([u8], u64) -> bool from { each },
+) -> Vec<u64> needs { std.sys.Fs } fails { Problem } {
+    let fd = try { std.sys.Fs.open(path, std.sys.OpenHow.Read)? } catch { e => fail .Unreadable(e.kind) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = try { std.sys.Fs.size(fd)? } catch { e => fail .Unreadable(e.kind) }
+    let options = std.compress.zstd.DecodeOptions.strict_window(std.u64.MAX, WINDOW)
+    let rest = Rest { left: size, compressed, decoder: std.compress.zstd.Decoder.with_options(options) }
+    room.lines.clear()
+    room.packed.clear()
+    let too_long: Vec<u64> = []
+    let line: u64 = 1
+    let skipping = false
+    let problem: Option<Problem> = .None
+    let going = true
+    while going {
+        let seen = room.lines.len()
+        going = try { more(fd, mut rest, mut room)? } catch { p => { problem = .Some(p); false } }
+        let bytes = room.lines.view_of()
+        let whole = match bytes[seen..].rfind_byte('\n') { .Some(at) => seen + at + 1, .None => 0 }
+        let end = if going { whole } else { bytes.len() }
+        let start: u64 = 0
+        if skipping {
+            let stop = bytes.find_byte(0, bytes.len(), '\n')
+            if stop == bytes.len() {
+                room.lines.clear()
+                continue
+            }
+            skipping = false
+            line += 1
+            start = stop + 1
+        }
+        if start < end {
+            if !each(bytes[start..end], line) { return too_long }
+            line += bytes[start..end].count_byte('\n')
+        }
+        room.lines.consume(if end > start { end } else { start })
+        if room.lines.len() > LONGEST {
+            too_long.push(line)
+            skipping = true
+            room.lines.clear()
+        }
+    }
+    if problem is .Some(p) { fail p }
+    too_long
+}

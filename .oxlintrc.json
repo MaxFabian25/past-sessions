@@ -1,0 +1,4 @@
+{
+  "$schema": "./node_modules/effect-config/dist/effect-tsgo/oxlint-schema.json",
+  "extends": ["./node_modules/effect-config/oxlint/strict-boundaries.json"]
+}

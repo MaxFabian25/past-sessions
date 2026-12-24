@@ -1,0 +1,23 @@
+{
+  "name": "past-sessions",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.5.0",
+  "scripts": {
+    "prepare": "effect-tsgo patch --typescript --oxlint",
+    "blood": "bun scripts/blood.ts",
+    "build": "bun scripts/build.ts",
+    "test": "bun run blood test && bun run build && bun test",
+    "check": "bun run blood check && bun run blood lint && effect-tsgo oxlint --type-aware --type-check",
+    "format": "bun fmt",
+    "format:check": "bun fmt --check",
+    "verify": "bun run check && bun run format:check && bun run test"
+  },
+  "dependencies": {
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@types/bun": "1.5.0",
+    "effect-config": "github:MaxFabian25/effect-config#780536a40544131dabc8b9bac48bc36f295e71a8"
+  }
+}

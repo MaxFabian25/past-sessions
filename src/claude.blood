@@ -1,0 +1,300 @@
+/// Reads the records of Claude Code's logs, `~/.claude/projects/FOLDER/SESSION.jsonl`.
+namespace past.claude
+
+/// Record types that say nothing new. Many of them repeat the text of a message, a command or an output.
+const SILENT: [str; 38] = [
+    "agent-color", "agent-name", "agent-setting", "ai-title", "api-request", "api-request-blob", "api-request-route",
+    "api-request-shape", "atis-latch", "attribution-snapshot", "bridge-session", "call-started",
+    "content-replacement", "cost-state", "custom-title", "data-flow-incomplete", "data-flow-records", "derived-from",
+    "file-history-delta", "file-history-snapshot", "fork-context-ref", "last-prompt", "marble-origami-commit",
+    "marble-origami-snapshot", "mode", "permission-mode", "pr-link", "progress", "queue-operation", "relocated",
+    "session-owner", "speculation-accept", "summary", "system", "tag", "task-summary", "tools-used", "worktree-state",
+]
+
+/// Parts of a message. A later version can have more of them.
+const BLOCKS: [str; 12] = [
+    "text", "thinking", "redacted_thinking", "tool_use", "server_tool_use", "mcp_tool_use", "tool_result", "image",
+    "document", "container_upload", "search_result", "fallback",
+]
+
+/// Looks at the type of one part of a message, and notes one that this program doesn't know.
+fn sort_of(block: std.json.Cursor, record: str, mut log: past.entry.Log) -> str fails { std.json.Bad } {
+    let kind = past.json.text_in(block, "type")?
+    if !kind.is_empty() && !past.entry.is_among(kind, BLOCKS) && !kind.ends_with("_tool_result") { log.strange.push("$record/$kind") }
+    kind
+}
+
+/// The plain fields of a record. The others are looked up when they are needed.
+struct Record {
+    kind: str = ""
+    time: str = ""
+    /// The app wrote this text, not the person.
+    by_app: bool = false
+}
+
+fn record(line: std.json.Cursor, mut folder: str) -> Record fails { std.json.Bad } {
+    let r = Record {}
+    let rest = line
+    while rest.next_field()? is .Some(f) {
+        if f.key_eq("type") { r.kind = past.json.text(f.value)? }
+        else if f.key_eq("timestamp") { r.time = past.json.text(f.value)? }
+        else if f.key_eq("cwd") { if folder.is_empty() { folder = past.json.text(f.value)? } }
+        else if f.key_eq("isMeta") || f.key_eq("isCompactSummary") {
+            if f.value.kind()? == .Bool && f.value.as_bool()? { r.by_app = true }
+        } else if f.key_eq("origin") {
+            let who = past.json.text_in(f.value, "kind")?
+            if !who.is_empty() && who != "human" { r.by_app = true }
+        }
+    }
+    r
+}
+
+/// The session that this line was copied from, when the person continued it as a new one.
+pub fn copied_from(line: [u8]) -> str fails { std.json.Bad } {
+    match past.json.field(std.json.Cursor.new(line), "forkedFrom")? { .Some(from) => past.json.text_in(from, "sessionId")?, .None => "" }
+}
+
+/// Adds what `line` says to `log`.
+pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.Log) fails { std.json.Bad } {
+    let top = std.json.Cursor.new(line)
+    let r = record(top, mut log.folder)?
+    if r.kind == "assistant" {
+        let .Some(message) = past.json.field(top, "message")? else { return }
+        let .Some(content) = past.json.field(message, "content")? else { return }
+        if content.kind()? == .Str {
+            if want.said() { said(.Agent, content.as_str()?, number, r.time, mut log) }
+            return
+        }
+        past.json.each(content) { block => from_agent(block, number, r.time, want, mut log)? }?
+    } else if r.kind == "user" {
+        let .Some(message) = past.json.field(top, "message")? else { return }
+        let .Some(content) = past.json.field(message, "content")? else { return }
+        let text = past.json.message(content)?
+        by_hand(text, number, r.time, want, mut log)
+        if want.said() && !r.by_app { said(if log.subagent { .LeadAgent } else { .You }, typed(text), number, r.time, mut log) }
+        let result = past.json.field(top, "toolUseResult")?
+        past.json.each(content) { block =>
+            if sort_of(block, "user", mut log)? == "tool_result" { ended(block, result, number, r.time, want, mut log)? }
+        }?
+    } else if r.kind == "attachment" {
+        // What the person typed while the agent was at work.
+        let .Some(a) = past.json.field(top, "attachment")? else { return }
+        if !want.said() || r.by_app || past.json.text_in(a, "type")? != "queued_command" { return }
+        if past.json.text_in(a, "commandMode")? != "prompt" || past.json.truth_in(a, "isMeta")? { return }
+        if past.json.field(a, "origin")? is .Some(origin) {
+            let who = past.json.text_in(origin, "kind")?
+            if !who.is_empty() && who != "human" { return }
+        }
+        if past.json.field(a, "prompt")? is .Some(prompt) {
+            said(.You, typed(past.json.message(prompt)?), number, r.time, mut log)
+        }
+    } else if !r.kind.is_empty() && !past.entry.is_among(r.kind, SILENT) {
+        log.strange.push(r.kind.clone())
+    }
+}
+
+/// What the person typed, or empty when the app wrote the text. The app keeps `/review the pool` as tags.
+pub fn typed(text: str) -> str {
+    let start = text.trim_start()
+    if start.starts_with("<command-name>") || start.starts_with("<command-message>") {
+        let out = tagged(start, "command-name")
+        past.text.Seam.Word.add(mut out, tagged(start, "command-args"))
+        return out
+    }
+    for tag in ["<local-command-", "<task-notification", "<bash-", "[Request interrupted by user"] {
+        if start.starts_with(tag) { return "" }
+    }
+    text.clone()
+}
+
+/// What stands for the ID of a command that the person ran, because the app gives it none. A search looks for this in the
+/// lines that follow. All of the tags have it, so the next command ends the wait for the output of this one.
+const BY_HAND: str = "bash-"
+
+/// A command that the person ran with `!`, or what it printed. The app keeps both as tags, mostly in two messages, and
+/// not the exit status.
+fn by_hand(text: str, number: u64, time: str, want: past.entry.Want, mut log: past.entry.Log) {
+    let start = text.trim_start()
+    if !start.starts_with("<bash-") { return }
+    if start.starts_with("<bash-input>") {
+        // Only the last one can still be waiting for its end.
+        if log.end(BY_HAND) is .Some(before) { log.leave(before) }
+        log.start(BY_HAND, tagged(start, "bash-input"), number, time, want)
+    }
+    if !start.contains("<bash-stdout>") && !start.contains("<bash-stderr>") { return }
+    let .Some(p) = log.end(BY_HAND) else { return }
+    let output = tagged(start, "bash-stdout")
+    past.text.Seam.Line.add(mut output, tagged(start, "bash-stderr"))
+    for what in p.what {
+        if what is .Ran { command, .. } {
+            let done: past.entry.What = .Ran { command: command.clone(), ending: past.entry.Ending.of(.Ended), output: output.clone() }
+            log.found.push(past.entry.Entry { line: p.line, time: p.time.clone(), what: done })
+        }
+    }
+}
+
+/// The text of a tag, without white space around it.
+fn tagged(text: str, name: str) -> str { past.text.between(text, "<$name>", "</$name>").trim().clone() }
+
+fn said(role: past.entry.Role, move text: str, number: u64, time: str, mut log: past.entry.Log) {
+    if text.trim_view().is_empty() { return }
+    log.found.push(past.entry.Entry { line: number, time: time.clone(), what: .Said { role, text } })
+}
+
+/// One part of an agent's message: a text, or a tool that it called.
+fn from_agent(block: std.json.Cursor, number: u64, time: str, want: past.entry.Want, mut log: past.entry.Log) fails { std.json.Bad } {
+    let kind = sort_of(block, "assistant", mut log)?
+    if kind == "text" {
+        if want.said() { said(.Agent, past.json.text_in(block, "text")?, number, time, mut log) }
+        return
+    }
+    if kind != "tool_use" { return }
+    let name = past.json.text_in(block, "name")?
+    let .Some(input) = past.json.field(block, "input")? else { return }
+    let id = past.json.text_in(block, "id")?
+    if name == "Bash" || name == "PowerShell" || name == "Monitor" {
+        log.start(id, past.json.text_in(input, "command")?, number, time, want)
+        return
+    }
+    if want.touched() {
+        let how: past.entry.How = if name == "Read" { .Read } else { .Changed }
+        let key = if name == "NotebookEdit" { "notebook_path" } else { "file_path" }
+        if name == "Read" || name == "Edit" || name == "MultiEdit" || name == "Write" || name == "NotebookEdit" {
+            let file = past.json.text_in(input, key)?
+            log.wait(past.entry.Pending { id, line: number, time: time.clone(), what: [.Touched { file, how, command: "" }] })
+        }
+    }
+    if want.said() && name == "ExitPlanMode" { said(.Agent, past.json.text_in(input, "plan")?, number, time, mut log) }
+    if want.said() && name == "AskUserQuestion" {
+        if past.json.field(input, "questions")? is .Some(questions) {
+            past.json.each(questions) { q => said(.Agent, asked(q)?, number, time, mut log) }?
+        }
+    }
+}
+
+/// A question with its options, as the person saw it.
+fn asked(question: std.json.Cursor) -> str fails { std.json.Bad } {
+    let out = past.json.text_in(question, "question")?
+    if past.json.field(question, "options")? is .Some(options) {
+        past.json.each(options) { o =>
+            let choice = past.json.text_in(o, "label")?
+            past.text.Seam.Meaning.add(mut choice, past.json.text_in(o, "description")?)
+            past.text.Seam.Choice.add(mut out, choice)
+        }?
+    }
+    out
+}
+
+/// The end of a tool that the agent called.
+fn ended(
+    block: std.json.Cursor, result: Option<std.json.Cursor>, number: u64, time: str, want: past.entry.Want,
+    mut log: past.entry.Log,
+) fails { std.json.Bad } {
+    let failed = past.json.truth_in(block, "is_error")?
+    if result is .Some(r) {
+        if want.said() && past.json.field(r, "answers")? is .Some(answers) { answered(answers, number, time, mut log)? }
+        if want.touched() && past.json.field(r, "bashEditDiff")? is .Some(diff) { changed(diff, number, time, mut log)? }
+    }
+    let .Some(p) = log.end(past.json.text_in(block, "tool_use_id")?) else { return }
+    for start in p.what {
+        let what: past.entry.What = match start {
+            .Ran { command, .. } => {
+                let content = match past.json.field(block, "content")? { .Some(c) => past.json.message(c)?, .None => "" }
+                .Ran { command: command.clone(), ending: ending(failed, content, result)?, output: output(content, result)? }
+            }
+            .Touched { file, how, command } => {
+                if failed { return }
+                let new = result is .Some(r) && past.json.text_in(r, "type")? == "create"
+                .Touched { file: file.clone(), how: if new { .Created } else { how }, command: command.clone() }
+            }
+            .Said { .. } => continue,
+        }
+        log.found.push(past.entry.Entry { line: p.line, time: p.time.clone(), what })
+    }
+}
+
+/// How the result of a command starts that never ran: the person said no, a rule or a hook forbade it, or the call itself
+/// was wrong.
+const REFUSALS: [str; 6] = [
+    "The user doesn't want to proceed with this tool use", "The user doesn't want to take this action right now",
+    "PreToolUse:", "Permission to use ", "Permission for this action", "<tool_use_error>",
+]
+
+/// How the result of a command starts that goes on running. The field for that is missing in many logs.
+const LEFT_RUNNING: [str; 4] = [
+    "Command running in background with ID: ", "Command was manually backgrounded", "Command did not complete within its ",
+    "Monitor started (",
+]
+
+fn starts_with_one(text: str, starts: [str]) -> bool {
+    for start in starts { if text.starts_with(start) { return true } }
+    false
+}
+
+/// How a command ended. A failed one starts its output with `Exit code 1`.
+fn ending(failed: bool, content: str, result: Option<std.json.Cursor>) -> past.entry.Ending fails { std.json.Bad } {
+    if failed {
+        if starts_with_one(content, REFUSALS) { return past.entry.Ending.of(.Refused) }
+        let exit: Option<i64> = if content.starts_with("Exit code ") { leading_number(content[10..]) } else { .None }
+        return past.entry.Ending { result: .Failed, exit }
+    }
+    if starts_with_one(content, LEFT_RUNNING) { return past.entry.Ending.of(.Background) }
+    if result is .Some(r) {
+        for id in ["backgroundTaskId", "taskId"] {
+            if !past.json.text_in(r, id)?.is_empty() { return past.entry.Ending.of(.Background) }
+        }
+        // The app says that an exit status other than 0 was fine here, such as grep's 1. The log lacks the number.
+        if !past.json.text_in(r, "returnCodeInterpretation")?.is_empty() { return past.entry.Ending.of(.Ok) }
+    }
+    past.entry.Ending.with(0)
+}
+
+pub fn leading_number(text: str) -> Option<i64> {
+    let bytes: [u8] = text
+    let end: u64 = if bytes.len() > 0 && bytes[0] == '-' { 1 } else { 0 }
+    while end < bytes.len() && std.text.is_ascii_digit(bytes[end]) { end += 1 }
+    (try std.num.parse_i64(text[0..end])).ok()
+}
+
+/// What a command printed. The app shortens long output for the agent, and keeps more of it beside that.
+fn output(content: str, result: Option<std.json.Cursor>) -> str fails { std.json.Bad } {
+    if result is .Some(r) {
+        let out = past.json.text_in(r, "stdout")?
+        let err = past.json.text_in(r, "stderr")?
+        past.text.Seam.Line.add(mut out, err)
+        if !out.is_empty() { return out }
+    }
+    if content.starts_with("Exit code ") {
+        let line_end = content.find("\n") ?? content.len()
+        return content[if line_end < content.len() { line_end + 1 } else { line_end }..].clone()
+    }
+    content.clone()
+}
+
+/// The person's answers to the agent's questions, each with its question.
+fn answered(answers: std.json.Cursor, number: u64, time: str, mut log: past.entry.Log) fails { std.json.Bad } {
+    if answers.kind()? != .Object { return }
+    let rest = answers
+    while rest.next_field()? is .Some(f) {
+        let question = f.key_str()?
+        let answer = past.json.message(f.value)?
+        if answer.is_empty() { continue }
+        past.text.Seam.Line.add(mut question, answer)
+        said(.You, question, number, time, mut log)
+    }
+}
+
+/// The files that a shell command changed, as the app found out.
+fn changed(diff: std.json.Cursor, number: u64, time: str, mut log: past.entry.Log) fails { std.json.Bad } {
+    let created = past.json.texts_in(diff, "createdFiles")?
+    let deleted = past.json.texts_in(diff, "deletedFiles")?
+    for file in past.json.texts_in(diff, "changedFiles")? {
+        if !created.contains(file) && !deleted.contains(file) { touched(file.clone(), .Changed, number, time, mut log) }
+    }
+    for file in created { touched(file.clone(), .Created, number, time, mut log) }
+    for file in deleted { touched(file.clone(), .Deleted, number, time, mut log) }
+}
+
+fn touched(move file: str, how: past.entry.How, number: u64, time: str, mut log: past.entry.Log) {
+    log.found.push(past.entry.Entry { line: number, time: time.clone(), what: .Touched { file, how, command: "" } })
+}

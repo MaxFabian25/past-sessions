@@ -1,0 +1,291 @@
+/// Goes through all logs at once and keeps the newest matches.
+namespace past.scan
+
+pub struct Hit {
+    /// The log, as its place in the list of files.
+    pub file: u64
+    pub line: u64
+    pub time: str
+    /// Long texts are cut to `KEPT` bytes around the match, and a command's output is left out.
+    pub what: past.entry.What
+    pub cut: bool = false
+    /// One line around the match.
+    pub excerpt: str = ""
+    /// One line around the match in what a command printed.
+    pub output: str = ""
+    /// How often this happened to the file in this log.
+    pub times: u64 = 1
+}
+
+/// How much of a message or a command a match keeps.
+const KEPT: u64 = 8000
+
+pub struct Remark {
+    pub file: u64
+    pub line: u64
+    pub note: past.logs.Note
+}
+
+/// A log that was searched.
+pub struct Searched {
+    pub file: u64
+    /// Codex: the session that started this one as a subagent.
+    pub parent: str
+    pub matches: u64
+}
+
+pub struct Tally {
+    pub hits: Vec<Hit>
+    pub searched: Vec<Searched>
+    pub remarks: Vec<Remark>
+}
+
+pub fn newer(a: Hit, b: Hit) -> bool {
+    if a.time != b.time { return a.time > b.time }
+    if a.file != b.file { return a.file < b.file }
+    a.line > b.line
+}
+
+/// More threads than this read no faster, because the memory is the limit then.
+const MOST_WORKERS: u64 = 8
+
+/// Searches `files` and answers with the newest `limit` matches, newest first.
+pub fn all(files: Vec<past.logs.File>, q: past.query.Query, limit: u64) -> Tally needs { std.sys.Fs, std.tasks.Tasks } {
+    let known: Set<str> = Set.new()
+    for file in files { if file.app is .Claude { known.insert(file.id.clone()) } }
+    // The largest first, so that no worker is left alone with one at the end. A packed log is about four times as long.
+    let order: Vec<u64> = []
+    for i in 0..files.len() { order.push(i) }
+    order.sort_by { a, b => weight(files[b]).cmp(weight(files[a])) }
+    let next: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    let workers = std.num.max(1, std.num.min(std.num.min(MOST_WORKERS, std.tasks.Tasks.width()), files.len()))
+    let parts = std.tasks.run_workers(workers) { _ =>
+        let room = past.reader.Room.new()
+        let mine = Tally { hits: [], searched: [], remarks: [] }
+        while true {
+            let k = next.fetch_add(1, .Relaxed)
+            if k >= order.len() { break }
+            one(files, order[k], q, known, limit, mut room, mut mine)
+        }
+        mine
+    }
+    let sum = Tally { hits: [], searched: [], remarks: [] }
+    for part in move parts {
+        for hit in move part.hits { sum.hits.insert_top_k(hit, limit, newer) }
+        for s in move part.searched { sum.searched.push(s) }
+        for r in move part.remarks { sum.remarks.push(r) }
+    }
+    sum.remarks.sort_by { a, b => if a.file == b.file { a.line.cmp(b.line) } else { a.file.cmp(b.file) } }
+    sum
+}
+
+fn weight(file: past.logs.File) -> u64 { if file.compressed { file.size * 4 } else { file.size } }
+
+/// What the search knows about one log so far.
+struct State {
+    log: past.entry.Log
+    hits: Vec<Hit>
+    matches: u64 = 0
+    remarks: Vec<Remark>
+    /// For `past touched`: where in `rows` each file is.
+    places: Map<str, u64>
+    rows: Vec<Hit>
+    /// The session's folder isn't one that was asked for.
+    elsewhere: bool = false
+    /// Every line can be a match, because the session's folder is in the one that was asked for.
+    every: bool = false
+    /// Where in the piece the ends of the pending commands are.
+    waits: Vec<Wait>
+}
+
+struct Wait { id: str, place: u64 }
+
+/// Searches one log and adds what it found to `mine`.
+fn one(
+    files: Vec<past.logs.File>, index: u64, q: past.query.Query, known: Set<str>, limit: u64,
+    mut room: past.reader.Room, mut mine: Tally,
+) needs { std.sys.Fs } {
+    let file = files[index]
+    let mark = q.mark()
+    let s = State { log: past.entry.Log.new(!file.parent.is_empty()), hits: [], remarks: [], places: Map.new(), rows: [], waits: [] }
+    let read = try file.read(mut room) { bytes, line =>
+        piece(bytes, line, index, file, q, mark, known, limit, mut s)
+        !s.elsewhere
+    }
+    match read {
+        .Ok(long) => for line in long { s.remarks.push(Remark { file: index, line, note: .TooLong }) },
+        .Err(problem) => {
+            // Claude Code deletes old logs, and that can happen during a search.
+            if problem.is_gone() { return }
+            s.remarks.push(Remark { file: index, line: 0, note: .Unreadable(problem.message()) })
+        }
+    }
+    s.log.settle()
+    take(index, q, limit, mut s)
+    if s.elsewhere { return }
+    for r in move s.remarks { mine.remarks.push(r) }
+    // Nobody can say whether a log without a folder belongs to the project, so its notes count and its matches don't.
+    if !q.project.is_empty() && s.log.folder.is_empty() { return }
+    for row in move s.rows { s.hits.insert_top_k(row, limit, newer) }
+    for hit in move s.hits { mine.hits.insert_top_k(hit, limit, newer) }
+    mine.searched.push(Searched { file: index, parent: s.log.parent.clone(), matches: s.matches })
+}
+
+/// Searches a piece of whole lines, of which the first has the number `first`.
+fn piece(
+    bytes: [u8], first: u64, index: u64, file: past.logs.File, q: past.query.Query, mark: str, known: Set<str>,
+    limit: u64, mut s: State,
+) {
+    let n = bytes.len()
+    let at: u64 = 0
+    let line = first
+    let next = if mark.is_empty() { 0 } else { past.seek.find(bytes, 0, mark) }
+    look_for_ends(bytes, 0, mut s)
+    while at < n && !s.elsewhere {
+        let every = mark.is_empty() || line == 1 || s.every || s.log.folder.is_empty() || is_spread(q, file, s.log)
+        let place = if every { at } else { next }
+        if !every { for w in s.waits { place = std.num.min(place, w.place) } }
+        if place >= n { return }
+        let start = match bytes[at..place].rfind_byte('\n') { .Some(k) => at + k + 1, .None => at }
+        line += bytes[at..start].count_byte('\n')
+        let end = std.bytes.find_byte(bytes, place, n, '\n')
+        // The end of a command is in a line that needs none of the words.
+        if every || s.waits.any({ w => w.place < end }) || q.may_be_in(bytes[start..end]) {
+            row(bytes[start..end], line, end == n, index, file, q, known, mut s)
+            take(index, q, limit, mut s)
+        }
+        at = end + 1
+        line += 1
+        if at < n {
+            if !mark.is_empty() && next < at { next = past.seek.find(bytes, at, mark) }
+            look_for_ends(bytes, at, mut s)
+        }
+    }
+}
+
+/// Whether the parts of one match stand in several lines of this log. The output of a command is beside the command only
+/// in Codex's newer logs, and the older ones name a file from a folder on that another line has.
+fn is_spread(q: past.query.Query, file: past.logs.File, log: past.entry.Log) -> bool {
+    !log.items && (q.output || (q.want.touched() && file.app is .Codex))
+}
+
+/// Finds the next line from `at` on for each command whose end is still to come.
+fn look_for_ends(bytes: [u8], at: u64, mut s: State) {
+    if s.log.pending.is_empty() {
+        s.waits.clear()
+        return
+    }
+    let waits: Vec<Wait> = []
+    for p in s.log.pending {
+        // At the start of a piece, the old places belong to the piece before.
+        let known = s.waits.find_index { w => w.id == p.id && w.place >= at && at > 0 }
+        let place = match known {
+            .Some(k) => s.waits[k].place,
+            .None => if p.id.is_empty() { bytes.len() } else { std.bytes.find(bytes, at, bytes.len(), p.id) },
+        }
+        waits.push(Wait { id: p.id.clone(), place })
+    }
+    s.waits = waits
+}
+
+/// Reads one line. `last` is true when the line has no end, because the app is still writing it.
+fn row(
+    line: [u8], number: u64, last: bool, index: u64, file: past.logs.File, q: past.query.Query, known: Set<str>,
+    mut s: State,
+) {
+    if line.is_empty() { return }
+    let unknown = s.log.folder.is_empty()
+    if (try entries(line, number, file, q.want, known, mut s.log)).is_err() {
+        s.log.found.clear()
+        if !last && number == 1 && file.app is .Codex && !q.project.is_empty() {
+            s.remarks.push(Remark { file: index, line: number, note: .NoFolder })
+        } else if !last && q.may_be_in(line) {
+            s.remarks.push(Remark { file: index, line: number, note: .Broken })
+        }
+    }
+    if unknown && !s.log.folder.is_empty() {
+        s.elsewhere = !q.is_in_project(s.log.folder)
+        s.every = q.needs_all_of(s.log.folder)
+    }
+    if !s.log.strange.is_empty() {
+        if q.may_be_in(line) { s.remarks.push(Remark { file: index, line: number, note: .Strange(s.log.strange[0].clone()) }) }
+        s.log.strange.clear()
+    }
+    let folder = s.log.folder.clone()
+    s.log.pending.retain { p => p.what.any { what => q.may_fit(what, folder) } }
+}
+
+fn entries(line: [u8], number: u64, file: past.logs.File, want: past.entry.Want, known: Set<str>, mut log: past.entry.Log) fails { std.json.Bad } {
+    if file.app is .Codex { return past.codex.read(line, number, want, mut log)? }
+    if past.seek.find(line, 0, "\"forkedfrom\"") < line.len() && known.contains(past.claude.copied_from(line)?) {
+        // The person continued another session as this one, and that one's log has this line too.
+        if log.folder.is_empty() { log.folder = past.json.text_in(std.json.Cursor.new(line), "cwd")? }
+        return
+    }
+    past.claude.read(line, number, want, mut log)?
+}
+
+/// Turns the entries that were found into matches.
+fn take(index: u64, q: past.query.Query, limit: u64, mut s: State) {
+    let found = std.mem.replace(mut s.log.found, [])
+    for e in found {
+        let .Some(place) = q.fits(e, s.log.folder) else { continue }
+        if e.what is .Touched { file, how, command } {
+            touched(index, e, file, how, command, place, mut s)
+            continue
+        }
+        s.matches += 1
+        s.hits.insert_top_k(hit(index, e, place), limit, newer)
+    }
+}
+
+fn hit(index: u64, e: past.entry.Entry, place: past.query.Match) -> Hit {
+    let at = match place { .InText { at } => at, _ => 0 }
+    let out = Hit { file: index, line: e.line, time: e.time.clone(), what: e.what.clone() }
+    match e.what {
+        .Said { role, text } => {
+            out.excerpt = past.text.excerpt(text, at)
+            out.cut = text.len() > KEPT
+            out.what = .Said { role, text: around(text, at) }
+        }
+        .Ran { command, ending, output } => {
+            out.excerpt = past.text.excerpt(command, at)
+            out.cut = command.len() > KEPT
+            out.what = .Ran { command: around(command, at), ending, output: "" }
+            if place is .InOutput { at } { out.output = past.text.excerpt(output, at) }
+        }
+        .Touched { .. } => (),
+    }
+    out
+}
+
+/// At most `KEPT` bytes of `text` with byte `at` among them.
+fn around(text: str, at: u64) -> str {
+    if text.len() <= KEPT { return text.clone() }
+    let from = std.num.min(if at > KEPT / 4 { at - KEPT / 4 } else { 0 }, text.len() - KEPT)
+    text[text.floor_char_boundary(from)..text.floor_char_boundary(from + KEPT)].clone()
+}
+
+/// Adds to the row for this file, or starts it. All commands that name the file share one row.
+fn touched(
+    index: u64, e: past.entry.Entry, file: str, how: past.entry.How, command: str, place: past.query.Match, mut s: State,
+) {
+    let in_command = how is .InCommand
+    let key = if in_command { "" } else { "${std.text.show(how)} $file" }
+    let row = Hit { file: index, line: e.line, time: e.time.clone(), what: .Touched { file: file.clone(), how, command: "" } }
+    if in_command {
+        let at = match place { .InText { at } => at, _ => 0 }
+        row.excerpt = past.text.excerpt(command, at)
+        row.cut = command.len() > KEPT
+        row.what = .Touched { file: "", how, command: around(command, at) }
+    }
+    if s.places.lookup(key) is .Some(k) {
+        row.times = s.rows[k].times + 1
+        // A command's entry can come after that of a later line, when its end took longer.
+        if newer(row, s.rows[k]) { s.rows[k] = row } else { s.rows[k].times = row.times }
+        return
+    }
+    s.matches += 1
+    s.places.insert(key, s.rows.len())
+    s.rows.push(row)
+}

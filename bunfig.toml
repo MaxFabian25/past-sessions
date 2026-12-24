@@ -1,0 +1,10 @@
+[run]
+bun = true
+
+[install]
+minimumReleaseAge = 86400
+
+[fmt]
+# Without this table, Bun takes the settings of a folder above.
+flavor = "prettier"
+printWidth = 80

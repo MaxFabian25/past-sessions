@@ -1,0 +1,49 @@
+/// Short ways to ask a JSON value for what a log might have there. A value of another type counts as missing, because
+/// both apps change their formats, and one odd field shouldn't hide the rest of a record.
+namespace past.json
+
+pub fn field(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> fails { std.json.Bad } {
+    if c.kind()? != .Object { return .None }
+    c.get_field(key)?
+}
+
+pub fn text(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    if c.kind()? == .Str { c.as_str()? } else { "" }
+}
+
+/// The text in the field `key`, or empty.
+pub fn text_in(c: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    match field(c, key)? { .Some(value) => text(value)?, .None => "" }
+}
+
+pub fn truth_in(c: std.json.Cursor, key: str) -> bool fails { std.json.Bad } {
+    match field(c, key)? { .Some(value) => value.kind()? == .Bool && value.as_bool()?, .None => false }
+}
+
+pub fn whole_in(c: std.json.Cursor, key: str) -> Option<i64> fails { std.json.Bad } {
+    match field(c, key)? { .Some(value) => (try value.as_i64()).ok(), .None => .None }
+}
+
+/// Calls `f` with each value of the list `c`. Anything but a list has none.
+pub fn each(c: std.json.Cursor, f: (std.json.Cursor) -> () from { f } fails E) fails { std.json.Bad, E } {
+    if c.kind()? != .Array { return }
+    let rest = c
+    while rest.next_elem()? is .Some(item) { f(item)? }
+}
+
+/// The texts of the list in the field `key`, or none.
+pub fn texts_in(c: std.json.Cursor, key: str) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    if field(c, key)? is .Some(list) {
+        each(list) { item => if item.kind()? == .Str { out.push(item.as_str()?) } }?
+    }
+    out
+}
+
+/// A message's text: a text, or a list whose parts have a `text`, one below the other. Pictures and other parts are left out.
+pub fn message(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    if c.kind()? == .Str { return c.as_str()? }
+    let out = ""
+    each(c) { part => past.text.Seam.Line.add(mut out, text_in(part, "text")?) }?
+    out
+}

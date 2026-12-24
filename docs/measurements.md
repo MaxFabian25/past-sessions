@@ -1,0 +1,110 @@
+# Measurements
+
+Every number here comes from a run on 23 or 24 December 2026. The program changed on 24 December, after a review, and the answers, damaged logs, and times were then measured again. A second review led to small changes on the same day, and [the last section](#after-the-second-review) says what was run again for them. The logs are those of one person who uses both apps for daily work, on three computers. Only counts, times, and sizes were printed.
+
+## Right answers
+
+`tests/oracle.ts` is a second reader of the same logs. It was written from the README and from Codex's public source, reads whole files, parses every line, and has no shortcuts. Both got the same questions.
+
+| Logs                                                                          | Questions | Matches | Differences |
+| ----------------------------------------------------------------------------- | --------- | ------- | ----------- |
+| Made-up logs with random content, 41 sets                                     | 7,291     | 69,818  | 0           |
+| Real logs on a Mac: 2,031 logs, 9,815 MB, from both apps                      | 13        | 482,920 | 0           |
+| Real logs on a laptop with Linux: 1,152 logs, 2,425 MB, from both apps        | 13        | 109,038 | 0           |
+| Real logs on a PC with Linux in WSL: 248 logs, 1,312 MB, all from Claude Code | 13        | 48,954  | 0           |
+| Phrases cut from the messages, commands, outputs, and paths in the Mac's logs | 40        | 658,220 | 0           |
+| The same for the laptop's logs                                                | 78        | 100,495 | 0           |
+| The same for the PC's logs                                                    | 88        | 71,361  | 0           |
+
+For the real logs, the number of matches was compared, and the newest 1,000 of each question one by one. Logs that had changed in the last ten minutes were left out, or a copy was read.
+
+About a third of the questions on random logs are phrases cut from what the second reader found, so that they cross line breaks and the places where the program joins two fields. The first version of the program had no such questions. A review then found that it missed phrases across two fields, such as the two words of `/review pool`.
+
+The random logs hold lines that were cut off, unknown records, eight versions of Codex's format, packed logs, subagents, sessions that were continued as new ones, letters outside ASCII, and terminal codes. `bun run test` compares eight sets each time. `bun tests/real-logs.ts` does the same with the logs of your computer and prints counts only.
+
+## The forms of Codex's logs
+
+The real logs are newer than most of the forms that `past` reads. All 1,563 Codex logs on the Mac and the laptop have the newest form, with `"history_mode":"paginated"`:
+
+| Version of Codex | Logs on the Mac | Logs on the laptop |
+| ---------------- | --------------- | ------------------ |
+| 0.167 to 0.176   | 0               | 97                 |
+| 0.177            | 136             | 34                 |
+| 0.178            | 19              | 26                 |
+| 0.179            | 315             | 29                 |
+| 0.180            | 797             | 110                |
+
+The older forms, from 0.62 on, were read only from made-up logs. [codex-logs.md](codex-logs.md) lists them, and says which release of Codex's source each was taken from.
+
+## Damaged logs
+
+- **Random damage:** the program ran 3,575 times on logs with flipped, missing, repeated, and added bytes. It always ended by itself, with one of its three exit statuses.
+- **Memory errors:** a build with Clang's AddressSanitizer found none in 2,310 more runs. This matters because Blood's compiler accepts some programs that read or write memory they shouldn't.
+- **Races between threads:** a build with ThreadSanitizer found none in 376 runs. That was on 23 December, and the way the threads share their work hasn't changed since.
+
+## Planted mistakes
+
+`scripts/mistakes.ts` puts one mistake at a time into a copy of the source, such as `<` for `<=` or `||` for `&&`, and runs all tests on the copy. 228 mistakes at random places were tried on 23 December, in four sets with the seeds 1 to 4. On 24 December, 160 more went into the lines that had changed since, with the seeds 11 and 12.
+
+| Result                  | 228, first run | 228, with the tests added since | 160, first run | 160, with the tests added since |
+| ----------------------- | -------------- | ------------------------------- | -------------- | ------------------------------- |
+| Refused by the compiler | 45             | 47                              | 28             | 28                              |
+| Noticed by a test       | 136            | 158                             | 116            | 122                             |
+| Not noticed             | 47             | 23                              | 16             | 10                              |
+
+The first runs say more about places that nobody has tried, because the later tests were written with their results at hand. The first four sets shifted a little when the source changed.
+
+Those that got past were read one by one. Of the 23, 18 change no answer, only the way to it. The other 5 are small: a line break in the name of a folder would split a note (3), a space would be lost after a stray escape character (1), and a command of exactly 8,000 bytes would be marked as cut (1). Of the 10, 8 change no answer, 1 was in a line that is gone, and 1 would let 65 commands of a log wait for their end at a time in place of 64.
+
+This work also found a fault in the program. A Codex record of an unknown type was skipped without a note when it had no `payload`. It is now named like the others.
+
+## Times
+
+`bun scripts/measure.ts 15 deploy` ran the six commands in turn, 15 times, on the PC. It has 22 threads and 1,820 MB of logs. Other work kept it busy, with a load of 55 at the start and 64 at the end, so the times vary.
+
+| Command                     | Median | Shortest to longest | Memory |
+| --------------------------- | ------ | ------------------- | ------ |
+| `past said deploy`          | 0.59 s | 0.31 s to 1.00 s    | 20 MB  |
+| `past ran deploy`           | 0.49 s | 0.26 s to 1.14 s    | 20 MB  |
+| `past ran --output deploy`  | 1.60 s | 1.24 s to 2.98 s    | 20 MB  |
+| `past touched package.json` | 0.54 s | 0.23 s to 1.24 s    | 19 MB  |
+| `rg -c -z -uu -F deploy`    | 0.31 s | 0.19 s to 0.67 s    | 41 MB  |
+| `rg -c -z -uu -F -i deploy` | 0.44 s | 0.25 s to 0.81 s    | 41 MB  |
+
+`rg` counts lines here, and `past` also reads the matching lines as JSON and finds out how the commands ended. `--output` takes longer because the text can be in any result, so many more lines have to be read.
+
+A phrase takes longer than a word, because its words can stand in two fields of a line. The program looks for them one by one, and reads each line that has them all. `past said "connection pool"` took 0.62 s of processor time on 1,312 MB, and `past said "the user"`, whose words are in most lines, took 2.70 s. The version of 23 December, which missed some phrases, took 0.33 s and 1.31 s. The time on the clock is much shorter, because eight threads share the work.
+
+On the Mac, an M3 Pro with 11 cores, three rounds of `past said`, `past ran`, and `past touched` took 3.3 s to 5.5 s for 9.4 GB. Its load was 19 to 23. On the laptop, which has a processor from 2015 with 4 threads, `past said deploy` took 2.9 s for 2.3 GB. These were timed on 23 December. The version of 24 December takes about a tenth more processor time for one word.
+
+## Other tools on the same logs
+
+The same word on the PC's Claude Code logs, each tool in a sandbox without network. The other tools count matches in different ways, so only the times can be compared.
+
+| Tool                  | First search          | Later searches | What it wrote |
+| --------------------- | --------------------- | -------------- | ------------- |
+| `past` 0.1.0          | 0.4 s to 1.0 s        | 0.3 s          | nothing       |
+| search-sessions 0.3.1 | 1.4 s                 | 1.7 s          | nothing       |
+| cass 0.12.0           | 202 s for its index   | 3.1 s          | 1,127 MB      |
+| claude-history 0.1.83 | 17.6 s with its cache | 6.6 s          | 229 MB        |
+
+Later searches are the median of seven. The PC was busy with other work, with a load of 36 to 64 on 22 threads. cass and claude-history also search in a screen of their own, which stays open and wasn't timed. Both can search by meaning, which `past` can't.
+
+## Memory
+
+`past` held 18 MB to 34 MB on the real logs of the two Linux computers, and 39 MB to 51 MB on the Mac with 9.4 GB. Its memory grows with the longest lines and not with the size of the logs. Each of the 8 workers holds one line at a time, and a line of more than 16 MiB is skipped. In the worst case that was tried, twelve logs with lines of 15 MB that all matched, it held 405 MB. The longest line in the real logs had 4.8 MB.
+
+## After the second review
+
+The changes were small: the command that opens a session, logs that Codex packs during a search, a note about a damaged first line, and commands that a rule or a hook refused in older Codex logs. These checks were repeated with the changed program, on the PC:
+
+| Check                                                       | Size            | Result                                                                             |
+| ----------------------------------------------------------- | --------------- | ---------------------------------------------------------------------------------- |
+| Random logs against the second reader, 32 new sets          | 3,652 questions | no difference                                                                      |
+| Real logs against the second reader, 309 logs with 1,452 MB | 13 questions    | no difference                                                                      |
+| Damaged logs                                                | 2,390 runs      | each ended with one of the three exit statuses                                     |
+| Damaged logs with AddressSanitizer                          | 660 runs        | no memory error                                                                    |
+| Searches while 840 logs were being packed                   | 588 searches    | no match lost                                                                      |
+| Planted mistakes, at all 26 places in the changed lines     | 26 mistakes     | 19 noticed, 3 refused by the compiler, 4 missed; with two tests added, none missed |
+
+The version before lost a match in 23 of 503 searches while logs were being packed. Times and the check for races between threads weren't repeated.

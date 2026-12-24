@@ -1,0 +1,6 @@
+/// Finds what Claude Code or Codex said, ran, and changed in past sessions.
+Package {
+    name: "past"
+    version: "0.1.0"
+    entry: "past.main.main"
+}

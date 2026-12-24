@@ -1,0 +1,44 @@
+# past-sessions
+
+`past` searches the logs of Claude Code and Codex. The [README](README.md) is its specification. It is written in Blood, which is younger than any model's training data, so read `bun run blood guide` before you change a `.blood` file. Before you write TypeScript, read `node_modules/effect/AGENTS.md`.
+
+Verify changes with `bun run verify`. The first run downloads the pinned compiler and Zig, about 180 MB, into `~/.cache/blood-toolchain`. Linux needs a C compiler such as `gcc` for its system libraries, and `xz`. A Mac needs Xcode or its command line tools.
+
+**Only made-up data goes into this repository.** Real logs hold secrets. `tests/real-logs.ts` and `scripts/measure.ts` read the logs of your computer and print counts and times, never content.
+
+## Files
+
+| File                                  | What it does                                                                |
+| ------------------------------------- | --------------------------------------------------------------------------- |
+| `src/main.blood`                      | The command line, the exit status and the notes on standard error           |
+| `src/logs.blood`                      | Finds the logs, and what a session is called                                |
+| `src/reader.blood`                    | Gives a log in pieces of whole lines, in a fixed amount of memory           |
+| `src/scan.blood`, `src/seek.blood`    | Search all logs at once. Only lines that can match are read as JSON         |
+| `src/claude.blood`, `src/codex.blood` | Turn a line into messages, commands, and files                              |
+| `src/patch.blood`                     | Reads the files in a patch, for older logs of Codex                         |
+| `src/text.blood`                      | Finds and folds text, and makes it safe to print and to paste               |
+| `src/query.blood`                     | Decides whether one of those is a match                                     |
+| `src/print.blood`, `src/show.blood`   | The output                                                                  |
+| `src/out.blood`                       | Writes it, and the notes, and gives the exit status when that fails         |
+| `tests/oracle.ts`                     | A second, simple reader. Its answers have to be the same as the program's   |
+| `scripts/mistakes.ts`                 | Plants mistakes in copies of the source and names those that the tests miss |
+
+A change in what counts as a match goes into the README, the program and `tests/oracle.ts`. Write the last one from the README and not from the Blood code, because a copied mistake would go unnoticed.
+
+**Put fields together with `Seam.add` only.** A search looks for the words in the raw line before it reads the line, and there the fields are apart. `Needle.new` leaves out what a seam can have made, so a text that was put together in another way would be shown and never found.
+
+A new record type of either app goes into the list `SILENT` when it holds nothing new, or gets a case of its own. The parts of records have lists too: `BLOCKS` in `src/claude.blood`, and `EVENTS`, `ITEMS` and `RESPONSES` in `src/codex.blood`. Until then, `past` names the line that has it.
+
+When Codex's logs get a new form, add the version that wrote it to `VERSIONS` in `tests/made-up-logs.ts` and a row to [docs/codex-logs.md](docs/codex-logs.md).
+
+## What the compiler doesn't tell you
+
+These were found with Blood 0.0.19 and 0.0.20. Check them again when you update the version and the checksums in `scripts/blood.ts`.
+
+- **It accepts some unsafe programs.** Test long, empty, and malformed input wherever the program reads a log.
+- **It can give a wrong answer without a word.** In `f(p, g(mut p))`, `f` can receive `p` after `g` changed it. Copy `p` before the call.
+- **`check` can pass where `build` refuses.** Build before you call a change done.
+- **Integer overflow and an index out of range end the program,** in release builds too. Check a bound before the sum.
+- **A normal build runs only on new systems.** It needs AVX2 and glibc 2.36 or later. `scripts/build.ts` builds for every x86-64 processor and glibc 2.17.
+- **Two builds at once need separate stores,** and the bytes repeat only from an empty one. `scripts/build.ts` uses a new store each time.
+- **`--asan` and `--tsan` need Clang's runtime libraries,** which Zig lacks. `BLOOD_CC` can name a Clang that has them.

@@ -1,0 +1,44 @@
+namespace past.seek
+
+fn plain(bytes: [u8], from: u64, folded: [u8]) -> u64 {
+    let at = from
+    while at + folded.len() <= bytes.len() {
+        if holds(bytes, at, folded) { return at }
+        at += 1
+    }
+    bytes.len()
+}
+
+test "the fast search finds the same places as a plain one" (seed: u64) {
+    let random = seed * 7919 + 1
+    let next = 0
+    for _ in 0..400 {
+        random = (random * 1103515245 + 12345) % 2147483648
+        let length = random % 140
+        let text: Vec<u8> = []
+        for _ in 0..length {
+            random = (random * 1103515245 + 12345) % 2147483648
+            let letters: [u8; 8] = ['a', 'b', 'A', 'B', '-', '{', '[', '\n']
+            text.push(letters[(random / 65536) % 8])
+        }
+        for word in ["a", "-", "ab", "ba-", "abab", "{", "[a", "aaaaaaaaa", "b-a"] {
+            let folded: [u8] = word
+            let from = next % (length + 2)
+            next += 1
+            assert find(text, from, folded) == plain(text, from, folded)
+        }
+    }
+}
+
+test "a search at the edges" {
+    let empty: [u8] = ""
+    assert find(empty, 0, "a") == 0
+    let one: [u8] = "a"
+    assert find(one, 0, "") == 1
+    assert find(one, 5, "a") == 1
+    assert find(one, 0, "aa") == 1
+    let long: [u8] = "................................................................Pool"
+    assert find(long, 0, "pool") == 64
+    assert find(long, 64, "pool") == 64
+    assert find(long, 65, "pool") == 68
+}

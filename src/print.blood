@@ -1,0 +1,271 @@
+/// Writes results for people, and as JSON for scripts and agents.
+namespace past.print
+
+@derive(Copy)
+pub struct Style {
+    pub colour: bool
+    pub json: bool
+}
+
+fn painted(style: Style, code: str, text: str) -> str {
+    if style.colour { "\x1b[${code}m$text\x1b[0m" } else { text.clone() }
+}
+
+/// What the results say about a log's session.
+pub struct Card {
+    pub about: past.logs.About
+    /// The last part of the session's folder.
+    pub project: str
+    /// The command that continues the session. For a subagent, that is the session that started it. It is made for a
+    /// person to paste, so it is printed as it is.
+    pub open: str
+    /// Whether the folder in that command is no longer there.
+    pub gone: bool
+}
+
+/// Subagents can have subagents. This also ends a circle in damaged logs.
+const MOST_PARENTS: u64 = 16
+
+pub fn card(found: past.logs.Found, index: u64, mut room: past.reader.Room) -> Card needs { std.sys.Fs } {
+    let about = past.logs.about(found.files[index], found.names, mut room)
+    let top = about.clone()
+    let file = found.files[index].clone()
+    for _ in 0..MOST_PARENTS {
+        if top.parent.is_empty() { break }
+        let wanted = top.parent.clone()
+        let .Some(k) = found.files.find_index { f => f.session() == wanted && f.parent.is_empty() } else { break }
+        file = found.files[k].clone()
+        top = past.logs.about(file, found.names, mut room)
+    }
+    if about.subagent && file.id != found.files[index].id && !top.title.is_empty() { about.title = top.title.clone() }
+    let folder = if top.folder.is_empty() { about.folder.clone() } else { top.folder.clone() }
+    // The parent's log can be gone already. Its ID is still the one to open.
+    let own = if top.parent.is_empty() { file.session() } else { top.parent.clone() }
+    let id = past.text.pasted(own)
+    // An ID that starts with a dash would be an option of the app. The shell takes the quotes away, so they don't count.
+    let odd = own.starts_with("-")
+    let resume = match file.app {
+        .Claude => if odd { "claude --resume=$id" } else { "claude --resume $id" },
+        .Codex => {
+            let word = if odd { "-- $id" } else { id.clone() }
+            if file.archived { "codex unarchive $word && codex resume $word" } else { "codex resume $word" }
+        }
+    }
+    let gone = !folder.is_empty() && (try std.sys.Fs.exists(folder)).ok() == .Some(false)
+    Card {
+        project: project_of(about.folder)
+        open: if folder.is_empty() { resume } else { "cd ${if folder.starts_with("-") { "-- " } else { "" }}${past.text.pasted(folder)} && $resume" }
+        gone
+        about
+    }
+}
+
+fn project_of(folder: str) -> str {
+    let bare = folder.trim_matches("/")
+    match (try bare.rfind("/")).ok() { .Some(at) => bare[at + 1..].clone(), .None => bare.clone() }
+}
+
+fn app_name(app: past.entry.App) -> str { if app is .Claude { "Claude Code" } else { "Codex" } }
+
+pub fn header(style: Style, app: past.entry.App, card: Card) -> str {
+    let project = if card.project.is_empty() { "(unknown folder)" } else { past.text.clean(card.project, true) }
+    let title = if card.about.title.is_empty() { "(no title)" } else { card.about.title.clone() }
+    let kind = if card.about.subagent { " (subagent)" } else { "" }
+    "${painted(style, "1", project)} · ${app_name(app)} · ${painted(style, "1", title)}$kind\n"
+}
+
+pub fn open_line(style: Style, card: Card) -> str {
+    let gone = if card.gone { "  (that folder is gone)" } else { "" }
+    "  ${painted(style, "2", "open again:")} ${card.open}$gone\n"
+}
+
+/// `2026-12-02 15:42` in the time zone of this computer.
+pub fn when(time: str) -> str needs { std.sys.Clock } {
+    let blank = "                "
+    let at = (try std.time.parse_rfc3339(time)).ok() ?? return blank
+    let local = (try std.time.local(at)).ok() ?? std.time.utc(at)
+    std.time.format_civil(local, "%F %H:%M")
+}
+
+fn who(role: past.entry.Role) -> str {
+    match role { .You => "you", .Agent => "agent", .LeadAgent => "lead agent" }
+}
+
+fn result(ending: past.entry.Ending) -> str {
+    match ending.result {
+        .Ok => "ok",
+        .Failed => "failed",
+        .Refused => "refused",
+        .Background => "background",
+        .Ended => "ended",
+        .Unknown => "unknown",
+    }
+}
+
+fn ended(ending: past.entry.Ending) -> str {
+    if ending.result is .Failed && ending.exit is .Some(n) { return "exit $n" }
+    if ending.result is .Unknown { "no end" } else { result(ending) }
+}
+
+fn happened(how: past.entry.How) -> str {
+    match how {
+        .Read => "read",
+        .Changed => "changed",
+        .Created => "created",
+        .Deleted => "deleted",
+        .InCommand => "in a command",
+    }
+}
+
+/// `file` from the session's folder on, when it is in there.
+fn short_path(file: str, folder: str) -> str {
+    let root = if folder.ends_with("/") { folder.clone() } else { "$folder/" }
+    past.text.clean(if !folder.is_empty() && file.starts_with(root) { file[root.len()..].clone() } else { file.clone() }, true)
+}
+
+/// The second column of a result.
+fn state(what: past.entry.What) -> str {
+    match what {
+        .Said { role, .. } => who(role),
+        .Ran { ending, .. } => ended(ending),
+        .Touched { how, .. } => happened(how),
+    }
+}
+
+fn is_failure(what: past.entry.What) -> bool { what is .Ran { ending, .. } && ending.result is .Failed }
+
+fn padded(text: str, width: u64) -> str {
+    let out = text.clone()
+    let length = text.char_count()
+    if length < width { out.push(std.text.repeat(" ", width - length)) }
+    out
+}
+
+/// The matches in one log, newest first.
+pub fn matches(style: Style, short: str, hits: [past.scan.Hit], folder: str) -> str needs { std.sys.Clock } {
+    let wide_ref: u64 = 0
+    let wide_state: u64 = 0
+    for h in hits {
+        wide_ref = std.num.max(wide_ref, "$short:${h.line}".len())
+        wide_state = std.num.max(wide_state, state(h.what).char_count())
+    }
+    let out = ""
+    for h in hits {
+        let now = padded(state(h.what), wide_state)
+        if is_failure(h.what) { now = painted(style, "31", now) }
+        let often = if h.times > 1 { "${h.times}×  " } else { "" }
+        let text = if h.what is .Touched { file, how, .. } && !(how is .InCommand) { short_path(file, folder) } else { h.excerpt.clone() }
+        out.push("  ${padded("$short:${h.line}", wide_ref)}  ${painted(style, "2", when(h.time))}  $now  $often$text\n")
+        if !h.output.is_empty() { out.push("      ${h.output}\n") }
+    }
+    out
+}
+
+/// One entry of a session, in full.
+pub fn entry(style: Style, e: past.entry.Entry, folder: str, with_output: bool) -> str needs { std.sys.Clock } {
+    let head = "${painted(style, "2", ":${e.line}  ${when(e.time)}")}  "
+    match e.what {
+        .Said { role, text } => "$head${painted(style, "1", who(role))}\n${block(text)}\n",
+        .Ran { command, ending, output } => {
+            let now = if ending.result is .Failed { painted(style, "31", ended(ending)) } else { ended(ending) }
+            let out = if command.trim().contains("\n") { "$head$now\n${block(command)}" } else { "$head$now  ${past.text.clean(command, true)}\n" }
+            if with_output && !output.trim_view().is_empty() { out.push(block(output)) }
+            "$out\n"
+        }
+        .Touched { file, how, .. } => "$head${happened(how)}  ${short_path(file, folder)}\n\n",
+    }
+}
+
+/// `text` as lines that are set in by four spaces.
+fn block(text: str) -> str {
+    let out = ""
+    for line in past.text.clean(text, false).trim_end().lines() {
+        if !line.is_empty() { out.push("    $line") }
+        out.push("\n")
+    }
+    out
+}
+
+/// One JSON object, field by field.
+struct Object { bytes: std.bytes.Bytes }
+
+fn Object.key(mut o: Object, key: str) {
+    o.bytes.push_str(if o.bytes.is_empty() { "{\"" } else { ",\"" })
+    o.bytes.push_str(key)
+    o.bytes.push_str("\":")
+}
+
+fn Object.text(mut o: Object, key: str, value: str) {
+    if value.is_empty() { return }
+    o.key(key)
+    std.json.push_str_with(mut o.bytes, value, std.json.PutStrOptions { escape_del: true })
+}
+
+fn Object.number(mut o: Object, key: str, value: i64) {
+    o.key(key)
+    o.bytes.push_i64(value)
+}
+
+fn Object.truth(mut o: Object, key: str) {
+    o.key(key)
+    o.bytes.push_str("true")
+}
+
+fn about_log(file: past.logs.File, line: u64, card: Card, time: str) -> Object {
+    let o = Object { bytes: std.bytes.Bytes.new() }
+    o.text("app", if file.app is .Claude { "claude" } else { "codex" })
+    o.text("session", file.id)
+    if line > 0 { o.number("line", line.to_i64()) }
+    if card.about.subagent { o.text("parent", card.about.parent) }
+    o.text("project", card.about.folder)
+    o.text("title", card.about.title)
+    o.text("time", time)
+    o
+}
+
+fn finished(move o: Object, file: past.logs.File, card: Card) -> str {
+    o.text("log", file.path)
+    o.text("open", card.open)
+    o.bytes.push_str("}\n")
+    // The parts are texts, so the whole is one.
+    (try o.bytes.to_str()).ok() ?? ""
+}
+
+pub fn session_json(file: past.logs.File, card: Card, time: str) -> str {
+    finished(about_log(file, 0, card, time), file, card)
+}
+
+fn put(mut o: Object, what: past.entry.What) {
+    match what {
+        .Said { role, text } => {
+            o.text("role", who(role))
+            o.text("text", text)
+        }
+        .Ran { command, ending, output } => {
+            o.text("command", command)
+            o.text("result", result(ending))
+            if ending.exit is .Some(n) { o.number("exit", n) }
+            o.text("output", output)
+        }
+        .Touched { file, how, command } => {
+            o.text("file", file)
+            o.text("how", happened(how))
+            o.text("command", command)
+        }
+    }
+}
+
+pub fn match_json(file: past.logs.File, card: Card, h: past.scan.Hit) -> str {
+    let o = about_log(file, h.line, card, h.time)
+    put(mut o, h.what)
+    if h.cut { o.truth("cut") }
+    o.text("output", h.output)
+    if h.what is .Touched { .. } { o.number("times", h.times.to_i64()) }
+    finished(o, file, card)
+}
+
+pub fn entry_json(file: past.logs.File, card: Card, e: past.entry.Entry) -> str {
+    let o = about_log(file, e.line, card, e.time)
+    put(mut o, e.what)
+    finished(o, file, card)
+}
