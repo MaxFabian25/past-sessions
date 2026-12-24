@@ -1469,13 +1469,15 @@ describe("Antigravity", () => {
         { file: `${W}/src/pool.ts`, how: "read" },
         { file: `${W}/src/pool.ts`, how: "changed" },
         { file: `${W}/docs/pool.md`, how: "created" },
-        ...["rm -r lib", "rm -r docs", "rm -r src", "rm"].map((command) => ({
+        ...["rm -r lib", "rm -r docs", "rm -r src"].map((command) => ({
           command,
           result: "refused",
           output: REFUSED,
         })),
+        // The agent asked in the same message, and what it says comes before what it runs.
         { role: "agent", text: "How big?\n- Small: one file\n- Large" },
         { role: "agent", text: "Anything else?" },
+        { command: "rm", result: "refused", output: REFUSED },
         { role: "you", text: "Small\nor so" },
         { command: "sleep 9", result: "unknown" },
         { role: "agent", text: "Done" },
@@ -1522,7 +1524,7 @@ describe("Antigravity", () => {
       ].map((entry) => ({ title: "Pool", ...entry })),
     );
     expect(run(home, ["ran", "--failed", "bun"]).stdout).toContain(
-      "exit 3    bun a",
+      "  exit 3  bun a\n",
     );
     expect(last(run(home, ["ran", "--failed"]).stdout)).toBe(
       "1 match in 1 of 1 session.",
@@ -1535,7 +1537,7 @@ describe("Antigravity", () => {
         homeOf(story([{ you: "The pool" }], { ...agy, place })),
         ["said", "pool"],
       );
-      expect(stdout).toContain("you    The pool\n");
+      expect(stdout).toContain("  you  The pool\n");
       expect(stdout).toContain("Antigravity · Pool\n");
       return /open again: (.*)\n/.exec(stdout)?.[1];
     };
@@ -1560,7 +1562,7 @@ describe("Antigravity", () => {
     expect(stdout).toContain("lead agent  Look at the pool\n");
     expect(last(run(home, ["sessions"]).stdout)).toBe("1 session.");
     expect(run(home, ["said", "pool", "--json"]).stdout).toContain(
-      `"session":"${child}","parent":"${agy.id}"`,
+      `"session":"${child}","line":1,"parent":"${agy.id}"`,
     );
   });
 

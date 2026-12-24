@@ -173,7 +173,8 @@ fn add(move file: File, mut found: Found) needs { std.sys.Fs } {
         file.size = about.len
         found.files.push(file)
     } catch { std.sys.IoError { kind, .. } => {
-        if !(kind is .NotFound) { found.troubles.push(Trouble { path: file.path.clone(), why: kind.message() }) }
+        // A file can lie where Antigravity keeps a folder for each session.
+        if !(kind is .NotFound | .NotDir) { found.troubles.push(Trouble { path: file.path.clone(), why: kind.message() }) }
     } }
 }
 
