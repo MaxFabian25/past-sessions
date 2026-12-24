@@ -34,7 +34,7 @@ The source was read at 24 tags from `rust-v0.62.0` to `rust-v0.158.0`: 0.62, 0.7
 - **Scripts, until 0.157.** A log has the script and not the commands that it ran. `past ran` shows the whole script, and `ended` when the log doesn't say how its commands went.
 - **Patches inside a script, from 0.116 to 0.128.** `past touched` doesn't find these files, because the log has no event for them. From 0.130 on, the event `patch_apply_end` names them.
 - **Copies in subagents and continued sessions, until 0.157.** Their logs can start with the lines of the session before, and nothing marks where those end. `past` finds such a line in both logs.
-- **Whether a refused command had already started, until 0.157.** When the sandbox stops a command, Codex can ask to run it again without the sandbox. A refusal of that reads like a refusal of the first start, so `past ran` shows `refused` for both.
-- **The reason of a hook that refuses in its own words, until 0.157.** `past ran` shows `ended`, because the log has only the hook's text.
+- **Whether a refused command had already started, until 0.157.** When the sandbox stops a command, Codex can ask to run it again without the sandbox. A refusal of that reads like a refusal of the first start, so `past ran` shows `refused` for both. From 0.104 to 0.146 the same goes for a command of `shell` or `shell_command` that asked for the network after it had started.
+- **The reason of a hook that refuses in its own words, until 0.157.** For `shell` and `shell_command` the log has only the hook's text, so `past ran` shows `ended`. For `exec_command` Codex writes `Rejected(` before that text, so it shows `refused`.
 - **The text of a review, in 0.62.** It stands in the event that ends the review, and `past said` doesn't look there. From 0.75 on, Codex writes it as a message too.
 - **Patches through a shell command.** `past touched` shows the file as `in a command`.

@@ -106,8 +106,13 @@ fn rollouts(folder: str, archived: bool, mut found: Found) needs { std.sys.Fs } 
         if !name.starts_with("rollout-") || !(compressed || name.ends_with(".jsonl")) { continue }
         let stem = name[0..name.len() - if compressed { 10 } else { 6 }].clone()
         if stem.len() <= BEFORE_ID || !stem.is_char_boundary(BEFORE_ID) { continue }
-        // While Codex packs a log, both forms exist. In the sorted names the plain one comes right before.
-        if compressed && i > 0 && names[i - 1] == "$stem.jsonl" { continue }
+        // While Codex packs or unpacks a log, both forms exist. In the sorted names the plain one comes first, and only
+        // the file that Codex is still writing can stand between them, such as `….jsonl.decompress.12.1.tmp`.
+        if compressed {
+            let first = i
+            while first > 0 && names[first - 1].starts_with("$stem.jsonl.") { first -= 1 }
+            if first > 0 && names[first - 1] == "$stem.jsonl" { continue }
+        }
         add(File { app: .Codex, id: stem[BEFORE_ID..].clone(), parent: "", path: std.path.join(folder, name), compressed, archived }, mut found)
     }
 }

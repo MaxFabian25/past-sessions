@@ -134,6 +134,8 @@ test "a word is quoted as people write it" {
     assert quoted("a\\b") == "'a\\b'"
     assert quoted("$(id)") == "'$(id)'"
     assert quoted("") == "''"
+    // As in `test a = b`.
+    assert quoted("=") == "="
 }
 
 test "a word to paste is one word for every shell" {

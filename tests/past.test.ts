@@ -21,9 +21,10 @@ let root = "";
 beforeAll(() => {
   root = fs.mkdtempSync(path.join(tmpdir(), "past-test-"));
 });
+// The tests leave thousands of small files.
 afterAll(() => {
   fs.rmSync(root, { recursive: true, force: true });
-});
+}, 60_000);
 
 /** Those that this computer has. */
 const SHELLS = ["bash", "zsh"].filter((shell) => Bun.which(shell) !== null);
@@ -424,6 +425,22 @@ describe("logs that aren't whole", () => {
       id: "01a19c3e-77aa-7d10-8f52-6b1d0c9e4f20",
     });
     const home = homeOf(codex, { ...codex, compressed: true });
+    expect(last(run(home, ["said", "pool"]).stdout)).toBe(
+      "1 match in 1 of 1 session.",
+    );
+  });
+
+  test("a log that Codex is unpacking counts once", () => {
+    const codex = story([{ you: "pool" }], {
+      app: "codex",
+      id: "01a19c3e-77aa-7d10-8f52-6b1d0c9e4f20",
+    });
+    const plain = render(codex);
+    const home = homeWith([
+      plain,
+      { ...plain, path: `${plain.path}.decompress.12.1.tmp` },
+      render({ ...codex, compressed: true }),
+    ]);
     expect(last(run(home, ["said", "pool"]).stdout)).toBe(
       "1 match in 1 of 1 session.",
     );

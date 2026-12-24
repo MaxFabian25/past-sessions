@@ -271,10 +271,8 @@ pub fn quoted(word: str) -> str {
     if is_bare(word) { word.clone() } else { "'${word.replace("'", "'\\''")}'" }
 }
 
-/// Whether every shell takes `word` as it is.
+/// Whether people write `word` without quotes.
 fn is_bare(word: [u8]) -> bool {
-    // Zsh puts the path of `ls` in the place of `=ls`.
-    if word.len() > 0 && word[0] == '=' { return false }
     for b in word {
         if !(std.text.is_ascii_alnum(b) || b == '/' || b == '.' || b == '-' || b == '_' || b == '+' || b == ':' || b == '@'
             || b == '%' || b == ',' || b == '=' || b >= 128) { return false }
@@ -286,7 +284,8 @@ fn is_bare(word: [u8]) -> bool {
 /// than one word: where this form isn't known, the command fails before it does anything.
 pub fn pasted(word: str) -> str {
     for c in word.chars() { if is_control(c) { return in_numbers(word) } }
-    if is_bare(word) { return word.clone() }
+    // Zsh would put the path of `ls` in the place of `=ls`.
+    if is_bare(word) && !word.starts_with("=") { return word.clone() }
     let out = "'"
     for c in word.chars() {
         // Fish takes `\'` inside the quotes for a quote, so both stand outside.
