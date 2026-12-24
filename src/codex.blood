@@ -54,6 +54,12 @@ pub struct Session {
 
 pub fn session(line: [u8]) -> Option<Session> fails { std.json.Bad } {
     let top = std.json.Cursor.new(line)
+    // What is left of a damaged line can be JSON too, such as a text or a part of the object.
+    let after = top
+    let _ = after.next_doc()?
+    if top.kind()? != .Object || !(after.next_doc()? is .None) {
+        fail std.json.Bad { at: 0, expected: "one object", found: .Other }
+    }
     if past.json.text_in(top, "type")? != "session_meta" { return .None }
     let .Some(p) = past.json.field(top, "payload")? else { return .None }
     let own_from = past.json.whole_in(p, "subagent_history_start_ordinal")? ?? 0
@@ -298,14 +304,19 @@ fn over(w: past.entry.Pending, printed: str, mut log: past.entry.Log) {
 }
 
 /// How the text starts that stands in an older log for a command which a rule, a hook or the app itself refused.
-const REFUSALS: [str; 7] = [
-    "approval required by policy", "approval policy disallowed", "execpolicy forbids", "execpolicy requires approval",
-    "This action was rejected", "The automatic permission approval review did not finish",
-    "Command blocked by PreToolUse hook: ",
+const REFUSALS: [str; 9] = [
+    "approval required by policy", "approval policy disallowed", "approval policy is ", "execpolicy forbids",
+    "execpolicy requires approval", "This action was rejected", "The automatic permission approval review did not finish",
+    "Command blocked by PreToolUse hook: ", "PermissionRequest hook denied approval",
 ]
 
+/// How `exec_command` starts to say what went wrong. The command comes next, and then the reason.
+const FAILED_TO_RUN: str = "exec_command failed"
+
 fn is_refusal(printed: str) -> bool {
-    if printed.starts_with("exec_command failed") { return printed.contains(": CreateProcess { message: \"Rejected(") }
+    if printed.starts_with(FAILED_TO_RUN) {
+        return printed.contains(": CreateProcess { message: \"Rejected(") || printed.contains(": CreateSession { message: \"Rejected(")
+    }
     // The command stands first in this one, and it can have any text.
     if printed.starts_with("`") { return printed.contains("` rejected: ") }
     for start in REFUSALS { if printed.starts_with(start) { return true } }
@@ -332,7 +343,7 @@ pub fn parted(printed: str) -> (past.entry.Ending, str) {
         .Background
     } else if head.starts_with("Script failed") {
         .Failed
-    } else if head.contains("rejected by user") {
+    } else if head.contains("rejected by user") && !head.starts_with(FAILED_TO_RUN) {
         .Refused
     } else {
         .Ended

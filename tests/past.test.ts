@@ -448,6 +448,53 @@ describe("logs that aren't whole", () => {
     ]);
   });
 
+  test("logs that Codex packs while their large folder is listed are found", async () => {
+    const count = 3000;
+    const home = homeWith([]);
+    const folder = path.join(home, ".codex/archived_sessions");
+    fs.mkdirSync(folder, { recursive: true });
+    const plain = render(
+      story([{ you: "pool" }], { app: "codex", id: "x" }),
+    ).bytes;
+    const packed = Bun.zstdCompressSync(plain);
+    const names = Array.from(
+      { length: count },
+      (_, i) =>
+        `rollout-2026-12-01T10-00-00-01a19c3e-77aa-7d10-8f52-${String(i).padStart(12, "0")}.jsonl`,
+    );
+    for (const name of names) fs.writeFileSync(path.join(folder, name), plain);
+    let done = 0;
+    // As Codex does it: the new name is there before the old one goes.
+    const packer = setInterval(() => {
+      for (const name of names.slice(done, done + 4)) {
+        const file = path.join(folder, name);
+        fs.writeFileSync(path.join(folder, "new.tmp"), packed);
+        fs.renameSync(path.join(folder, "new.tmp"), `${file}.zst`);
+        fs.unlinkSync(file);
+      }
+      done += 4;
+    }, 0);
+    try {
+      while (done < count) {
+        const child = Bun.spawn([PROGRAM, "said", "pool", "--limit", "1"], {
+          env: { HOME: home },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const [stdout, stderr] = await Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+        ]);
+        expect([last(stdout)?.split(".")[0], stderr]).toEqual([
+          `${count} matches in ${count} of ${count} sessions`,
+          "",
+        ]);
+      }
+    } finally {
+      clearInterval(packer);
+    }
+  }, 60_000);
+
   test("a log that the system can't look at is named", () => {
     const { path: name } = render(
       story([], { app: "codex", id: "01a19c3e-77aa-7d10-8f52-6b1d0c9e4f20" }),

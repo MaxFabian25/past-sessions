@@ -305,6 +305,20 @@ test "Codex: a command that the person ran, in an older log" {
     assert codex(OLD, [line.replace("TEXT", quoted_json("See $text"))])?.is_empty()
 }
 
+test "Codex: a first line that isn't one whole object is damaged" {
+    for more in ["\"history_mode\":\"paginated\"", "\"source\":{\"subagent\":{\"thread_spawn\":{\"parent_thread_id\":\"p\",\"depth\":1}}}"] {
+        let line = "{\"timestamp\":\"T\",\"type\":\"session_meta\",\"payload\":{\"id\":\"a\",\"cwd\":\"/w\",\"n\":12,\"ok\":true,$more}}"
+        assert match past.codex.session(line)? { .Some(whole) => whole.folder == "/w", .None => false }
+        for i in 1..line.len() {
+            assert (try past.codex.session(line[i..])).is_err()
+            assert (try past.codex.session(line[0..i])).is_err()
+            assert (try past.codex.session("${line[0..i]}$line")).is_err()
+        }
+        // Another record is no session, and no damage.
+        assert past.codex.session("{\"type\":\"event_msg\"} ")? is .None
+    }
+}
+
 test "Codex: how a command of an older log ended" {
     for (printed, exit, output) in [
         ("{\"output\":\"no\",\"metadata\":{\"exit_code\":1}}", "1", "no"),
@@ -325,6 +339,11 @@ test "Codex: how a command of an older log ended" {
         ("Command blocked by PreToolUse hook: no. Command: rm", "Refused", "Command blocked by PreToolUse hook: no. Command: rm"),
         ("exec_command failed for `rm`: CreateProcess { message: \"Rejected(\\\"`rm` rejected: no\\\")\" }", "Refused", "exec_command failed for `rm`: CreateProcess { message: \"Rejected(\\\"`rm` rejected: no\\\")\" }"),
         ("exec_command failed: CreateProcess { message: \"No such file\" }", "Ended", "exec_command failed: CreateProcess { message: \"No such file\" }"),
+        ("exec_command failed: CreateSession { message: \"Rejected(\\\"rejected by user\\\")\" }", "Refused", "exec_command failed: CreateSession { message: \"Rejected(\\\"rejected by user\\\")\" }"),
+        // It had started, and the person refused its network access.
+        ("exec_command failed for `curl`: ProcessFailed { message: \"rejected by user\" }", "Ended", "exec_command failed for `curl`: ProcessFailed { message: \"rejected by user\" }"),
+        ("approval policy is Never; reject command — you should not ask", "Refused", "approval policy is Never; reject command — you should not ask"),
+        ("PermissionRequest hook denied approval", "Refused", "PermissionRequest hook denied approval"),
         ("{", "Ended", "{"),
     ] {
         let (ending, rest) = past.codex.parted(printed)

@@ -159,6 +159,8 @@ Each line of `--json` has the fields below. Those that don't apply are left out.
 | `ended`      | It ended, and the log doesn't say how, as with those that you ran with `!` in Claude Code |
 | `unknown`    | The log has no end for it, for example because the app was stopped. Shown as `no end`     |
 
+An older Codex log can also say `refused` about a command that the sandbox had stopped: see [what an older log can't tell](docs/codex-logs.md#what-an-older-log-cant-tell).
+
 ## Limits
 
 - **Deleted sessions are gone.** Claude Code deletes its logs after 30 days, unless you set [`cleanupPeriodDays`](https://docs.claude.com/en/docs/claude-code/settings) to more.

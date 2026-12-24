@@ -94,6 +94,12 @@ const BEFORE_ID: u64 = 28
 
 fn rollouts(folder: str, archived: bool, mut found: Found) needs { std.sys.Fs } {
     let names = names_in(folder, mut found.troubles)
+    // The system lists a large folder in several parts. A log that Codex packs between two of them can miss both: the
+    // new name came too late for one, and the old name is gone before the other. A second list has the new name.
+    let again: Vec<Trouble> = []
+    for name in names_in(folder, mut again) { names.push(name.clone()) }
+    names.sort()
+    names.dedup()
     for i in 0..names.len() {
         let name = names[i]
         let compressed = name.ends_with(".jsonl.zst")
