@@ -612,6 +612,15 @@ function oldEnd(
     ],
     [/^Script failed/, "failed"],
     [/rejected by user/, "refused"],
+    [/^`[^]*` rejected: /, "refused"],
+    [
+      /^exec_command failed[^]*: CreateProcess \{ message: "Rejected\(/,
+      "refused",
+    ],
+    [
+      /^(?:approval required by policy|approval policy disallowed|execpolicy (?:forbids|requires approval)|This action was rejected|The automatic permission approval review did not finish|Command blocked by PreToolUse hook: )/,
+      "refused",
+    ],
   ] as const;
   return {
     result: states.find(([pattern]) => pattern.test(head))?.[1] ?? "ended",

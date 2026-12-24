@@ -197,7 +197,11 @@ fn row(
     let unknown = s.log.folder.is_empty()
     if (try entries(line, number, file, q.want, known, mut s.log)).is_err() {
         s.log.found.clear()
-        if !last && q.may_be_in(line) { s.remarks.push(Remark { file: index, line: number, note: .Broken }) }
+        if !last && number == 1 && file.app is .Codex && !q.project.is_empty() {
+            s.remarks.push(Remark { file: index, line: number, note: .NoFolder })
+        } else if !last && q.may_be_in(line) {
+            s.remarks.push(Remark { file: index, line: number, note: .Broken })
+        }
     }
     if unknown && !s.log.folder.is_empty() {
         s.elsewhere = !q.is_in_project(s.log.folder)

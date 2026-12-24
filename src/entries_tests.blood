@@ -315,6 +315,16 @@ test "Codex: how a command of an older log ended" {
         ("aborted by user after 1.2s", "Ended", "aborted by user after 1.2s"),
         ("exec command rejected by user", "Refused", "exec command rejected by user"),
         ("Wall time: 1 seconds\nOutput:\nrejected by user", "Ended", "rejected by user"),
+        // From 0.62, 0.98, 0.128 and 0.157.
+        ("execpolicy forbids this command", "Refused", "execpolicy forbids this command"),
+        ("`rm -rf /` rejected: blocked by policy", "Refused", "`rm -rf /` rejected: blocked by policy"),
+        ("`rm` rejected: Exit code: 3 is taken", "Refused", "`rm` rejected: Exit code: 3 is taken"),
+        ("`rm` isn't there", "Ended", "`rm` isn't there"),
+        ("approval required by policy rule, but AskForApproval::Granular.rules is false", "Refused", "approval required by policy rule, but AskForApproval::Granular.rules is false"),
+        ("This action was rejected due to unacceptable risk.\nReason: no", "Refused", "This action was rejected due to unacceptable risk.\nReason: no"),
+        ("Command blocked by PreToolUse hook: no. Command: rm", "Refused", "Command blocked by PreToolUse hook: no. Command: rm"),
+        ("exec_command failed for `rm`: CreateProcess { message: \"Rejected(\\\"`rm` rejected: no\\\")\" }", "Refused", "exec_command failed for `rm`: CreateProcess { message: \"Rejected(\\\"`rm` rejected: no\\\")\" }"),
+        ("exec_command failed: CreateProcess { message: \"No such file\" }", "Ended", "exec_command failed: CreateProcess { message: \"No such file\" }"),
         ("{", "Ended", "{"),
     ] {
         let (ending, rest) = past.codex.parted(printed)

@@ -114,6 +114,25 @@ const REFUSALS = {
   app: "<tool_use_error>InputValidationError: Bash failed</tool_use_error>",
 };
 
+/** What Codex told the model about a refused `command` before 0.158, in the words of its source. */
+function refusal(
+  by: keyof typeof REFUSALS,
+  command: string,
+  minor: number,
+): string {
+  if (by === "hook")
+    return `Command blocked by PreToolUse hook: Not here. Command: ${command}`;
+  const why = {
+    person: "rejected by user",
+    rule: `\`${command}\` rejected: blocked by policy`,
+    app: "This action was rejected due to unacceptable risk.\nReason: It deletes files",
+  }[by];
+  // These versions have the command in `exec_command`, which puts Rust's way to write a value around the reason.
+  if (minor === 128 || minor === 130)
+    return `exec_command failed for \`${command}\`: CreateProcess { message: ${JSON.stringify(`Rejected(${JSON.stringify(why)})`)} }`;
+  return by === "person" ? `exec command ${why}` : why;
+}
+
 /** What Codex and Claude Code show as one text. */
 const oneText = (texts: string | ReadonlyArray<string>) =>
   typeof texts === "string" ? texts : texts.join("\n");
@@ -668,10 +687,10 @@ function codexLines(story: Story): Array<string> {
       return;
     }
     const written = start(timestamp, id, run);
-    const isRefused = refused !== undefined;
-    if (exit === undefined && !isRefused) return;
+    const no = refused === undefined ? undefined : refusal(refused, run, minor);
+    if (exit === undefined && no === undefined) return;
     const done = next();
-    if (isRefused) answered(done, id, "exec command rejected by user");
+    if (no !== undefined) answered(done, id, no);
     else if (background === true)
       answered(
         done,
@@ -682,13 +701,13 @@ function codexLines(story: Story): Array<string> {
       );
     else answered(done, id, written(prints, exit ?? 0));
     if (!hasItems) return;
-    if (isRefused)
+    if (no !== undefined)
       execution(
         done,
         run,
         {
           status: "declined",
-          output: "exec command rejected by user",
+          output: no,
           source: "agent",
         },
         -1,

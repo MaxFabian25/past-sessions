@@ -106,9 +106,24 @@ fn rollouts(folder: str, archived: bool, mut found: Found) needs { std.sys.Fs } 
     }
 }
 
+/// The name of a Codex log after Codex packed or unpacked it.
+fn File.other(file: File) -> str {
+    if file.compressed { file.path[0..file.path.len() - 4].clone() } else { "${file.path}.zst" }
+}
+
+/// What the system says about `file`, which Codex may have packed or unpacked since its folder was listed.
+fn look_at(mut file: File) -> std.sys.Stat needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { return std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file.path))? } catch { problem => {
+        if !(file.app is .Codex && problem.kind is .NotFound) { fail problem }
+    } }
+    file.path = file.other()
+    file.compressed = !file.compressed
+    std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file.path))?
+}
+
 fn add(move file: File, mut found: Found) needs { std.sys.Fs } {
     try {
-        let about = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file.path))?
+        let about = look_at(mut file)?
         if !(about.kind is .File) { return }
         file.modified = about.modified.ns
         file.size = about.len
@@ -152,8 +167,7 @@ pub fn File.read(
     try { return past.reader.read(file.path, file.compressed, mut room, each)? } catch { problem => {
         if !(file.app is .Codex && problem.is_gone()) { fail problem }
     } }
-    let other = if file.compressed { file.path[0..file.path.len() - 4].clone() } else { "${file.path}.zst" }
-    past.reader.read(other, !file.compressed, mut room, each)?
+    past.reader.read(file.other(), !file.compressed, mut room, each)?
 }
 
 /// Something in a log that could hide a match from the reader of the results.
@@ -162,6 +176,8 @@ pub enum Note {
     TooLong
     /// The line isn't whole.
     Broken
+    /// The first line of a Codex log isn't whole. Only that line names the session's folder.
+    NoFolder
     /// A type of record, or of a part of one, that this program doesn't know.
     Strange { kind: str }
 }
@@ -172,6 +188,7 @@ pub fn Note.told(note: Note, path: str, line: u64) -> str {
         .Unreadable { why } => "can't read $path: $why",
         .TooLong => "left out line $line of $path, because it is longer than 16 MiB",
         .Broken => "line $line of $path may have your text, but it isn't whole, so it was left out",
+        .NoFolder => "can't tell the folder of $path, because its first line isn't whole",
         .Strange { kind } => "line $line of $path may have your text, in a form that past doesn't know: '$kind'",
     }
 }
@@ -245,9 +262,14 @@ pub fn about(file: File, names: Map<str, str>, mut room: past.reader.Room) -> Ab
             let end = std.bytes.find_byte(bytes, at, bytes.len(), '\n')
             let row = bytes[at..end]
             if file.app is .Codex && number == 1 {
-                if (try past.codex.session(row)).ok() is .Some(.Some(s)) {
-                    out.parent = s.parent.clone()
-                    out.subagent = s.subagent
+                match (try past.codex.session(row)) {
+                    .Ok(.Some(s)) => {
+                        out.parent = s.parent.clone()
+                        out.subagent = s.subagent
+                    }
+                    .Ok(.None) => (),
+                    // Without an end, the app is still writing the line.
+                    .Err(_) => if end < bytes.len() { out.troubles.push(Note.NoFolder.told(file.path, 1)) },
                 }
             }
             if file.app is .Claude { title_in(row, mut title) }

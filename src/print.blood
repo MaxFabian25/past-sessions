@@ -40,9 +40,10 @@ pub fn card(found: past.logs.Found, index: u64, mut room: past.reader.Room) -> C
     if about.subagent && file.id != found.files[index].id && !top.title.is_empty() { about.title = top.title.clone() }
     let folder = if top.folder.is_empty() { about.folder.clone() } else { top.folder.clone() }
     // The parent's log can be gone already. Its ID is still the one to open.
-    let id = past.text.pasted(if top.parent.is_empty() { file.session() } else { top.parent.clone() })
-    // An ID that starts with a dash would be an option of the app.
-    let odd = id.starts_with("-")
+    let own = if top.parent.is_empty() { file.session() } else { top.parent.clone() }
+    let id = past.text.pasted(own)
+    // An ID that starts with a dash would be an option of the app. The shell takes the quotes away, so they don't count.
+    let odd = own.starts_with("-")
     let resume = match file.app {
         .Claude => if odd { "claude --resume=$id" } else { "claude --resume $id" },
         .Codex => {

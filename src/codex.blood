@@ -297,6 +297,21 @@ fn over(w: past.entry.Pending, printed: str, mut log: past.entry.Log) {
     }
 }
 
+/// How the text starts that stands in an older log for a command which a rule, a hook or the app itself refused.
+const REFUSALS: [str; 7] = [
+    "approval required by policy", "approval policy disallowed", "execpolicy forbids", "execpolicy requires approval",
+    "This action was rejected", "The automatic permission approval review did not finish",
+    "Command blocked by PreToolUse hook: ",
+]
+
+fn is_refusal(printed: str) -> bool {
+    if printed.starts_with("exec_command failed") { return printed.contains(": CreateProcess { message: \"Rejected(") }
+    // The command stands first in this one, and it can have any text.
+    if printed.starts_with("`") { return printed.contains("` rejected: ") }
+    for start in REFUSALS { if printed.starts_with(start) { return true } }
+    false
+}
+
 /// How a call ended, and its output, in what an older log kept for the model. It had these forms over time:
 /// `{"output":"…","metadata":{"exit_code":1}}`, `Exit code: 1` and `Process exited with code 1` before a line with
 /// `Output:`, and `Script failed` there for a script.
@@ -305,6 +320,7 @@ pub fn parted(printed: str) -> (past.entry.Ending, str) {
         let read = (try from_json(printed)).ok()
         if move read is .Some(.Some(both)) { return both }
     }
+    if is_refusal(printed) { return (past.entry.Ending.of(.Refused), printed.clone()) }
     let head_end = printed.find("\nOutput:\n") ?? printed.len()
     let head = printed[0..head_end]
     let output = if head_end < printed.len() { printed[head_end + 9..].clone() } else { printed.clone() }

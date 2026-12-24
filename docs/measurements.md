@@ -1,6 +1,6 @@
 # Measurements
 
-Every number here comes from a run on 23 or 24 December 2026. The program changed on 24 December, after a review, and the answers, damaged logs, and times were then measured again. The logs are those of one person who uses both apps for daily work, on three computers. Only counts, times, and sizes were printed.
+Every number here comes from a run on 23 or 24 December 2026. The program changed on 24 December, after a review, and the answers, damaged logs, and times were then measured again. A second review led to small changes on the same day, and [the last section](#after-the-second-review) says what was run again for them. The logs are those of one person who uses both apps for daily work, on three computers. Only counts, times, and sizes were printed.
 
 ## Right answers
 
@@ -93,3 +93,18 @@ Later searches are the median of seven. The PC was busy with other work, with a 
 ## Memory
 
 `past` held 18 MB to 34 MB on the real logs of the two Linux computers, and 39 MB to 51 MB on the Mac with 9.4 GB. Its memory grows with the longest lines and not with the size of the logs. Each of the 8 workers holds one line at a time, and a line of more than 16 MiB is skipped. In the worst case that was tried, twelve logs with lines of 15 MB that all matched, it held 405 MB. The longest line in the real logs had 4.8 MB.
+
+## After the second review
+
+The changes were small: the command that opens a session, logs that Codex packs during a search, a note about a damaged first line, and commands that a rule or a hook refused in older Codex logs. These checks were repeated with the changed program, on the PC:
+
+| Check                                                       | Size            | Result                                                                             |
+| ----------------------------------------------------------- | --------------- | ---------------------------------------------------------------------------------- |
+| Random logs against the second reader, 32 new sets          | 3,652 questions | no difference                                                                      |
+| Real logs against the second reader, 309 logs with 1,452 MB | 13 questions    | no difference                                                                      |
+| Damaged logs                                                | 2,390 runs      | each ended with one of the three exit statuses                                     |
+| Damaged logs with AddressSanitizer                          | 660 runs        | no memory error                                                                    |
+| Searches while 840 logs were being packed                   | 588 searches    | no match lost                                                                      |
+| Planted mistakes, at all 26 places in the changed lines     | 26 mistakes     | 19 noticed, 3 refused by the compiler, 4 missed; with two tests added, none missed |
+
+The version before lost a match in 23 of 503 searches while logs were being packed. Times and the check for races between threads weren't repeated.

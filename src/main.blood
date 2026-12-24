@@ -189,7 +189,7 @@ fn search(q: past.query.Query, which: Which) -> u8
 fn status(shown: u64, missed: bool) -> u8 { if shown > 0 { 0 } else if missed { 2 } else { 1 } }
 
 fn any_unreadable(remarks: Vec<past.scan.Remark>) -> bool {
-    for r in remarks { if r.note is .Unreadable | .TooLong | .Broken { return true } }
+    for r in remarks { if r.note is .Unreadable | .TooLong | .Broken | .NoFolder { return true } }
     false
 }
 
