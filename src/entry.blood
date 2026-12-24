@@ -79,6 +79,8 @@ pub struct Pending {
     pub line: u64
     pub time: str
     pub what: Vec<What>
+    /// Antigravity: who sends the message about a command that was left running, or empty.
+    pub sender: str = ""
 }
 
 /// What the lines of one log share.

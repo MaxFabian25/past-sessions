@@ -444,6 +444,7 @@ test "Antigravity: the end of a command that was left running" {
         "{\"step_index\":4,\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"a\"}}]}",
         "{\"step_index\":5,\"type\":\"GENERIC\",\"status\":\"RUNNING\",\"content\":\"Created At: t\\nTool is running as a background task with task id: s/task-7\\nTask Description: a\\nTask logs are available at: x\\nLog output:\\nso far\"}",
         "{\"step_index\":90,\"type\":\"SYSTEM_MESSAGE\",\"content\":\"Words\\n\\n<SYSTEM_MESSAGE>\\n[Message] timestamp=t sender=s/task-70 priority=LOW content=Task id \\\"s/task-70\\\" finished with result:\\nCommand exited with code 9.\\n</SYSTEM_MESSAGE>\"}",
+        "{\"step_index\":90,\"type\":\"SYSTEM_MESSAGE\",\"content\":\"Words\\n\\n<SYSTEM_MESSAGE>\\n[Message] timestamp=t sender=x/task-7 priority=LOW content=Task id \\\"x/task-7\\\" finished with result:\\nCommand exited with code 9.\\n</SYSTEM_MESSAGE>\"}",
     ])? == ["InCommand a", "ran a, Background, -, so far"]
     assert antigravity([
         "{\"step_index\":4,\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"a\"}}]}",

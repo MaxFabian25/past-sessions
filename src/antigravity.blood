@@ -37,7 +37,8 @@ fn step(line: std.json.Cursor) -> Step fails { std.json.Bad } {
 /// What stands for the ID of a call, because the app gives it none. A search looks for this in the lines that follow.
 fn place(index: i64) -> str { "\"step_index\":$index" }
 
-/// What stands for the ID of a command that was left running. The messages about it come from `SESSION/task-7`.
+/// What stands for the ID of a command that was left running. The messages about it come from `SESSION/task-7`. The
+/// slash in it can be written in two ways, so only what comes after it is looked for.
 fn task(sender: str) -> str {
     let at = (try sender.rfind("/")).ok() ?? return ""
     "${sender[at + 1..]} priority="
@@ -52,7 +53,7 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
     } else if s.kind == "SYSTEM_MESSAGE" {
         // The app writes these for the agent. In a subagent's log, one of them is its task.
         let (sender, text) = message(s.content)
-        if log.end(task(sender)) is .Some(p) { left(p, text, mut log) }
+        if sent_by(sender, mut log) is .Some(p) { left(p, text, mut log) }
         else if want.said() && log.subagent && sender == log.parent { said(.LeadAgent, text, number, s.time, mut log) }
     } else if s.kind == "PLANNER_RESPONSE" {
         if want.said() { said(.Agent, s.content.clone(), number, s.time, mut log) }
@@ -167,13 +168,20 @@ fn ended(p: past.entry.Pending, s: Step, mut log: past.entry.Log) {
         if start is .Ran { command, .. } {
             let (ending, output) = result(s)
             // The app sends a message when a command ends that it left running.
-            let id = if ending.result is .Background { task(past.text.between(s.content, "with task id: ", "\n")) } else { "" }
-            let done = past.entry.Pending { id, line: p.line, time: p.time.clone(), what: [.Ran { command: command.clone(), ending, output }] }
+            let sender = if ending.result is .Background { past.text.between(s.content, "with task id: ", "\n") } else { "" }
+            let done = past.entry.Pending { id: task(sender), line: p.line, time: p.time.clone(), what: [.Ran { command: command.clone(), ending, output }], sender }
             if done.id.is_empty() { log.leave(done) } else { log.wait(done) }
         } else if !failed {
             log.found.push(past.entry.Entry { line: p.line, time: p.time.clone(), what: start.clone() })
         }
     }
+}
+
+/// Takes out the command that was left running and that `sender` tells about.
+fn sent_by(sender: str, mut log: past.entry.Log) -> Option<past.entry.Pending> {
+    if sender.is_empty() { return .None }
+    let at = log.pending.find_index { p => p.sender == sender } ?? return .None
+    log.pending.try_remove(at)
 }
 
 /// A message about `p`, a command that was left running.
