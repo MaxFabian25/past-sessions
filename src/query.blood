@@ -5,8 +5,8 @@ namespace past.query
 pub struct Place {
     /// In lower case, without `./` at the start. A folder ends with a slash.
     path: str
-    /// The part of its name that a line needs to have. Every way of writing the path has the name in it.
-    run: str
+    /// The parts of its name that a line needs to have. Every way of writing the path has the name in it.
+    runs: Vec<str>
     whole: bool
 }
 
@@ -23,7 +23,7 @@ pub fn Place.new(typed: str, here: str) -> Place {
     if path == "." || path == ".." || path.starts_with("../") { path = std.path.normalize(std.path.join(here, path)) }
     if folder && !path.ends_with("/") { path.push("/") }
     let lower = past.text.lower(path)
-    Place { whole: lower.starts_with("/"), run: past.text.run_of_name(last_of(lower.trim_matches("/"))), path: lower.clone() }
+    Place { whole: lower.starts_with("/"), runs: past.text.runs_of_name(last_of(lower.trim_matches("/"))), path: lower.clone() }
 }
 
 /// Whether the log means this place by `file`, when the session's folder is `folder`.
@@ -96,14 +96,16 @@ pub struct Query {
     pub project: str = ""
 }
 
-/// The text that a line needs to have for a match, as far as that can be said without reading it as JSON. Empty when
-/// every line has to be read.
-pub fn Query.mark(q: Query) -> str {
-    if q.place is .Some(p) { return p.run.clone() }
-    let mark = ""
-    for n in q.needles { if n.run.len() > mark.len() { mark = n.run.clone() } }
-    mark
+/// All the parts that a line needs to have for a match, as far as that can be said without reading it as JSON.
+fn Query.parts(q: Query) -> Vec<str> {
+    if q.place is .Some(p) { return p.runs.clone() }
+    let out: Vec<str> = []
+    for n in q.needles { for run in n.runs { out.push(run.clone()) } }
+    out
 }
+
+/// The longest one of these. Empty when every line has to be read.
+pub fn Query.mark(q: Query) -> str { past.text.longest(q.parts()) }
 
 /// Whether a line of a session in `folder` can be a match without `mark`.
 pub fn Query.needs_all_of(q: Query, folder: str) -> bool { q.place is .Some(p) && p.has_all_of(folder) }
@@ -147,10 +149,9 @@ pub fn Query.may_fit(q: Query, what: past.entry.What, folder: str) -> bool {
     }
 }
 
-/// Whether a line that can't be read as a record can hold a match, as far as its bytes tell.
+/// Whether `line` can hold a match, as far as its bytes tell.
 pub fn Query.may_be_in(q: Query, line: [u8]) -> bool {
-    if q.place is .Some(p) { return p.run.is_empty() || past.seek.find(line, 0, p.run) < line.len() }
-    for n in q.needles { if !n.run.is_empty() && past.seek.find(line, 0, n.run) == line.len() { return false } }
+    for part in q.parts() { if past.seek.find(line, 0, part) == line.len() { return false } }
     true
 }
 

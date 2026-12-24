@@ -150,14 +150,14 @@ Each line of `--json` has the fields below. Those that don't apply are left out.
 | `log`                       | The log file                                                                                             |
 | `open`                      | The command that continues the session                                                                   |
 
-| `result`     | How the command ended                                                                 |
-| ------------ | ------------------------------------------------------------------------------------- |
-| `ok`         | It succeeded                                                                          |
-| `failed`     | It failed                                                                             |
-| `refused`    | It never ran, because you, a rule, a hook, or the app refused it                      |
-| `background` | It went on in the background, and the log doesn't say here how it ended               |
-| `ended`      | It ended, and the log doesn't say how, as with the commands that you ran with `!`     |
-| `unknown`    | The log has no end for it, for example because the app was stopped. Shown as `no end` |
+| `result`     | How the command ended                                                                     |
+| ------------ | ----------------------------------------------------------------------------------------- |
+| `ok`         | It succeeded                                                                              |
+| `failed`     | It failed                                                                                 |
+| `refused`    | It never ran, because you, a rule, a hook, or the app refused it                          |
+| `background` | It went on in the background, and the log doesn't say here how it ended                   |
+| `ended`      | It ended, and the log doesn't say how, as with those that you ran with `!` in Claude Code |
+| `unknown`    | The log has no end for it, for example because the app was stopped. Shown as `no end`     |
 
 ## Limits
 

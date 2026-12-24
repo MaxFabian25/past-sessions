@@ -149,8 +149,11 @@ fn piece(
         let start = match bytes[at..place].rfind_byte('\n') { .Some(k) => at + k + 1, .None => at }
         line += bytes[at..start].count_byte('\n')
         let end = std.bytes.find_byte(bytes, place, n, '\n')
-        row(bytes[start..end], line, end == n, index, file, q, known, mut s)
-        take(index, q, limit, mut s)
+        // The end of a command is in a line that needs none of the words.
+        if every || s.waits.any({ w => w.place < end }) || q.may_be_in(bytes[start..end]) {
+            row(bytes[start..end], line, end == n, index, file, q, known, mut s)
+            take(index, q, limit, mut s)
+        }
         at = end + 1
         line += 1
         if at < n {

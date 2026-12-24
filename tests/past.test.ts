@@ -122,6 +122,32 @@ describe("logs that aren't whole", () => {
     expect(run(home, ["said", "three"]).stderr).toBe("");
     // That line has only one of these words.
     expect(run(home, ["said", "pool", "one"]).stderr).toBe("");
+    expect(run(home, ["said", "pool one"]).stderr).toBe("");
+  });
+
+  test("a cut line is named for a file only when it has the file's name", () => {
+    const home = homeWith([
+      log(`${typed("hello")}\n${typed("src/pool.ts is slow").slice(0, -4)}\n`),
+    ]);
+    const file = `${home}/${log("").path}`;
+    expect(run(home, ["touched", "pool.ts"]).stderr).toBe(
+      `past: line 2 of ${file} may have your text, but it isn't whole, so it was left out\n`,
+    );
+    expect(run(home, ["touched", "cache.ts"]).stderr).toBe("");
+  });
+
+  test.each([
+    [3, []],
+    [4, ["past: and 1 more note like these"]],
+    [5, ["past: and 2 more notes like these"]],
+  ])("of %i notes of one kind, three are written out", (count, rest) => {
+    const cut = `${typed("pool one").slice(0, -4)}\n`;
+    const home = homeWith([log(`${typed("hello")}\n${cut.repeat(count)}`)]);
+    const notes = run(home, ["said", "pool"]).stderr.trimEnd().split("\n");
+    expect(notes.slice(3)).toEqual(rest);
+    expect(notes.slice(0, 3).every((note) => /line \d of/.test(note))).toBe(
+      true,
+    );
   });
 
   test("a line that the app is still writing is no reason for a note", () => {
@@ -1035,6 +1061,7 @@ describe("past show", () => {
     );
     const { exitCode, stderr } = run(home, ["show", "7c1e"]);
     expect(exitCode).toBe(2);
+    expect(stderr).toContain("2 sessions start with '7c1e'");
     expect(stderr).toContain(ID);
     expect(run(home, ["show", "7c1e5"]).exitCode).toBe(0);
     expect(run(homeWith([log("")]), ["show", ID]).exitCode).toBe(1);
@@ -1051,6 +1078,7 @@ describe("past show", () => {
     const [, place = ""] = /^ {2}(\S+)/m.exec(stdout) ?? [];
     expect(place).toBe(`${ID}:2`);
     const { exitCode, stderr } = run(home, ["show", place]);
+    expect(stderr).toContain(`2 logs have the ID '${ID}'`);
     const paths = [...stderr.matchAll(/^past: (\/.*)$/gm)].map(
       ([, file = ""]) => file,
     );

@@ -2,7 +2,7 @@
 namespace past.text
 
 /// What the program puts between two fields that it shows as one text. A log has the fields apart, and a search looks
-/// through the raw line first, so it must never look there for words with a seam between them. `longest_run` leaves out
+/// through the raw line first, so it must never look there for words with a seam between them. `runs` leaves out
 /// everything that one of these seams could have made. Put fields together with `Seam.add` only, and a new seam needs no
 /// other change.
 @derive(Copy, std.Variants)
@@ -23,10 +23,10 @@ pub fn Seam.add(seam: Seam, mut out: str, more: str) {
     out.push(more)
 }
 
-/// One text to look for. `folded` is in lower case, and `run` is its longest part that every log has in one piece.
+/// One text to look for. `folded` is in lower case, and `runs` are the parts of it that every log has in one piece.
 pub struct Needle {
     pub folded: str
-    pub run: str
+    pub runs: Vec<str>
     pub ascii: bool
 }
 
@@ -59,33 +59,36 @@ fn in_seams(text: [u8]) -> Vec<bool> {
     out
 }
 
-/// The longest part of `folded` whose bytes are all fine for `keep` and that no seam can have made.
-fn longest_run(folded: str, keep: (u8) -> bool from { keep }) -> str {
+/// The parts of `folded` whose bytes are all fine for `keep` and that no seam can have made.
+fn runs(folded: str, keep: (u8) -> bool from { keep }) -> Vec<str> {
     let bytes: [u8] = folded
     let seams = in_seams(bytes)
-    let best_from: u64 = 0
-    let best: u64 = 0
+    let out: Vec<str> = []
     let from: u64 = 0
     for i in 0..bytes.len() + 1 {
         if i < bytes.len() && !seams[i] && keep(bytes[i]) { continue }
-        if i - from > best {
-            best = i - from
-            best_from = from
-        }
+        if i > from { out.push(folded[from..i].clone()) }
         from = i + 1
     }
-    folded[best_from..best_from + best].clone()
+    out
+}
+
+/// The first one of those with the most bytes, or empty.
+pub fn longest(all: Vec<str>) -> str {
+    let out = ""
+    for one in all { if one.len() > out.len() { out = one.clone() } }
+    out
 }
 
 pub fn Needle.new(text: str) -> Needle {
     let folded = fold(text)
-    Needle { run: longest_run(folded) { b => is_plain(b) }, ascii: text.is_ascii(), folded }
+    Needle { runs: runs(folded) { b => is_plain(b) }, ascii: text.is_ascii(), folded }
 }
 
-/// The longest part of a file's name that every log has in one piece. A log can have a path as a URL, with a percent
-/// sign and two digits for anything but these.
-pub fn run_of_name(name: str) -> str {
-    longest_run(name) { b => std.text.is_ascii_alnum(b) || b == '.' || b == '-' || b == '_' }
+/// The parts of a file's name that every log has in one piece. A log can have a path as a URL, with a percent sign and
+/// two digits for anything but these.
+pub fn runs_of_name(name: str) -> Vec<str> {
+    runs(name) { b => std.text.is_ascii_alnum(b) || b == '.' || b == '-' || b == '_' }
 }
 
 /// `small` in place of `c`, unless that would turn a letter from outside ASCII into one of ASCII, as with the Kelvin sign and
