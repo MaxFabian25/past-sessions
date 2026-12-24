@@ -1,5 +1,5 @@
 /**
- * Made-up agent logs in the formats of Claude Code and Codex. Nothing here comes from a real session: the shapes were
+ * Made-up agent logs in the formats of Claude Code, Codex and Antigravity. Nothing here comes from a real session: the shapes were
  * read from the apps' own files, and every word was written for these tests.
  */
 import { zstdCompressSync } from "node:zlib";
@@ -29,6 +29,8 @@ export type Step =
       /** The app called this exit status fine, and left the number out. */
       readonly fine?: boolean;
       readonly background?: boolean;
+      /** Antigravity: the app says later how the command ended that it left running. */
+      readonly later?: boolean;
       /** Who refused it, so that it never ran. */
       readonly refused?: "person" | "hook" | "rule" | "app";
     }
@@ -72,9 +74,11 @@ export const VERSIONS = [
 export type Version = (typeof VERSIONS)[number];
 
 export interface Story {
-  readonly app: "claude" | "codex";
+  readonly app: "claude" | "codex" | "antigravity";
   /** For Codex. The newest one when it is absent. */
   readonly version?: Version;
+  /** For Antigravity: where the session ran. In the app itself when it is absent. */
+  readonly place?: "app" | "cli" | "t3";
   readonly id: string;
   readonly folder: string;
   readonly title?: string;
@@ -925,8 +929,327 @@ function codexLines(story: Story): Array<string> {
   return lines;
 }
 
+/** How many tools the agent calls in one message at most. */
+const TOGETHER = 3;
+
+function antigravityLines(story: Story): Array<string> {
+  const next = clock(story);
+  const lines: Array<string> = [];
+  let index = 0;
+  let tasks = 0;
+  const put = (
+    timestamp: string,
+    [source, type, status]: readonly [string, string, string],
+    more: Json,
+    before: Json = {},
+  ) => {
+    lines.push(
+      JSON.stringify({
+        step_index: index,
+        source,
+        type,
+        status,
+        ...before,
+        created_at: seconds(timestamp),
+        ...more,
+      }),
+    );
+    index += 1;
+  };
+  const seconds = (timestamp: string) => `${timestamp.slice(0, 19)}Z`;
+  type Result = (timestamp: string) => void;
+  /** The message of the agent that isn't written yet, because more tools can come into it. */
+  let open:
+    | {
+        readonly time: string;
+        readonly text: Json;
+        readonly calls: Array<Json>;
+        readonly results: Array<Result>;
+      }
+    | undefined;
+  const flush = () => {
+    if (open === undefined) return;
+    const { time, text, calls, results } = open;
+    open = undefined;
+    put(time, ["MODEL", "PLANNER_RESPONSE", "DONE"], {
+      model: "model-3",
+      input_tokens: 900,
+      cache_read_tokens: 400,
+      output_tokens: 90,
+      ...text,
+      ...(calls.length === 0 ? {} : { tool_calls: calls }),
+    });
+    for (const result of results) result(next());
+  };
+  const reply = (time: string, text: Json) => {
+    flush();
+    open = { time, text, calls: [], results: [] };
+  };
+  const call = (time: string, name: string, args: Json, result: Result) => {
+    if (open === undefined || open.calls.length >= 1 + (index % TOGETHER))
+      reply(time, {});
+    open?.calls.push({ name, args });
+    open?.results.push(result);
+  };
+  const times = (timestamp: string) =>
+    `Created At: ${seconds(timestamp)}\nCompleted At: ${seconds(timestamp)}\n`;
+  const done = (timestamp: string, content: string, before: Json = {}) => {
+    put(
+      timestamp,
+      ["MODEL", "GENERIC", "DONE"],
+      { content: times(timestamp) + content },
+      before,
+    );
+  };
+  const wrong = (timestamp: string, error: string, status = "ERROR") => {
+    put(
+      timestamp,
+      ["MODEL", "GENERIC", status],
+      {
+        content: `${times(timestamp)}Encountered error in step execution: ${error}`,
+      },
+      { error },
+    );
+  };
+  /** The app's words about a command that has ended. */
+  const report = (prints: string, exit: number) =>
+    `Command exited with code ${String(exit)}.\n\n${prints === "" ? "No output from the command." : `Command output:\n${prints}`}`;
+  const SHORTENED = `The tool's output was truncated due to being too long. You can find the full output in a file at file:///home/ada/output.txt\n\nHere is a preview with the middle of the output truncated:\n`;
+  const system = (timestamp: string, sender: string, content: string) => {
+    put(timestamp, ["SYSTEM", "SYSTEM_MESSAGE", "DONE"], {
+      content: `The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=${seconds(timestamp)} sender=${sender} priority=MESSAGE_PRIORITY_HIGH content=${content}\n</SYSTEM_MESSAGE>`,
+    });
+  };
+  const runs = (
+    time: string,
+    step: Extract<Step, { readonly run: string }>,
+    wait = 5000,
+  ) => {
+    const { run, exit, refused, background, later } = step;
+    const prints = below(step.prints, step.complains ?? "");
+    const args = {
+      CommandLine: run,
+      WaitMsBeforeAsync: wait,
+      toolSummary: "Run it",
+    };
+    call(time, "run_command", args, (at) => {
+      if (refused === "app") {
+        wrong(at, "command line is missing", "INVALID");
+        return;
+      }
+      if (refused !== undefined) {
+        wrong(
+          at,
+          {
+            hook: "tool call denied by pre-tool hook: Not here",
+            rule: `permission check failed for command "${run}": Not here`,
+            person: `JSON hook "check_PreToolUse_0_0" failed: Not here`,
+          }[refused],
+        );
+        return;
+      }
+      if (background === true || later === true) {
+        tasks += 1;
+        const task = `${story.id}/task-${String(tasks)}`;
+        put(at, ["MODEL", "GENERIC", "RUNNING"], {
+          content: `Created At: ${seconds(at)}\nTool is running as a background task with task id: ${task}\nTask Description: ${run}\nTask logs are available at: file:///home/ada/${task}.log${tasks % 2 === 0 ? "" : `\nLog output:\n${step.prints}`}`,
+        });
+        if (later !== true) return;
+        const log = `\nLog: file:///home/ada/${task}.log`;
+        ends.push((when) => {
+          if (tasks % 2 === 0)
+            system(
+              when,
+              task,
+              `Background command is still running after 600s: ${run}`,
+            );
+          system(
+            when,
+            task,
+            exit === undefined
+              ? `Task id "${task}" was canceled with result:\nTool execution was canceled${log}`
+              : `Task id "${task}" finished with result:\n${tasks % 3 === 0 ? SHORTENED : ""}${tasks % 2 === 0 ? "" : "Duration: 12s\n"}${report(prints, exit)}${log}`,
+          );
+        });
+        return;
+      }
+      if (exit === undefined) {
+        // The step has its number, and the app was stopped before it wrote the line.
+        index += 1;
+        return;
+      }
+      const head = index % 4 === 0 ? SHORTENED + times(at) : "";
+      done(
+        at,
+        (index % 3 === 0 ? times(at) : "") + head + report(prints, exit),
+        index % 2 === 0 ? { exit_code: exit } : {},
+      );
+    });
+  };
+  /** The messages about commands that were left running. They come a little later. */
+  const ends: Array<Result> = [];
+  let isFirst = true;
+  for (const step of story.steps) {
+    const now = next();
+    if ("raw" in step) {
+      flush();
+      lines.push(step.raw);
+    } else if ("you" in step || "slash" in step) {
+      flush();
+      const text =
+        "you" in step
+          ? oneText(step.you)
+          : `${step.slash} ${step.args ?? ""}`.trim();
+      if (story.parent !== undefined && isFirst)
+        system(now, story.parent, text);
+      else {
+        // T3 Code puts its own words for the agent above those of the person.
+        const own =
+          story.place === "t3" && isFirst
+            ? `<t3_code_instructions>\nAsk in T3 Code.\n</t3_code_instructions>\n\n<user_request>\n${text}\n</user_request>`
+            : text;
+        put(now, ["USER_EXPLICIT", "USER_INPUT", "DONE"], {
+          content: `<USER_REQUEST>\n${own}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: ${now}.\n</ADDITIONAL_METADATA>`,
+        });
+      }
+      isFirst = false;
+    } else if ("agent" in step) reply(now, { content: step.agent });
+    else if ("plans" in step) reply(now, { content: step.plans });
+    else if ("thinks" in step) reply(now, { thinking: step.thinks });
+    else if ("asks" in step) {
+      call(
+        now,
+        "ask_question",
+        {
+          questions: [
+            {
+              question: step.asks,
+              options: step.options.map(([label, meaning]) =>
+                meaning === undefined ? label : `${label}: ${meaning}`,
+              ),
+              is_multi_select: false,
+            },
+            { question: "Anything else?", options: [], is_multi_select: false },
+          ],
+        },
+        (at) => {
+          done(
+            at,
+            `${index % 2 === 0 ? "Duration: 1m4s\n" : ""}A1: ${step.answer ?? "User Skipped"}\nA2: User Skipped`,
+          );
+        },
+      );
+    } else if ("run" in step) runs(now, step);
+    else if ("monitors" in step)
+      runs(now, { run: step.monitors, prints: "", background: true }, 0);
+    else if ("deletes" in step)
+      runs(now, { run: `rm ${step.deletes}`, prints: "", exit: 0 });
+    else if ("edits" in step) {
+      call(
+        now,
+        "edit_file",
+        { Path: step.edits, Target: "before", Replacement: step.to ?? "after" },
+        (at) => {
+          if (step.fails === true)
+            wrong(at, "target content not found in the file");
+          else done(at, `The following changes were made to: ${step.edits}`);
+        },
+      );
+      // The app has no tool that renames a file, so agents use a command.
+      if (step.renamed !== undefined)
+        runs(now, {
+          run: `mv ${step.edits} ${step.renamed}`,
+          prints: "",
+          exit: 0,
+        });
+    } else if ("writes" in step)
+      call(
+        now,
+        "write_file",
+        { Path: step.writes, Content: step.to ?? "new", Overwrite: true },
+        (at) => {
+          done(at, "Created file.");
+        },
+      );
+    else if ("reads" in step)
+      call(now, "read_file", { Path: step.reads, StartLine: 1 }, (at) => {
+        done(at, step.prints ?? "1: const a = 1");
+      });
+    else if ("views" in step)
+      call(now, "read_file", { Path: step.views, ImageOptions: {} }, (at) => {
+        if (step.fails === true) wrong(at, "file does not exist");
+        else done(at, "The image is attached.");
+      });
+    if (lines.length % 2 === 0)
+      for (const end of ends.splice(0)) {
+        flush();
+        end(next());
+      }
+  }
+  flush();
+  for (const end of ends.splice(0)) end(next());
+  return lines;
+}
+
+/** Antigravity's folders for each place where it runs. T3 Code has one for each account. */
+const ANTIGRAVITY = {
+  app: ".gemini/antigravity",
+  cli: ".gemini/antigravity-cli",
+  t3: `.t3/userdata/providers/antigravity/${"5e".repeat(32)}/antigravity-acp`,
+};
+
+/** The files that Antigravity keeps beside the log of this session, below the home folder. */
+export function besides(story: Story): Array<LogFile> {
+  if (story.app !== "antigravity") return [];
+  const root = ANTIGRAVITY[story.place ?? "app"];
+  const file = (path: string, text: string): LogFile => ({
+    path: `${root}/${path}`,
+    bytes: encoder.encode(text),
+  });
+  // Protocol Buffers writes a text like this.
+  const quoted = (text: string) =>
+    Array.from(encoder.encode(text), (byte) => {
+      const c = String.fromCharCode(byte);
+      if (c === "\n") return String.raw`\n`;
+      if (/["'\\]/.test(c)) return `\\${c}`;
+      return byte < 32 || byte > 126
+        ? `\\${byte.toString(8).padStart(3, "0")}`
+        : c;
+    }).join("");
+  return [
+    ...(story.title === undefined
+      ? []
+      : [
+          file(
+            `annotations/${story.id}.pbtxt`,
+            `title:"${quoted(story.title)}"\n`,
+          ),
+        ]),
+    // The short log has the arguments of each tool as text, with long ones cut.
+    file(
+      `brain/${story.id}/.system_generated/logs/transcript.jsonl`,
+      `${JSON.stringify({ step_index: 0, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "This is the short log, with deploy, pool and queue." })}\n`,
+    ),
+    ...(story.parent === undefined
+      ? []
+      : [
+          file(
+            `brain/${story.parent}/.system_generated/subagents/${story.id}.json`,
+            JSON.stringify({
+              conversationId: story.id,
+              subagentDescriptor: { typeName: "self", role: "Helper" },
+              state: "SUBAGENT_STATE_COMPLETED",
+              spawnStepIndex: 3,
+            }),
+          ),
+        ]),
+  ];
+}
+
 /** Where the app keeps the log of this session, below the home folder. */
 export function pathOf(story: Story): string {
+  if (story.app === "antigravity")
+    return `${ANTIGRAVITY[story.place ?? "app"]}/brain/${story.id}/.system_generated/logs/transcript_full.jsonl`;
   if (story.app === "claude") {
     const project = `.claude/projects/${story.folder.replace(/[^A-Za-z0-9]/g, "-")}`;
     return story.parent === undefined
@@ -941,7 +1264,11 @@ export function pathOf(story: Story): string {
 }
 
 export function render(story: Story): LogFile {
-  const lines = story.app === "claude" ? claudeLines(story) : codexLines(story);
+  const lines = {
+    claude: claudeLines,
+    codex: codexLines,
+    antigravity: antigravityLines,
+  }[story.app](story);
   const text = encoder.encode(lines.map((line) => `${line}\n`).join(""));
   return {
     path: pathOf(story),

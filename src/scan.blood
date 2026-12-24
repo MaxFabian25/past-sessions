@@ -106,8 +106,11 @@ fn one(
     mut room: past.reader.Room, mut mine: Tally,
 ) needs { std.sys.Fs } {
     let file = files[index]
+    // Nobody can say whether a log without a folder belongs to the project.
+    if !q.project.is_empty() && !file.app.names_folder() { return }
     let mark = q.mark()
     let s = State { log: past.entry.Log.new(!file.parent.is_empty()), hits: [], remarks: [], places: Map.new(), rows: [], waits: [] }
+    if file.app is .Antigravity { s.log.parent = file.parent.clone() }
     let read = try file.read(mut room) { bytes, line =>
         piece(bytes, line, index, file, q, mark, known, limit, mut s)
         !s.elsewhere
@@ -124,7 +127,7 @@ fn one(
     take(index, q, limit, mut s)
     if s.elsewhere { return }
     for r in move s.remarks { mine.remarks.push(r) }
-    // Nobody can say whether a log without a folder belongs to the project, so its notes count and its matches don't.
+    // The notes of a log that doesn't name its folder count, and its matches don't.
     if !q.project.is_empty() && s.log.folder.is_empty() { return }
     for row in move s.rows { s.hits.insert_top_k(row, limit, newer) }
     for hit in move s.hits { mine.hits.insert_top_k(hit, limit, newer) }
@@ -142,7 +145,7 @@ fn piece(
     let next = if mark.is_empty() { 0 } else { past.seek.find(bytes, 0, mark) }
     look_for_ends(bytes, 0, mut s)
     while at < n && !s.elsewhere {
-        let every = mark.is_empty() || line == 1 || s.every || s.log.folder.is_empty() || is_spread(q, file, s.log)
+        let every = mark.is_empty() || line == 1 || s.every || (s.log.folder.is_empty() && file.app.names_folder()) || is_spread(q, file, s.log)
         let place = if every { at } else { next }
         if !every { for w in s.waits { place = std.num.min(place, w.place) } }
         if place >= n { return }
@@ -216,13 +219,12 @@ fn row(
 }
 
 fn entries(line: [u8], number: u64, file: past.logs.File, want: past.entry.Want, known: Set<str>, mut log: past.entry.Log) fails { std.json.Bad } {
-    if file.app is .Codex { return past.codex.read(line, number, want, mut log)? }
-    if past.seek.find(line, 0, "\"forkedfrom\"") < line.len() && known.contains(past.claude.copied_from(line)?) {
+    if file.app is .Claude && past.seek.find(line, 0, "\"forkedfrom\"") < line.len() && known.contains(past.claude.copied_from(line)?) {
         // The person continued another session as this one, and that one's log has this line too.
         if log.folder.is_empty() { log.folder = past.json.text_in(std.json.Cursor.new(line), "cwd")? }
         return
     }
-    past.claude.read(line, number, want, mut log)?
+    past.record.read(file.app, line, number, want, mut log)?
 }
 
 /// Turns the entries that were found into matches.

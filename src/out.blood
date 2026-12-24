@@ -38,4 +38,14 @@ pub fn notes(all: Vec<str>) needs { std.sys.Stdio } {
     if all.len() > MOST_NOTES { note("and ${counted(all.len() - MOST_NOTES, "more note", "more notes")} like these") }
 }
 
+/// `a, b, or c`.
+pub fn either(all: Vec<str>) -> str {
+    let out = ""
+    for i in 0..all.len() {
+        if i > 0 { out.push(if i + 1 < all.len() { ", " } else if i == 1 { " or " } else { ", or " }) }
+        out.push(all[i])
+    }
+    out
+}
+
 pub fn counted(n: u64, one: str, more: str) -> str { if n == 1 { "1 $one" } else { "$n $more" } }

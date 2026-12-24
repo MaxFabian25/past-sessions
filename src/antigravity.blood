@@ -1,0 +1,236 @@
+/// Reads the records of Antigravity's transcripts, `brain/ID/.system_generated/logs/transcript_full.jsonl`.
+///
+/// Each record is a step with a number. A message of the agent lists the tools that it called, and the results are the
+/// steps after it: the first one is that of the first call. `docs/antigravity-logs.md` lists the forms.
+namespace past.antigravity
+
+/// Record types that hold nothing said, run or changed: the app's own errors, and its summary of what came before.
+const SILENT: [str; 2] = ["CHECKPOINT", "ERROR_MESSAGE"]
+
+/// The plain fields of a record. The list of tools is looked up when it is needed.
+struct Step {
+    kind: str = ""
+    time: str = ""
+    status: str = ""
+    index: i64 = -1
+    content: str = ""
+    error: str = ""
+    exit: Option<i64> = .None
+}
+
+fn step(line: std.json.Cursor) -> Step fails { std.json.Bad } {
+    let s = Step {}
+    let rest = line
+    // This goes through the whole line, so a line that was cut off fails here.
+    while rest.next_field()? is .Some(f) {
+        if f.key_eq("type") { s.kind = past.json.text(f.value)? }
+        else if f.key_eq("created_at") { s.time = past.json.text(f.value)? }
+        else if f.key_eq("status") { s.status = past.json.text(f.value)? }
+        else if f.key_eq("step_index") { s.index = (try f.value.as_i64()).ok() ?? -1 }
+        else if f.key_eq("content") { s.content = past.json.text(f.value)? }
+        else if f.key_eq("error") { s.error = past.json.text(f.value)? }
+        else if f.key_eq("exit_code") { s.exit = (try f.value.as_i64()).ok() }
+    }
+    s
+}
+
+/// What stands for the ID of a call, because the app gives it none. A search looks for this in the lines that follow.
+fn place(index: i64) -> str { "\"step_index\":$index" }
+
+/// What stands for the ID of a command that was left running. The messages about it come from `SESSION/task-7`.
+fn task(sender: str) -> str {
+    let at = (try sender.rfind("/")).ok() ?? return ""
+    "${sender[at + 1..]} priority="
+}
+
+/// Adds what `line` says to `log`.
+pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.Log) fails { std.json.Bad } {
+    let top = std.json.Cursor.new(line)
+    let s = step(top)?
+    if s.kind == "USER_INPUT" {
+        if want.said() { said(.You, typed(s.content), number, s.time, mut log) }
+    } else if s.kind == "SYSTEM_MESSAGE" {
+        // The app writes these for the agent. In a subagent's log, one of them is its task.
+        let (sender, text) = message(s.content)
+        if log.end(task(sender)) is .Some(p) { left(p, text, mut log) }
+        else if want.said() && log.subagent && sender == log.parent { said(.LeadAgent, text, number, s.time, mut log) }
+    } else if s.kind == "PLANNER_RESPONSE" {
+        if want.said() { said(.Agent, s.content.clone(), number, s.time, mut log) }
+        if s.index < 0 || s.index > std.i64.MAX / 2 { return }
+        if past.json.field(top, "tool_calls")? is .Some(calls) {
+            let next = s.index
+            past.json.each(calls) { call =>
+                next += 1
+                called(call, place(next), number, s.time, want, mut log)?
+            }?
+        }
+    } else if s.kind == "GENERIC" {
+        if want.said() { answered(s.content, number, s.time, mut log) }
+        if log.end(place(s.index)) is .Some(p) { ended(p, s, mut log) }
+    } else if !s.kind.is_empty() && !past.entry.is_among(s.kind, SILENT) {
+        log.strange.push(s.kind.clone())
+    }
+}
+
+fn said(role: past.entry.Role, move text: str, number: u64, time: str, mut log: past.entry.Log) {
+    if text.trim_view().is_empty() { return }
+    log.found.push(past.entry.Entry { line: number, time: time.clone(), what: .Said { role, text } })
+}
+
+/// The lines between the first `open` and the last `close`, both on lines of their own. All of `text` when it has no
+/// `open`, and up to its end when it has no `close`.
+fn inside(text: str, open: str, close: str) -> str {
+    let from = (text.find("$open\n") ?? return text.clone()) + open.len() + 1
+    let to = (try text.rfind("\n$close")).ok() ?? text.len()
+    if to < from { "" } else { text[from..to].clone() }
+}
+
+/// What the person typed. The app puts it between tags and writes the time and its settings below. T3 Code puts its own
+/// instructions for the agent above it.
+fn typed(content: str) -> str {
+    let own = if content.starts_with("<USER_REQUEST>") { inside(content, "<USER_REQUEST>", "</USER_REQUEST>") } else { content.clone() }
+    for name in ["t3_code_instructions", "t3_code_orchestration_instructions"] {
+        if !own.starts_with("<$name>") { continue }
+        let end = own.find("</$name>") ?? return own
+        return inside(own[end..].clone(), "<user_request>", "</user_request>")
+    }
+    own
+}
+
+/// Who sent the message that the app passes on in `content`, and its text. Both are empty when there is none.
+fn message(content: str) -> (str, str) {
+    let at = content.find("\n[Message] ") ?? return ("", "")
+    let from = (content.find_from(" content=", at) ?? return ("", "")) + 9
+    let to = (try content.rfind("\n</SYSTEM_MESSAGE>")).ok() ?? content.len()
+    (past.text.between(content[at..from], " sender=", " "), if to < from { "" } else { content[from..to].clone() })
+}
+
+/// One tool that the agent called. Its result comes in the step that `id` stands for.
+fn called(
+    call: std.json.Cursor, id: str, number: u64, time: str, want: past.entry.Want, mut log: past.entry.Log,
+) fails { std.json.Bad } {
+    let name = past.json.text_in(call, "name")?
+    let .Some(input) = past.json.field(call, "args")? else { return }
+    if name == "run_command" {
+        log.start(id, past.json.text_in(input, "CommandLine")?, number, time, want)
+        return
+    }
+    if want.said() && name == "ask_question" {
+        if past.json.field(input, "questions")? is .Some(questions) {
+            past.json.each(questions) { q =>
+                let text = past.json.text_in(q, "question")?
+                for option in past.json.texts_in(q, "options")? { past.text.Seam.Choice.add(mut text, option) }
+                said(.Agent, text, number, time, mut log)
+            }?
+        }
+    }
+    if !want.touched() { return }
+    let how: past.entry.How = match name {
+        "read_file" => .Read,
+        "edit_file" => .Changed,
+        "write_file" => .Created,
+        _ => return,
+    }
+    let file = past.json.text_in(input, "Path")?
+    log.wait(past.entry.Pending { id: id.clone(), line: number, time: time.clone(), what: [.Touched { file, how, command: "" }] })
+}
+
+/// Where the line at `at` ends, with its line break.
+fn line_end(text: str, at: u64) -> u64 { (text.find_from("\n", at) ?? return text.len()) + 1 }
+
+/// Where the lines end with which the app starts a result: when the step began and ended, sometimes twice.
+fn after_times(content: str, from: u64) -> u64 {
+    let at = from
+    while content[at..].starts_with("Created At: ") || content[at..].starts_with("Completed At: ") { at = line_end(content, at) }
+    at
+}
+
+/// The person's answers to the agent's questions. The result has a line such as `A1: Small` for each, and nothing else
+/// starts like that. An answer can have more lines.
+fn answered(content: str, number: u64, time: str, mut log: past.entry.Log) {
+    let at = after_times(content, 0)
+    if content[at..].starts_with("Duration: ") { at = line_end(content, at) }
+    let k: u64 = 1
+    while content[at..].starts_with("A$k: ") {
+        let from = at + "A$k: ".len()
+        k += 1
+        let end = content.find_from("\nA$k: ", from) ?? content.len()
+        if content[from..end] != "User Skipped" { said(.You, content[from..end].clone(), number, time, mut log) }
+        at = std.num.min(end + 1, content.len())
+    }
+}
+
+/// The end of a tool that the agent called.
+fn ended(p: past.entry.Pending, s: Step, mut log: past.entry.Log) {
+    let failed = s.status == "ERROR" || s.status == "INVALID" || s.status == "CANCELED"
+    for start in p.what {
+        if start is .Ran { command, .. } {
+            let (ending, output) = result(s)
+            // The app sends a message when a command ends that it left running.
+            let id = if ending.result is .Background { task(past.text.between(s.content, "with task id: ", "\n")) } else { "" }
+            let done = past.entry.Pending { id, line: p.line, time: p.time.clone(), what: [.Ran { command: command.clone(), ending, output }] }
+            if done.id.is_empty() { log.leave(done) } else { log.wait(done) }
+        } else if !failed {
+            log.found.push(past.entry.Entry { line: p.line, time: p.time.clone(), what: start.clone() })
+        }
+    }
+}
+
+/// A message about `p`, a command that was left running.
+fn left(p: past.entry.Pending, text: str, mut log: past.entry.Log) {
+    if !text.starts_with("Task id ") {
+        // It says that the command is still running.
+        log.wait(p.clone())
+        return
+    }
+    let end = (try text.rfind("\nLog: file:")).ok() ?? text.len()
+    let (ending, output) = report(text[..end].clone(), line_end(text[..end], 0), .None)
+    for start in p.what {
+        if start is .Ran { command, .. } {
+            log.found.push(past.entry.Entry { line: p.line, time: p.time.clone(), what: .Ran { command: command.clone(), ending, output: output.clone() } })
+        }
+    }
+}
+
+/// How the error of a command starts that never ran.
+const REFUSALS: [str; 3] = ["tool call denied by ", "permission check failed for ", "JSON hook "]
+
+/// How the command ended whose result is `s`, and what it printed.
+fn result(s: Step) -> (past.entry.Ending, str) {
+    let at = after_times(s.content, 0)
+    if s.status == "ERROR" || s.status == "INVALID" {
+        let refused = s.status == "INVALID"
+        for start in REFUSALS { if s.error.starts_with(start) { refused = true } }
+        return (past.entry.Ending.of(if refused { .Refused } else { .Failed }), s.content[at..].clone())
+    }
+    if s.content[at..].starts_with("Tool is running as a background task") {
+        return (past.entry.Ending.of(.Background), below(s.content, at, "\nLog output:\n"))
+    }
+    if s.status != "DONE" { return (past.entry.Ending.of(if s.status == "CANCELED" { .Ended } else { .Unknown }), "") }
+    report(s.content, at, s.exit)
+}
+
+/// How a command ended, and what it printed, from the app's words about it in `text` from `from` on.
+fn report(text: str, from: u64, exit: Option<i64>) -> (past.entry.Ending, str) {
+    let at = from
+    if text[at..].starts_with("The tool's output was truncated ") {
+        let mark = "with the middle of the output truncated:\n"
+        if (try text.find_from(mark, at)).ok() is .Some(head) { at = after_times(text, head + mark.len()) }
+    }
+    if text[at..].starts_with("Duration: ") { at = line_end(text, at) }
+    let mark = "Command exited with code "
+    if text[at..].starts_with(mark) {
+        // Without output, the app says that there is none.
+        let output = below(text, at, "\nCommand output:\n")
+        return match past.claude.leading_number(text[at + mark.len()..]) {
+            .Some(n) => (past.entry.Ending.with(n), output),
+            .None => (past.entry.Ending.of(.Ended), output),
+        }
+    }
+    (match exit { .Some(n) => past.entry.Ending.with(n), .None => past.entry.Ending.of(.Ended) }, text[at..].clone())
+}
+
+/// What stands in `text` below the first `mark` from `from` on, or empty.
+fn below(text: str, from: u64, mark: str) -> str {
+    text[(text.find_from(mark, from) ?? return "") + mark.len()..].clone()
+}

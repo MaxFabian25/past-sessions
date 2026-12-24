@@ -1,16 +1,18 @@
-/// Finds the logs of both apps, and what a session is called.
+/// Finds the logs of all apps, and what a session is called.
 namespace past.logs
 
 pub struct File {
     pub app: past.entry.App
     /// The ID in its name, such as `7c1e52d0-4b0e-4c55-9d0a-2f6f3d1f8a11`, or `agent-a51c0f3e` for a subagent of Claude.
     pub id: str
-    /// Claude: the session whose subagent wrote this log. Empty for a session of its own.
+    /// Claude and Antigravity: the session whose subagent wrote this log. Empty for a session of its own.
     pub parent: str
     pub path: str
     /// Codex packs a log with Zstandard some days after its last use.
     pub compressed: bool = false
     pub archived: bool = false
+    /// T3 Code ran this session.
+    pub in_t3: bool = false
     /// When it last changed, in nanoseconds since 1970.
     pub modified: i64 = 0
     pub size: u64 = 0
@@ -33,8 +35,10 @@ pub struct Found {
 
 fn home_of(variable: str, folder: str) -> str needs { std.sys.Env } {
     let set = std.sys.Env.var(variable) ?? ""
-    if set.is_empty() { std.path.join(std.sys.Env.var("HOME") ?? "/", folder) } else { set }
+    if set.is_empty() { in_home(folder) } else { set }
 }
+
+fn in_home(folder: str) -> str needs { std.sys.Env } { std.path.join(std.sys.Env.var("HOME") ?? "/", folder) }
 
 /// The names in `path`. A folder that doesn't exist has none.
 fn names_in(path: str, mut troubles: Vec<Trouble>) -> Vec<str> needs { std.sys.Fs } {
@@ -49,11 +53,16 @@ fn names_in(path: str, mut troubles: Vec<Trouble>) -> Vec<str> needs { std.sys.F
     out
 }
 
-/// Every log of both apps, in no particular order.
+/// Every log of all apps, in no particular order.
 pub fn all() -> Found needs { std.sys.Env, std.sys.Fs } {
     let claude = home_of("CLAUDE_CONFIG_DIR", ".claude")
     let codex = home_of("CODEX_HOME", ".codex")
-    let found = Found { files: [], troubles: [], roots: [claude.clone(), codex.clone()], names: Map.new() }
+    let t3 = home_of("T3CODE_HOME", ".t3")
+    // T3 Code gives Antigravity a folder of its own for each account, and names it to the agents that it starts.
+    let accounts = std.path.join(t3, "userdata/providers/antigravity")
+    let gemini = home_of("GEMINI_HOME", ".gemini")
+    if gemini.starts_with("$accounts/") { gemini = in_home(".gemini") }
+    let found = Found { files: [], troubles: [], roots: [claude.clone(), codex.clone(), gemini.clone(), t3], names: Map.new() }
     let projects = std.path.join(claude, "projects")
     for project in names_in(projects, mut found.troubles) {
         let folder = std.path.join(projects, project)
@@ -75,7 +84,31 @@ pub fn all() -> Found needs { std.sys.Env, std.sys.Fs } {
     }
     rollouts(std.path.join(codex, "archived_sessions"), true, mut found)
     found.names = codex_names(std.path.join(codex, "session_index.jsonl"))
+    antigravity(gemini, false, mut found)
+    for account in names_in(accounts, mut found.troubles) { antigravity(std.path.join(accounts, account), true, mut found) }
     found
+}
+
+/// What comes after the folder of a session of Antigravity, below `brain`.
+const TRANSCRIPT: str = ".system_generated/logs/transcript_full.jsonl"
+
+/// The app and its command line keep their sessions in folders of their own, such as `antigravity` and `antigravity-cli`.
+fn antigravity(home: str, in_t3: bool, mut found: Found) needs { std.sys.Fs } {
+    for name in names_in(home, mut found.troubles) {
+        if !name.starts_with("antigravity") { continue }
+        let brain = std.path.join(std.path.join(home, name), "brain")
+        let ids = names_in(brain, mut found.troubles)
+        let parents: Map<str, str> = Map.new()
+        for id in ids {
+            for child in names_in(std.path.join(std.path.join(brain, id), ".system_generated/subagents"), mut found.troubles) {
+                if child.ends_with(".json") { parents.insert(child[0..child.len() - 5].clone(), id.clone()) }
+            }
+        }
+        for id in ids {
+            let path = std.path.join(std.path.join(brain, id), TRANSCRIPT)
+            add(File { app: .Antigravity, id: id.clone(), parent: parents.lookup(id) ?? "", path, in_t3 }, mut found)
+        }
+    }
 }
 
 fn subagents(folder: str, parent: str, depth: u64, mut found: Found) needs { std.sys.Fs } {
@@ -167,7 +200,7 @@ fn name_in(line: [u8]) -> (str, str) fails { std.json.Bad } {
 /// The ID that the app itself knows the session by. A continued session of Codex can have a second log, whose name
 /// has both IDs.
 pub fn File.session(file: File) -> str {
-    if file.app is .Claude { return file.id.clone() }
+    if !(file.app is .Codex) { return file.id.clone() }
     match (try file.id.find("_")).ok() { .Some(at) => file.id[0..at].clone(), .None => file.id.clone() }
 }
 
@@ -206,7 +239,7 @@ pub fn Note.told(note: Note, path: str, line: u64) -> str {
 
 /// How much of an ID the results show at least. Codex starts its IDs with the time, so the first ones are alike.
 fn least_shown(file: File) -> u64 {
-    if file.app is .Codex { 13 } else if file.parent.is_empty() { 8 } else { 14 }
+    match file.app { .Codex => 13, .Claude if !file.parent.is_empty() => 14, _ => 8 }
 }
 
 /// The shortest start of each file's ID that no other file's ID has, in the order of `files`.
@@ -262,7 +295,8 @@ const TITLE: u64 = 70
 
 pub fn about(file: File, names: Map<str, str>, mut room: past.reader.Room) -> About needs { std.sys.Fs } {
     let out = About { parent: file.parent.clone(), subagent: !file.parent.is_empty(), troubles: [] }
-    let log = past.entry.Log.new(false)
+    let log = past.entry.Log.new(out.subagent)
+    if file.app is .Antigravity { log.parent = file.parent.clone() }
     let first = ""
     let title = Title {}
     let seen: u64 = 0
@@ -285,13 +319,13 @@ pub fn about(file: File, names: Map<str, str>, mut room: past.reader.Room) -> Ab
             }
             if file.app is .Claude { title_in(row, mut title) }
             log.found.clear()
-            let whole = if file.app is .Claude { try past.claude.read(row, number, .Said, mut log) } else { try past.codex.read(row, number, .Said, mut log) }
+            let whole = try past.record.read(file.app, row, number, .Said, mut log)
             if first.is_empty() && whole.is_ok() { first = first_message(log.found) }
             at = end + 1
             number += 1
         }
         seen += bytes.len()
-        seen < NEAR || (seen < 16 * NEAR && (log.folder.is_empty() || first.is_empty()))
+        seen < NEAR || (seen < 16 * NEAR && ((log.folder.is_empty() && file.app.names_folder()) || first.is_empty()))
     }
     out.folder = log.folder.clone()
     match read {
@@ -300,6 +334,7 @@ pub fn about(file: File, names: Map<str, str>, mut room: past.reader.Room) -> Ab
     }
     if file.app is .Claude && file.size > NEAR { title_at_end(file, mut title) }
     if file.app is .Codex { title.text = names.lookup(file.session()) ?? "" }
+    if file.app is .Antigravity { title.text = noted_title(file) }
     out.title = if title.text.is_empty() { past.text.head(past.text.clean(first, true), TITLE) } else { past.text.clean(title.text, true) }
     out
 }
@@ -330,6 +365,14 @@ fn title_at_end(file: File, mut title: Title) needs { std.sys.Fs } {
         title_in(all[at..end], mut title)
         at = end + 1
     }
+}
+
+/// The title that Antigravity keeps beside a session, in `annotations/ID.pbtxt`, such as `title:"Release 2.4"`.
+fn noted_title(file: File) -> str needs { std.sys.Fs } {
+    let root = file.path[0..file.path.len() - "/brain/${file.id}/$TRANSCRIPT".len()].clone()
+    let text = (try std.sys.Fs.read_text(std.path.join(std.path.join(root, "annotations"), "${file.id}.pbtxt"))).ok() ?? return ""
+    if !text.starts_with("title:\"") { return "" }
+    past.text.unescaped(text[7..])
 }
 
 /// Takes the title from `line` if it has one.
