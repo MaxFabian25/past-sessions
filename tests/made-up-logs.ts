@@ -31,6 +31,8 @@ export type Step =
       readonly background?: boolean;
       /** Antigravity: the app says later how the command ended that it left running. */
       readonly later?: boolean;
+      /** Antigravity: a line that only says that the command isn't done comes before its result. */
+      readonly waits?: boolean;
       /** Who refused it, so that it never ran. */
       readonly refused?: "person" | "hook" | "rule" | "app";
     }
@@ -47,13 +49,17 @@ export type Step =
       readonly renamed?: string;
       readonly fails?: boolean;
     }
-  | { readonly writes: string; readonly to?: string }
+  /** `adds`: Antigravity adds to a file that is there. */
+  | { readonly writes: string; readonly to?: string; readonly adds?: boolean }
   | { readonly deletes: string }
   | { readonly reads: string; readonly prints?: string }
   /** The agent looks at a picture. */
   | { readonly views: string; readonly fails?: boolean }
   /** The next steps happen in this folder. */
   | { readonly goes: string }
+  /** Antigravity: a message to another agent, and one from another agent. The other apps leave these out here. */
+  | { readonly sends: string; readonly receiver?: string }
+  | { readonly hears: string; readonly sender: string }
   /** A line that is put in the file as it is. */
   | { readonly raw: string };
 
@@ -247,6 +253,7 @@ function claudeLines(story: Story): Array<string> {
       sessionId: story.id,
     });
   for (const step of story.steps) {
+    if ("sends" in step || "hears" in step) continue;
     const now = next();
     if ("raw" in step) lines.push(step.raw);
     else if ("you" in step) {
@@ -824,6 +831,7 @@ function codexLines(story: Story): Array<string> {
   );
   turn(story.start);
   for (const step of story.steps) {
+    if ("sends" in step || "hears" in step) continue;
     const now = next();
     calls += 1;
     const id = `call_${story.id.slice(0, 8)}${String(calls).padStart(4, "0")}`;
@@ -1033,6 +1041,14 @@ function antigravityLines(story: Story): Array<string> {
       toolSummary: "Run it",
     };
     call(time, "run_command", args, (at) => {
+      if (step.waits === true) {
+        put(at, ["MODEL", "GENERIC", index % 2 === 0 ? "WAITING" : "RUNNING"], {
+          content:
+            index % 3 === 0 ? "" : `Created At: ${seconds(at)}\nNot done`,
+        });
+        // The result has the same number.
+        index -= 1;
+      }
       if (refused === "app") {
         wrong(at, "command line is missing", "INVALID");
         return;
@@ -1113,7 +1129,22 @@ function antigravityLines(story: Story): Array<string> {
         });
       }
       isFirst = false;
-    } else if ("agent" in step) reply(now, { content: step.agent });
+    } else if ("hears" in step) {
+      flush();
+      system(now, step.sender, step.hears);
+    } else if ("sends" in step)
+      call(
+        now,
+        "send_message",
+        {
+          Message: step.sends,
+          Recipient: step.receiver ?? story.parent ?? "someone",
+        },
+        (at) => {
+          done(at, "Message sent.");
+        },
+      );
+    else if ("agent" in step) reply(now, { content: step.agent });
     else if ("plans" in step) reply(now, { content: step.plans });
     else if ("thinks" in step) reply(now, { thinking: step.thinks });
     else if ("asks" in step) {
@@ -1166,7 +1197,11 @@ function antigravityLines(story: Story): Array<string> {
       call(
         now,
         "write_file",
-        { Path: step.writes, Content: step.to ?? "new", Overwrite: true },
+        {
+          Path: step.writes,
+          Content: step.to ?? "new",
+          ...(step.adds === true ? { Append: true } : { Overwrite: true }),
+        },
         (at) => {
           done(at, "Created file.");
         },

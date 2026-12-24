@@ -218,6 +218,7 @@ function steps(random: () => number, folder: string): Array<Step> {
       ...(end > 0.6 && end < 0.65 ? { fine: true } : {}),
       ...(end > 0.95 ? { background: true } : {}),
       ...(end > 0.05 && end < 0.2 ? { later: true } : {}),
+      ...(end > 0.15 && end < 0.3 ? { waits: true } : {}),
       ...(end > 0.88 && end < 0.95 ? { refused: pick(REFUSERS, "app") } : {}),
     };
   };
@@ -250,7 +251,9 @@ function steps(random: () => number, folder: string): Array<Step> {
     if (kind < 0.7) return { deletes: file() };
     if (kind < 0.78) return { edits: file(), renamed: file() };
     if (kind < 0.84) return { edits: file(), fails: true };
-    if (kind < 0.92) return { views: file(), fails: random() < 0.3 };
+    if (kind < 0.89) return { views: file(), fails: random() < 0.3 };
+    if (kind < 0.93) return { sends: phrase(9) };
+    if (kind < 0.96) return { hears: phrase(9), sender: "someone" };
     return { goes: pick([folder, `${folder}/src`, "/srv/elsewhere"], folder) };
   };
   return Array.from({ length: Math.floor(random() * 40) }, (): Step => {
@@ -262,7 +265,8 @@ function steps(random: () => number, folder: string): Array<Step> {
     if (kind < 0.45) return odd();
     if (kind < 0.67) return run();
     if (kind < 0.76) return { edits: file(), to: phrase(4) };
-    if (kind < 0.83) return { writes: file(), to: phrase(4) };
+    if (kind < 0.83)
+      return { writes: file(), to: phrase(4), adds: random() < 0.3 };
     if (kind < 0.9) return { reads: file(), prints: phrase(4) };
     if (kind < 0.94)
       return {
@@ -293,6 +297,10 @@ function steps(random: () => number, folder: string): Array<Step> {
           '{"type":"assistant","message":{"content":[{"type":"brand_new","text":"deploy"}]}}',
           '{"step_index":-4,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"deploy"}}]}',
           '{"type":"PLANNER_RESPONSE","content":"deploy","tool_calls":{"name":"run_command"}}',
+          // Numbers that other steps have too.
+          '{"step_index":5,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"deploy"}},{"name":"write_file","args":{"Path":"/home/ada/web/pool.ts"}}]}',
+          '{"step_index":6,"type":"GENERIC","status":"WAITING","content":"pool"}',
+          '{"step_index":7,"type":"GENERIC","status":"DONE","content":"Command exited with code 4."}',
           '{"step_index":"7","type":"GENERIC","status":"DONE","content":"A1: deploy\\nA2: pool"}',
           '{"step_index":9000,"type":"SYSTEM_MESSAGE","content":"\\n[Message] sender=x/task-1 priority=LOW content=Task id deploy"}',
           '{"step_index":9001,"type":"USER_INPUT","content":"<USER_REQUEST>\\ndeploy"}',

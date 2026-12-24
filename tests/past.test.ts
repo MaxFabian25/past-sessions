@@ -1566,6 +1566,80 @@ describe("Antigravity", () => {
     );
   });
 
+  test("a subagent's report is found once, in its own log, though the session that gets it has a copy", () => {
+    const child = "9b8c7d6e-4b0e-4c55-9d0a-2f6f7c1e52d1";
+    const report = "The cause is the uncached tokenizer step.";
+    const home = homeOf(
+      story(
+        [{ you: "Why is the build slow?" }, { hears: report, sender: child }],
+        agy,
+      ),
+      story([{ you: "Look at the build" }, { sends: report }], {
+        ...agy,
+        id: child,
+        parent: agy.id,
+      }),
+    );
+    const { stdout } = run(home, ["said", "tokenizer"]);
+    expect(last(stdout)).toBe("1 match in 1 of 1 session.");
+    expect(stdout).toContain(
+      `9b8c7d6e:2  2026-12-01 11:00  agent  ${report}\n`,
+    );
+  });
+
+  test("a file that was added to is changed, and one that was written is created", () => {
+    const home = homeOf(
+      story(
+        [{ writes: `${W}/a.md` }, { writes: `${W}/b.md`, adds: true }],
+        agy,
+      ),
+    );
+    const { stdout } = run(home, ["touched", `${W}/`]);
+    expect(stdout).toMatch(/ created +\S*a\.md\n/);
+    expect(stdout).toMatch(/ changed +\S*b\.md\n/);
+  });
+
+  test("a line that only says that a command isn't done doesn't hide its end", () => {
+    const steps = ["make a", "make b", "make c"].map((command, i) => ({
+      run: command,
+      prints: "",
+      exit: i,
+      waits: true,
+    }));
+    const { stdout } = run(homeOf(story(steps, agy)), ["ran", "make"]);
+    expect(stdout).toMatch(/ ok +make a\n/);
+    expect(stdout).toMatch(/ exit 1 +make b\n/);
+    expect(stdout).toMatch(/ exit 2 +make c\n/);
+  });
+
+  test("only the start of a title's file is read, and a pipe in its place holds nothing up", () => {
+    const { title: _, ...untitled } = story([{ you: "The pool" }], agy);
+    const home = homeOf(untitled);
+    const file = path.join(
+      home,
+      `.gemini/antigravity/annotations/${agy.id}.pbtxt`,
+    );
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const said = () => {
+      const { exitCode, stdout } = Bun.spawnSync([PROGRAM, "said", "pool"], {
+        env: { HOME: home },
+        timeout: 20_000,
+      });
+      return { exitCode, head: stdout.toString().split("\n")[0] ?? "" };
+    };
+    fs.writeFileSync(file, `title:"${"long ".repeat(100_000)}"\n`);
+    const { exitCode, head } = said();
+    expect(exitCode).toBe(0);
+    expect(head).toContain("Antigravity · long long");
+    expect(head.length).toBeLessThan(5000);
+    fs.rmSync(file);
+    expect(Bun.spawnSync(["mkfifo", file]).exitCode).toBe(0);
+    expect(said()).toEqual({
+      exitCode: 0,
+      head: "(unknown folder) · Antigravity · The pool",
+    });
+  }, 60_000);
+
   test("an agent that T3 Code started finds the same sessions", () => {
     const home = homeOf(
       story([{ you: "pool" }], { ...agy, place: "t3" }),
@@ -1640,6 +1714,43 @@ describe("Antigravity", () => {
       "1 match in 1 of 2 sessions.",
       "",
     ]);
+  });
+});
+
+describe("the folder that a session started in", () => {
+  const at = (cwd: string, text: string) =>
+    JSON.stringify({
+      type: "user",
+      timestamp: "2026-12-01T10:00:00.000Z",
+      cwd,
+      message: { role: "user", content: text },
+    });
+
+  test("is the first one in the log, also when a later line has the text and another folder", () => {
+    const lines = [
+      '{"type":"summary","summary":"Hello"}',
+      at("/home/ada/web", "hello"),
+      at("/home/ada/other", "the pool"),
+    ];
+    const home = homeWith([log(`${lines.join("\n")}\n`)]);
+    const found = (project: string) =>
+      run(home, ["said", "pool", "--project", project]).exitCode;
+    expect([found("web"), found("other")]).toEqual([0, 1]);
+  });
+
+  test("is found below a long start that doesn't name it", () => {
+    const long = JSON.stringify({
+      type: "file-history-snapshot",
+      snapshot: "x".repeat(60_000),
+    });
+    const lines = [
+      ...Array.from({ length: 10 }, () => long),
+      typed("the pool"),
+    ];
+    const home = homeWith([log(`${lines.join("\n")}\n`)]);
+    const { stdout } = run(home, ["sessions", "--project", "web"]);
+    expect(last(stdout)).toBe("1 session.");
+    expect(stdout).toContain("web · Claude Code · the pool\n");
   });
 });
 

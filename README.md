@@ -1,6 +1,6 @@
 # past-sessions
 
-`past` finds what Claude Code, Codex, or Antigravity said, ran, and changed in your past sessions. It reads the logs that these apps already keep on your computer. It is one program of 1.5 MB. There is no index to build and nothing else to install.
+`past` finds what Claude Code, Codex, or Antigravity said, ran, and changed in your past sessions. It reads the logs that these apps already keep on your computer. It reads Antigravity's from version 0.2.0 on. It is one program of 1.5 MB. There is no index to build and nothing else to install.
 
 ```console
 $ past ran deploy staging
@@ -64,7 +64,7 @@ payments-api · Claude Code · Keep the connection pool small
 
 ## Install
 
-Download the program for your computer from the [latest release](https://github.com/MaxFabian25/past-sessions/releases/latest).
+Download the program for your computer from the [latest release](https://github.com/MaxFabian25/past-sessions/releases/latest). Version 0.1.0 finds the sessions of Claude Code and Codex, and not those of Antigravity. Until 0.2.0 is there, you can [build the newer program yourself](#build-it-yourself).
 
 | Computer               | File                      |
 | ---------------------- | ------------------------- |
@@ -178,7 +178,7 @@ An older Codex log can also say `refused` about a command that had started, and 
 
 `past` reads the logs afresh each time, on up to 8 processor cores, and holds a small part of them in memory. Searching 1.8 GB of logs for a word took about 0.6 seconds and 20 MB of memory on a busy computer. It picks out the lines that can match before it reads them as JSON, and it unpacks the logs that Codex has packed.
 
-The apps may change their formats. When a line that may have your text is a record of a type that `past` doesn't know, or has a part of such a type, `past` names that line instead of leaving it out silently. New tools and attachments of Claude Code aren't named, because there are many and they seldom hold a message, a shell command, or a file.
+The apps may change their formats. When a line that may have your text is a record of a type that `past` doesn't know, or has a part of such a type, `past` names that line instead of leaving it out silently. New tools of Claude Code and Antigravity aren't named, and neither are new attachments of Claude Code, because there are many and they seldom hold a message, a shell command, or a file. If Antigravity gets a new tool for one of these, `past` misses it without a note.
 
 [docs/measurements.md](docs/measurements.md) has the times, the memory, and how the answers were checked. [docs/comparison.md](docs/comparison.md) compares `past` with eight other tools and with `rg`.
 

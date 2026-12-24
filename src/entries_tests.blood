@@ -443,6 +443,30 @@ test "Antigravity: a step without a number that can be counted from" {
     }
 }
 
+test "Antigravity: a number that comes again belongs to the last call that had it" {
+    assert antigravity([
+        "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"a\"}},{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"b\"}},{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"c\"}}]}",
+        "{\"step_index\":3,\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"d\"}}]}",
+        "{\"step_index\":4,\"type\":\"GENERIC\",\"status\":\"DONE\",\"content\":\"Command exited with code 1.\"}",
+    ])? == ["InCommand a", "InCommand b", "InCommand c", "ran c, Unknown, -, ", "InCommand d", "ran d, Failed, 1, ", "ran a, Unknown, -, ", "ran b, Unknown, -, "]
+}
+
+test "Antigravity: a result that is only a state comes before the end" {
+    for state in ["WAITING", "RUNNING"] {
+        assert antigravity([
+            "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"a\"}}]}",
+            "{\"step_index\":2,\"type\":\"GENERIC\",\"status\":\"$state\",\"content\":\"Created At: t\\nNot done\"}",
+            "{\"step_index\":2,\"type\":\"GENERIC\",\"status\":\"DONE\",\"content\":\"Command exited with code 1.\"}",
+        ])? == ["InCommand a", "ran a, Failed, 1, "]
+    }
+}
+
+test "Antigravity: a message to another agent" {
+    assert antigravity([
+        "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"send_message\",\"args\":{\"Recipient\":\"s\",\"Message\":\"It is\\nslow\"}},{\"name\":\"send_message\",\"args\":{\"Recipient\":\"s\"}}]}",
+    ])? == ["Agent It is\nslow"]
+}
+
 test "Antigravity: a message without a sender ends no command" {
     assert antigravity([
         "{\"step_index\":4,\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"a\"}}]}",

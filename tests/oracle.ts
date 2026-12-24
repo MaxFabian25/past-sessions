@@ -701,15 +701,33 @@ function antigravity(
     const step = json.get("step_index").number;
     if (step === undefined || step < 0) continue;
     for (const [k, call] of json.get("tool_calls").list.entries()) {
+      const number = step + 1 + k;
+      const later = all.slice(i + 1);
+      // A later call that has the number takes the results from there on.
+      const again = later.findIndex((r) => {
+        const from = r.json.get("step_index").number ?? -1;
+        return (
+          r.json.get("type").text === "PLANNER_RESPONSE" &&
+          from >= 0 &&
+          from < number &&
+          number <= from + r.json.get("tool_calls").list.length
+        );
+      });
       const name = call.get("name").text;
       const input = call.get("args");
-      const end = all
-        .slice(i + 1)
-        .find(
-          (r) =>
-            r.json.get("type").text === "GENERIC" &&
-            r.json.get("step_index").number === step + 1 + k,
-        );
+      const end = later.slice(0, again < 0 ? undefined : again).find(
+        (r) =>
+          r.json.get("type").text === "GENERIC" &&
+          r.json.get("step_index").number === number &&
+          // Only a state, and the result comes later.
+          !(
+            /^(RUNNING|WAITING)$/.test(r.json.get("status").text) &&
+            !untimed(r.json.get("content").text).startsWith(
+              "Tool is running as a background task",
+            )
+          ),
+      );
+      if (name === "send_message") say("agent", input.get("Message").text);
       if (name === "ask_question")
         for (const q of input.get("questions").list)
           say(
@@ -735,7 +753,15 @@ function antigravity(
         how !== undefined &&
         !/^(ERROR|INVALID|CANCELED)$/.test(end?.json.get("status").text ?? "")
       )
-        touches.push({ line, time, file: input.get("Path").text, how });
+        touches.push({
+          line,
+          time,
+          file: input.get("Path").text,
+          how:
+            name === "write_file" && input.get("Append").value === true
+              ? "changed"
+              : how,
+        });
     }
   }
   return { id, folder: "", messages, commands, touches };

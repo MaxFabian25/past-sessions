@@ -368,10 +368,21 @@ fn title_at_end(file: File, mut title: Title) needs { std.sys.Fs } {
     }
 }
 
+/// The first `most` bytes of a regular file. Anything else, such as a pipe that nobody writes to, has none.
+fn read_start(path: str, most: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlock)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let about = std.sys.Fs.stat_fd(fd)?
+    if !(about.kind is .File) { return "" }
+    let bytes = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, 0, std.num.min(about.len, most), mut bytes)?
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
 /// The title that Antigravity keeps beside a session, in `annotations/ID.pbtxt`, such as `title:"Release 2.4"`.
 fn noted_title(file: File) -> str needs { std.sys.Fs } {
     let root = file.path[0..file.path.len() - "/brain/${file.id}/$TRANSCRIPT".len()].clone()
-    let text = (try std.sys.Fs.read_text(std.path.join(std.path.join(root, "annotations"), "${file.id}.pbtxt"))).ok() ?? return ""
+    let text = (try read_start(std.path.join(std.path.join(root, "annotations"), "${file.id}.pbtxt"), 4096)).ok() ?? return ""
     if !text.starts_with("title:\"") { return "" }
     past.text.unescaped(text[7..])
 }

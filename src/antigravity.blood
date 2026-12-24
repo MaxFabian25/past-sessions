@@ -62,11 +62,14 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
             let next = s.index
             past.json.each(calls) { call =>
                 next += 1
+                // A number can come again. The result is that of the last call that had it.
+                if log.end(place(next)) is .Some(p) { log.leave(p) }
                 called(call, place(next), number, s.time, want, mut log)?
             }?
         }
     } else if s.kind == "GENERIC" {
         if want.said() { answered(s.content, number, s.time, mut log) }
+        if is_state(s) { return }
         if log.end(place(s.index)) is .Some(p) { ended(p, s, mut log) }
     } else if !s.kind.is_empty() && !past.entry.is_among(s.kind, SILENT) {
         log.strange.push(s.kind.clone())
@@ -125,11 +128,15 @@ fn called(
             }?
         }
     }
+    if want.said() && name == "send_message" {
+        // The one that receives it has a copy, which `read` leaves out.
+        said(.Agent, past.json.text_in(input, "Message")?, number, time, mut log)
+    }
     if !want.touched() { return }
     let how: past.entry.How = match name {
         "read_file" => .Read,
         "edit_file" => .Changed,
-        "write_file" => .Created,
+        "write_file" => if past.json.truth_in(input, "Append")? { .Changed } else { .Created },
         _ => return,
     }
     let file = past.json.text_in(input, "Path")?
@@ -159,6 +166,14 @@ fn answered(content: str, number: u64, time: str, mut log: past.entry.Log) {
         if content[from..end] != "User Skipped" { said(.You, content[from..end].clone(), number, time, mut log) }
         at = std.num.min(end + 1, content.len())
     }
+}
+
+/// How the app's words start about a command that it left running.
+const LEFT: str = "Tool is running as a background task"
+
+/// Whether `s` only says that the tool isn't done. Its result comes in a later line with the same number.
+fn is_state(s: Step) -> bool {
+    (s.status == "RUNNING" || s.status == "WAITING") && !s.content[after_times(s.content, 0)..].starts_with(LEFT)
 }
 
 /// The end of a tool that the agent called.
@@ -211,7 +226,7 @@ fn result(s: Step) -> (past.entry.Ending, str) {
         for start in REFUSALS { if s.error.starts_with(start) { refused = true } }
         return (past.entry.Ending.of(if refused { .Refused } else { .Failed }), s.content[at..].clone())
     }
-    if s.content[at..].starts_with("Tool is running as a background task") {
+    if s.content[at..].starts_with(LEFT) {
         return (past.entry.Ending.of(.Background), below(s.content, at, "\nLog output:\n"))
     }
     if s.status != "DONE" { return (past.entry.Ending.of(if s.status == "CANCELED" { .Ended } else { .Unknown }), "") }

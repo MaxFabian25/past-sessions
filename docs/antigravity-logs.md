@@ -1,6 +1,6 @@
 # The forms of Antigravity's logs
 
-Antigravity has no public source, and nothing describes its logs. The forms below were read from 3,215 real sessions on three computers, by counting the names of fields, their types, and the app's own words. The oldest of these sessions is from November 2026. What an older version wrote wasn't tried.
+`past` reads these logs from version 0.2.0 on. Antigravity has no public source, and nothing describes them. The forms below were read from 3,215 real sessions on three computers, by counting the names of fields, their types, and the app's own words. The oldest of these sessions is from November 2026. What an older version wrote wasn't tried.
 
 ## Where they are
 
@@ -41,22 +41,28 @@ T3 Code puts its own instructions for the agent into the person's first message,
 
 **A result has no ID of the call.** The result of the first tool in a message has the number after that message, the result of the second the next number, and so on. On one computer, 185,215 results show in their text which tool they come from, and 325 of them didn't fit the tool that this leads to. 317 of these belong to `schedule`, which runs another tool later, and the calls of the other 8 aren't in the log.
 
+- **A number can come again.** Then a result belongs to the last call that had the number before it. An earlier call whose result hadn't come yet has no end. That happened to 3 calls on the three computers.
+- **A first result can be only a state.** When its `status` is `RUNNING` or `WAITING` and its text doesn't say that the tool runs in the background, the result is in a later line with the same number. When none comes, the command is shown as `no end`.
+
 **A message of the app** starts its text with `[Message] timestamp=… sender=… priority=… content=`. `past` reads two kinds:
 
-- In a subagent's log, the one whose sender is the session that started it holds the task. It is shown as `lead agent`.
+- In a subagent's log, those whose sender is the session that started it hold the task, and what that session sent later. They are shown as `lead agent`.
 - One whose sender is `ID/task-7` tells about a command that was left running, as the next section says.
+
+**Agents write to each other with the tool `send_message`.** That is how a subagent reports what it found. `past` finds such a message in the log of the agent that sent it. The one that receives it has a copy in a `SYSTEM_MESSAGE`, which is left out, so a report is found once, in the subagent's log. Only what an agent sends to a subagent of its own is found in both logs: as `agent` in its own, and as `lead agent` in the subagent's.
 
 ## Tools
 
-| Tool           | Argument                         | What `past` makes of it                                                 |
-| -------------- | -------------------------------- | ----------------------------------------------------------------------- |
-| `run_command`  | `CommandLine`                    | A command                                                               |
-| `read_file`    | `Path`                           | A file that was read                                                    |
-| `edit_file`    | `Path`                           | A file that was changed                                                 |
-| `write_file`   | `Path`                           | A file that was created. The app says the same when it replaced one     |
-| `ask_question` | `questions[]` with their options | A message of the agent, and your answers from lines such as `A1: Small` |
+| Tool           | Argument                         | What `past` makes of it                                                                                 |
+| -------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `run_command`  | `CommandLine`                    | A command                                                                                               |
+| `read_file`    | `Path`                           | A file that was read                                                                                    |
+| `edit_file`    | `Path`                           | A file that was changed                                                                                 |
+| `write_file`   | `Path`, `Append`                 | A file that was created, or changed when `Append` is `true`. The app says the same when it replaced one |
+| `ask_question` | `questions[]` with their options | A message of the agent, and your answers from lines such as `A1: Small`                                 |
+| `send_message` | `Message`, `Recipient`           | A message of the agent                                                                                  |
 
-The paths are always whole ones.
+The paths are always whole ones. Other tools are left out, and `past` doesn't name them.
 
 ## How a command ended
 
