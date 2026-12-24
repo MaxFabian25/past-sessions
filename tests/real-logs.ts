@@ -1,6 +1,7 @@
 /**
  * Compares the program with the simple reader on the logs of a real home folder, and prints counts, never content:
- * `bun tests/real-logs.ts [HOME]`. Logs that changed in the last ten minutes are left out, so that both read the same.
+ * `bun tests/real-logs.ts [HOME] [MINUTES]`. Logs that changed in the last ten minutes, or in as many as you say, are
+ * left out, so that both read the same.
  */
 import * as fs from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -27,8 +28,8 @@ const QUESTIONS: ReadonlyArray<Question> = [
 ];
 
 /** The same logs under another home folder, as links, without those that are still being written. */
-function settled(home: string, to: string) {
-  const before = Date.now() - 600_000;
+function settled(home: string, to: string, minutes: number) {
+  const before = Date.now() - minutes * 60_000;
   const logs: Array<{ readonly link: string; readonly size: number }> = [];
   const add = (name: string) => {
     const about = fs.statSync(path.join(home, name), { throwIfNoEntry: false });
@@ -79,9 +80,10 @@ const isOther = ({
 }) => fs.statSync(link, { throwIfNoEntry: false })?.size !== size;
 
 const program = Effect.gen(function* () {
+  const [from = homedir(), minutes = "10"] = process.argv.slice(2);
   const home = fs.mkdtempSync(path.join(tmpdir(), "past-real-"));
   yield* Effect.gen(function* () {
-    const logs = settled(process.argv[2] ?? homedir(), home);
+    const logs = settled(from, home, Number(minutes));
     const bytes = logs.reduce((sum, { size }) => sum + size, 0);
     yield* Console.log(
       `${String(logs.length)} logs, ${(bytes / 1e6).toFixed(0)} MB`,
