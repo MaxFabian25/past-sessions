@@ -446,7 +446,7 @@ test "Antigravity: a step without a number that can be counted from" {
 test "Antigravity: a message without a sender ends no command" {
     assert antigravity([
         "{\"step_index\":4,\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"a\"}}]}",
-        "{\"step_index\":90,\"type\":\"SYSTEM_MESSAGE\",\"content\":\"Task id x\"}",
+        "{\"step_index\":90,\"type\":\"SYSTEM_MESSAGE\",\"content\":\"\\n[Message] priority=LOW content=Task id x finished with result:\\nCommand exited with code 9.\"}",
         "{\"step_index\":5,\"type\":\"GENERIC\",\"status\":\"DONE\",\"content\":\"Command exited with code 0.\"}",
     ])? == ["InCommand a", "ran a, Ok, 0, "]
 }

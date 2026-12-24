@@ -182,6 +182,7 @@ test "a text of Protocol Buffers" {
     assert unescaped("it\\'s \\\"big\\\"\\n\\t\\\\\" more") == "it's \"big\"\n\t\\"
     assert unescaped("\\303\\206r\\xc3\\xb8 \\0011\"") == "Ærø \u{1}1"
     assert unescaped("no end") == "no end"
+    assert unescaped("no end\\63") == "no end3"
     assert unescaped("a\\") == "a\\"
     assert unescaped("\\377") == ""
     assert unescaped("\\71\\18\\x4 \\x4z\\xc3\\xaf\\xc3\\x9f") == "9\u{1}8\u{4} \u{4}zïß"
