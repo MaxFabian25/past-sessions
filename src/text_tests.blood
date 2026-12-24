@@ -184,5 +184,6 @@ test "a text of Protocol Buffers" {
     assert unescaped("no end") == "no end"
     assert unescaped("a\\") == "a\\"
     assert unescaped("\\377") == ""
+    assert unescaped("\\71\\18\\x4 \\x4z\\xc3\\xaf\\xc3\\x9f") == "9\u{1}8\u{4} \u{4}zïß"
     assert unescaped("\"") == ""
 }

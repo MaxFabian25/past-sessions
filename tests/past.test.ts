@@ -1592,11 +1592,12 @@ describe("Antigravity", () => {
 
   test("--project leaves these sessions out, because their logs have no folder", () => {
     const home = homeOf(
-      story([{ you: "pool" }], agy),
+      story([{ you: "pool" }, { raw: '{"type":"NEW","content":"pool"}' }], agy),
       story([{ you: "pool" }]),
     );
-    const { stdout } = run(home, ["said", "pool", "--project", "web"]);
+    const { stdout, stderr } = run(home, ["said", "pool", "--project", "web"]);
     expect(last(stdout)).toBe("1 match in 1 of 1 session.");
+    expect(stderr).toBe("");
   });
 
   test("a new type of record is named", () => {
@@ -1712,6 +1713,14 @@ test("the examples in the README are what the program prints", () => {
       `${call}\n${run(home, args).stdout.replaceAll(home, "/home/ada")}`,
     ).toBe(`${call}\n${printed}`);
   }
+});
+
+test("the second log of a continued Codex session opens by the ID of the first", () => {
+  const first = "01a19c3e-77aa-7d10-8f52-6b1d0c9e4f20";
+  const id = `${first}_01a19c3f-77aa-7d10-8f52-6b1d0c9e4f21`;
+  const home = homeOf(story([{ you: "pool" }], { app: "codex", id }));
+  const { stdout } = run(home, ["said", "pool"]);
+  expect(/codex resume (\S+)/.exec(stdout)?.[1]).toBe(first);
 });
 
 test("sessions of Codex: subagents belong to the one that started them, and --project looks at the folder", () => {
