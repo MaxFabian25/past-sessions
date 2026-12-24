@@ -724,6 +724,20 @@ describe("what a person sees", () => {
     expect(last(run(home, ["sessions"]).stdout)).toBe("1 session.");
   });
 
+  test("a subagent keeps its title when the session that started it has none", () => {
+    const home = homeOf(
+      story([{ agent: "Hello" }], { title: "" }),
+      story([{ agent: "The pool is fine" }], {
+        id: "a51c0f3e9b",
+        title: "Its own",
+        parent: ID,
+      }),
+    );
+    expect(run(home, ["said", "pool"]).stdout).toContain(
+      "Claude Code · Its own (subagent)\n",
+    );
+  });
+
   test("a phrase is found where the program puts it together from fields", () => {
     const home = homeOf(
       story([

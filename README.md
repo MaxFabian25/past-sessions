@@ -172,11 +172,11 @@ Each line of `--json` has the fields below. Those that don't apply are left out.
 
 ## Reading the logs
 
-`past` reads the logs afresh each time, on up to 8 processor cores, and holds a small part of them in memory. Searching 1.6 GB of logs took about 0.3 seconds and 20 MB of memory. It picks out the lines that can match before it reads them as JSON, and it unpacks the logs that Codex has packed.
+`past` reads the logs afresh each time, on up to 8 processor cores, and holds a small part of them in memory. Searching 1.8 GB of logs for a word took about 0.6 seconds and 20 MB of memory on a busy computer. It picks out the lines that can match before it reads them as JSON, and it unpacks the logs that Codex has packed.
 
 Both apps may change their formats. When a line that may have your text is a record of a type that `past` doesn't know, or has a part of such a type, `past` names that line instead of leaving it out silently. New tools and attachments of Claude Code aren't named, because there are many and they seldom hold a message, a shell command, or a file.
 
-[docs/measurements.md](docs/measurements.md) has the times, the memory and how the answers were checked. [docs/comparison.md](docs/comparison.md) compares `past` with eight other tools and with `rg`.
+[docs/measurements.md](docs/measurements.md) has the times, the memory, and how the answers were checked. [docs/comparison.md](docs/comparison.md) compares `past` with eight other tools and with `rg`.
 
 ## Build it yourself
 

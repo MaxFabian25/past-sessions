@@ -1,62 +1,81 @@
 # Measurements
 
-Every number here comes from a run on 23 December 2026. The logs are those of one person who uses both apps for daily work, on three computers. Only counts, times, and sizes were printed.
+Every number here comes from a run on 23 or 24 December 2026. The program changed on 24 December, after a review, and the answers, damaged logs, and times were then measured again. The logs are those of one person who uses both apps for daily work, on three computers. Only counts, times, and sizes were printed.
 
 ## Right answers
 
-`tests/oracle.ts` is a second reader of the same logs. It was written from the README, reads whole files, parses every line, and has no shortcuts. Both got the same questions.
+`tests/oracle.ts` is a second reader of the same logs. It was written from the README and from Codex's public source, reads whole files, parses every line, and has no shortcuts. Both got the same questions.
 
 | Logs                                                                          | Questions | Matches | Differences |
 | ----------------------------------------------------------------------------- | --------- | ------- | ----------- |
-| Made-up logs with random content, 41 sets                                     | 4,510     | 35,136  | 0           |
-| Real logs on a Mac: 1,978 logs, 9,387 MB, from both apps                      | 13        | 475,931 | 0           |
-| Real logs on a laptop with Linux: 1,134 logs, 2,316 MB, from both apps        | 13        | 104,193 | 0           |
-| Real logs on a PC with Linux in WSL: 217 logs, 1,304 MB, all from Claude Code | 13        | 46,188  | 0           |
+| Made-up logs with random content, 41 sets                                     | 7,291     | 69,818  | 0           |
+| Real logs on a Mac: 2,031 logs, 9,815 MB, from both apps                      | 13        | 482,920 | 0           |
+| Real logs on a laptop with Linux: 1,152 logs, 2,425 MB, from both apps        | 13        | 109,038 | 0           |
+| Real logs on a PC with Linux in WSL: 248 logs, 1,312 MB, all from Claude Code | 13        | 48,954  | 0           |
+| Phrases cut from the messages, commands, outputs, and paths in the Mac's logs | 40        | 658,220 | 0           |
+| The same for the laptop's logs                                                | 78        | 100,495 | 0           |
+| The same for the PC's logs                                                    | 88        | 71,361  | 0           |
 
-For the real logs, the number of matches was compared, and the newest 1,000 of each question one by one. Logs that had changed in the last ten minutes were left out.
+For the real logs, the number of matches was compared, and the newest 1,000 of each question one by one. Logs that had changed in the last ten minutes were left out, or a copy was read.
 
-An earlier version differed in 3 of 550 questions on random logs. It took a relative path such as `../srv/pool.ts` for the whole path `/srv/pool.ts`. That was corrected before these runs.
+About a third of the questions on random logs are phrases cut from what the second reader found, so that they cross line breaks and the places where the program joins two fields. The first version of the program had no such questions. A review then found that it missed phrases across two fields, such as the two words of `/review pool`.
 
-The random logs hold lines that were cut off, unknown records, old and new formats of Codex, packed logs, subagents, sessions that were continued as new ones, letters outside ASCII, and terminal codes. `bun run test` compares eight sets each time. `bun tests/real-logs.ts` does the same with the logs of your computer and prints counts only.
+The random logs hold lines that were cut off, unknown records, eight versions of Codex's format, packed logs, subagents, sessions that were continued as new ones, letters outside ASCII, and terminal codes. `bun run test` compares eight sets each time. `bun tests/real-logs.ts` does the same with the logs of your computer and prints counts only.
+
+## The forms of Codex's logs
+
+The real logs are newer than most of the forms that `past` reads. All 1,563 Codex logs on the Mac and the laptop have the newest form, with `"history_mode":"paginated"`:
+
+| Version of Codex | Logs on the Mac | Logs on the laptop |
+| ---------------- | --------------- | ------------------ |
+| 0.167 to 0.176   | 0               | 97                 |
+| 0.177            | 136             | 34                 |
+| 0.178            | 19              | 26                 |
+| 0.179            | 315             | 29                 |
+| 0.180            | 797             | 110                |
+
+The older forms, from 0.62 on, were read only from made-up logs. [codex-logs.md](codex-logs.md) lists them, and says which release of Codex's source each was taken from.
 
 ## Damaged logs
 
-- **Random damage:** the program ran 7,408 times on logs with flipped, missing, repeated, and added bytes. It always ended by itself, with one of its three exit statuses.
-- **Memory errors:** a build with Clang's AddressSanitizer found none in 5,248 more runs. This matters because Blood's compiler accepts some programs that read or write memory they shouldn't.
-- **Races between threads:** a build with ThreadSanitizer found none in 376 runs.
+- **Random damage:** the program ran 3,575 times on logs with flipped, missing, repeated, and added bytes. It always ended by itself, with one of its three exit statuses.
+- **Memory errors:** a build with Clang's AddressSanitizer found none in 2,310 more runs. This matters because Blood's compiler accepts some programs that read or write memory they shouldn't.
+- **Races between threads:** a build with ThreadSanitizer found none in 376 runs. That was on 23 December, and the way the threads share their work hasn't changed since.
 
 ## Planted mistakes
 
-`scripts/mistakes.ts` puts one mistake at a time into a copy of the source, such as `<` for `<=` or `||` for `&&`, and runs all tests on the copy. 228 mistakes at random places were tried, in four sets with the seeds 1 to 4.
+`scripts/mistakes.ts` puts one mistake at a time into a copy of the source, such as `<` for `<=` or `||` for `&&`, and runs all tests on the copy. 228 mistakes at random places were tried on 23 December, in four sets with the seeds 1 to 4. On 24 December, 160 more went into the lines that had changed since, with the seeds 11 and 12.
 
-| Result                  | First run of each set | With the tests added since |
-| ----------------------- | --------------------- | -------------------------- |
-| Refused by the compiler | 45                    | 47                         |
-| Noticed by a test       | 136                   | 158                        |
-| Not noticed             | 47                    | 23                         |
+| Result                  | 228, first run | 228, with the tests added since | 160, first run | 160, with the tests added since |
+| ----------------------- | -------------- | ------------------------------- | -------------- | ------------------------------- |
+| Refused by the compiler | 45             | 47                              | 28             | 28                              |
+| Noticed by a test       | 136            | 158                             | 116            | 122                             |
+| Not noticed             | 47             | 23                              | 16             | 10                              |
 
-The first run says more about places that nobody has tried, because the later tests were written with its results at hand. The sets shifted a little when the source changed.
+The first runs say more about places that nobody has tried, because the later tests were written with their results at hand. The first four sets shifted a little when the source changed.
 
-The 23 were read one by one. 18 change no answer, only the way to it. The other 5 are small: a line break in the name of a folder would split a note (3), a space would be lost after a stray escape character (1), and a command of exactly 8,000 bytes would be marked as cut (1).
+Those that got past were read one by one. Of the 23, 18 change no answer, only the way to it. The other 5 are small: a line break in the name of a folder would split a note (3), a space would be lost after a stray escape character (1), and a command of exactly 8,000 bytes would be marked as cut (1). Of the 10, 8 change no answer, 1 was in a line that is gone, and 1 would let 65 commands of a log wait for their end at a time in place of 64.
 
 This work also found a fault in the program. A Codex record of an unknown type was skipped without a note when it had no `payload`. It is now named like the others.
 
 ## Times
 
-`bun scripts/measure.ts 15 deploy` ran the six commands in turn, 15 times, on the PC. It has 22 threads and 1,623 MB of logs. Other work kept it busy, with a load of 33 at the start and 48 at the end, so the times vary.
+`bun scripts/measure.ts 15 deploy` ran the six commands in turn, 15 times, on the PC. It has 22 threads and 1,820 MB of logs. Other work kept it busy, with a load of 55 at the start and 64 at the end, so the times vary.
 
 | Command                     | Median | Shortest to longest | Memory |
 | --------------------------- | ------ | ------------------- | ------ |
-| `past said deploy`          | 0.33 s | 0.24 s to 0.54 s    | 21 MB  |
-| `past ran deploy`           | 0.33 s | 0.22 s to 0.42 s    | 20 MB  |
-| `past ran --output deploy`  | 0.86 s | 0.72 s to 1.11 s    | 21 MB  |
-| `past touched package.json` | 0.28 s | 0.22 s to 0.45 s    | 20 MB  |
-| `rg -c -z -uu -F deploy`    | 0.23 s | 0.16 s to 0.62 s    | 45 MB  |
-| `rg -c -z -uu -F -i deploy` | 0.26 s | 0.20 s to 0.42 s    | 45 MB  |
+| `past said deploy`          | 0.59 s | 0.31 s to 1.00 s    | 20 MB  |
+| `past ran deploy`           | 0.49 s | 0.26 s to 1.14 s    | 20 MB  |
+| `past ran --output deploy`  | 1.60 s | 1.24 s to 2.98 s    | 20 MB  |
+| `past touched package.json` | 0.54 s | 0.23 s to 1.24 s    | 19 MB  |
+| `rg -c -z -uu -F deploy`    | 0.31 s | 0.19 s to 0.67 s    | 41 MB  |
+| `rg -c -z -uu -F -i deploy` | 0.44 s | 0.25 s to 0.81 s    | 41 MB  |
 
 `rg` counts lines here, and `past` also reads the matching lines as JSON and finds out how the commands ended. `--output` takes longer because the text can be in any result, so many more lines have to be read.
 
-On the Mac, an M3 Pro with 11 cores, three rounds of `past said`, `past ran`, and `past touched` took 3.3 s to 5.5 s for 9.4 GB. Its load was 19 to 23. On the laptop, which has a processor from 2015 with 4 threads, `past said deploy` took 2.9 s for 2.3 GB.
+A phrase takes longer than a word, because its words can stand in two fields of a line. The program looks for them one by one, and reads each line that has them all. `past said "connection pool"` took 0.62 s of processor time on 1,312 MB, and `past said "the user"`, whose words are in most lines, took 2.70 s. The version of 23 December, which missed some phrases, took 0.33 s and 1.31 s. The time on the clock is much shorter, because eight threads share the work.
+
+On the Mac, an M3 Pro with 11 cores, three rounds of `past said`, `past ran`, and `past touched` took 3.3 s to 5.5 s for 9.4 GB. Its load was 19 to 23. On the laptop, which has a processor from 2015 with 4 threads, `past said deploy` took 2.9 s for 2.3 GB. These were timed on 23 December. The version of 24 December takes about a tenth more processor time for one word.
 
 ## Other tools on the same logs
 
