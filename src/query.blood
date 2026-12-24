@@ -29,7 +29,7 @@ pub fn Place.new(typed: str, here: str) -> Place {
 /// Whether the log means this place by `file`, when the session's folder is `folder`.
 pub fn Place.is_file(p: Place, file: str, folder: str) -> bool {
     if file.is_empty() { return false }
-    let full = past.text.lower(std.path.normalize(if file.starts_with("/") { file.clone() } else { std.path.join(folder, file) }))
+    let full = past.text.lower(std.path.normalize(std.path.join(folder, file)))
     let folder_asked = p.path.ends_with("/")
     if p.whole { return if folder_asked { full.starts_with(p.path) } else { full == p.path } }
     let end = "/${p.path}"

@@ -1,6 +1,6 @@
 # past-sessions
 
-`past` finds what Claude Code or Codex said, ran, and changed in your past sessions. It reads the logs that both apps already keep on your computer. It is one program of 1.4 MB. There is no index to build and nothing else to install.
+`past` finds what Claude Code or Codex said, ran, and changed in your past sessions. It reads the logs that both apps already keep on your computer. It is one program of 1.5 MB. There is no index to build and nothing else to install.
 
 ```console
 $ past ran deploy staging
@@ -30,7 +30,7 @@ payments-api · Claude Code · Keep the connection pool small
 1 match in 1 of 4 sessions.
 ```
 
-**When did I run this, and did it fail?** `ran` searches the commands. `--failed` keeps the ones that failed, and `--output` also searches what the commands printed.
+**When did I run this, and did it fail?** `ran` searches the agent's commands, and those that you ran with `!`. `--failed` keeps the ones that failed, and `--output` also searches what the commands printed.
 
 ```console
 $ past ran --failed --output "timed out"
@@ -108,9 +108,9 @@ The Linux programs run on every x86-64 or ARM64 processor, with glibc 2.17 or la
 
 Upper and lower case count as the same. Every `TEXT` has to occur in the same message or command. Put quotes around words that belong together, such as `"connection pool"`.
 
-`FILE` can be a name (`pool.ts`), the end of a path (`src/pool.ts`) or a whole path. With a slash at the end, as in `src/payments/`, it stands for everything in that folder.
+`FILE` can be a name (`pool.ts`), the end of a path (`src/pool.ts`) or a whole path. With a slash at the end, as in `src/payments/`, it stands for everything in that folder. `./`, `..`, and a path that starts with `../` count from the folder that you are in.
 
-`SESSION` is the start of a session's ID, as the results show it.
+`SESSION` is the start of a session's ID, as the results show it, or the path of its log.
 
 | Option           | What it does                                                                              |
 | ---------------- | ----------------------------------------------------------------------------------------- |
@@ -118,10 +118,10 @@ Upper and lower case count as the same. Every `TEXT` has to occur in the same me
 | `--since WHEN`   | Only what happened since a date (`2026-12-01`) or in the last days or hours (`7d`, `12h`) |
 | `--limit N`      | Show the newest N matches, up to 1,000. The default is 20                                 |
 | `--json`         | One JSON object per line, for scripts and agents                                          |
-| `--failed`       | With `ran`: only commands that failed                                                     |
+| `--failed`       | With `ran`: only commands that failed, and not those that were refused                    |
 | `--output`       | With `ran`: also search what the commands printed. With `show`: print it                  |
 
-`past` ends with 0 when it found something and with 1 when it found nothing. It ends with 2 when the call was wrong, or when it found nothing and could not read all of the logs.
+`past` ends with 0 when it found something and with 1 when it found nothing. It ends with 2 when the call was wrong, when it could not write the results, or when it found nothing and could not read all of the logs.
 
 ### For agents
 
@@ -134,27 +134,37 @@ To find what was said, run, or changed in an earlier session, use `past said TEX
 
 Each line of `--json` has the fields below. Those that don't apply are left out.
 
-| Field                       | Meaning                                                                                                    |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `app`                       | `claude` or `codex`                                                                                        |
-| `session`, `line`           | The ID of the session or subagent, and the line in its log                                                 |
-| `parent`                    | For a subagent, the session that started it                                                                |
-| `project`, `title`          | The folder that the session started in, and its title                                                      |
-| `time`                      | When it happened, in UTC                                                                                   |
-| `role`                      | `you`, `agent`, or `lead agent` for the task that an agent gave a subagent                                 |
-| `text`                      | The message                                                                                                |
-| `command`, `result`, `exit` | The command, how it ended (`ok`, `failed`, `background`, `unknown`), and its exit status if the log has it |
-| `output`                    | The part of the output that matched. With `show`, all of it                                                |
-| `file`, `how`, `times`      | The file, what happened to it, and how often in that session                                               |
-| `cut`                       | `true` when a text or a command is longer than 8,000 bytes. Then only the part around the match is there   |
-| `log`                       | The log file                                                                                               |
-| `open`                      | The command that continues the session                                                                     |
+| Field                       | Meaning                                                                                                  |
+| --------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `app`                       | `claude` or `codex`                                                                                      |
+| `session`, `line`           | The ID of the session or subagent, and the line in its log                                               |
+| `parent`                    | For a subagent, the session that started it                                                              |
+| `project`, `title`          | The folder that the session started in, and its title                                                    |
+| `time`                      | When it happened, in UTC                                                                                 |
+| `role`                      | `you`, `agent`, or `lead agent` for the task that an agent gave a subagent                               |
+| `text`                      | The message                                                                                              |
+| `command`, `result`, `exit` | The command, how it ended, as in the next table, and its exit status if the log has it                   |
+| `output`                    | The part of the output that matched. With `show`, all of it                                              |
+| `file`, `how`, `times`      | The file, what happened to it, and how often in that session                                             |
+| `cut`                       | `true` when a text or a command is longer than 8,000 bytes. Then only the part around the match is there |
+| `log`                       | The log file                                                                                             |
+| `open`                      | The command that continues the session                                                                   |
+
+| `result`     | How the command ended                                                                 |
+| ------------ | ------------------------------------------------------------------------------------- |
+| `ok`         | It succeeded                                                                          |
+| `failed`     | It failed                                                                             |
+| `refused`    | It never ran, because you, a rule, a hook, or the app refused it                      |
+| `background` | It went on in the background, and the log doesn't say here how it ended               |
+| `ended`      | It ended, and the log doesn't say how, as with the commands that you ran with `!`     |
+| `unknown`    | The log has no end for it, for example because the app was stopped. Shown as `no end` |
 
 ## Limits
 
 - **Deleted sessions are gone.** Claude Code deletes its logs after 30 days, unless you set [`cleanupPeriodDays`](https://docs.claude.com/en/docs/claude-code/settings) to more.
 - **Thinking is left out.** `past` skips Claude's, and Codex encrypts its own.
 - **Some changed files are missing.** When a command changes a file without naming it, only the app can have noted that.
+- **Codex's logs from before version 0.62 weren't tried.** That is November 2025. [docs/codex-logs.md](docs/codex-logs.md) lists the forms since then, and what the older ones can't tell.
 - **Only Claude Code and Codex on this computer are searched.** For other agents, look at the tools in the [comparison](docs/comparison.md).
 - **A line of more than 16 MiB is skipped,** with a note.
 
@@ -164,7 +174,7 @@ Each line of `--json` has the fields below. Those that don't apply are left out.
 
 `past` reads the logs afresh each time, on up to 8 processor cores, and holds a small part of them in memory. Searching 1.6 GB of logs took about 0.3 seconds and 20 MB of memory. It picks out the lines that can match before it reads them as JSON, and it unpacks the logs that Codex has packed.
 
-Both apps may change their formats. When a line with your text has a form that `past` doesn't know, `past` names that line instead of leaving it out silently.
+Both apps may change their formats. When a line that may have your text is a record of a type that `past` doesn't know, or has a part of such a type, `past` names that line instead of leaving it out silently. New tools and attachments of Claude Code aren't named, because there are many and they seldom hold a message, a shell command, or a file.
 
 [docs/measurements.md](docs/measurements.md) has the times, the memory and how the answers were checked. [docs/comparison.md](docs/comparison.md) compares `past` with eight other tools and with `rg`.
 

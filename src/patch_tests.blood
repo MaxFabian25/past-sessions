@@ -18,5 +18,5 @@ test "a patch that changes a patch" {
 }
 
 test "spaces around a header, and the ends of lines from Windows" {
-    assert told("  *** Add File: a.ts  \n+x\n *** Delete File: b.ts\r\n*** Update File: c.ts\r\n@@") == ["How.Created a.ts", "How.Deleted b.ts", "How.Changed c.ts"]
+    assert told("  *** Add File: a.ts  \n+x\n *** Delete File: b.ts\r\n *** Update File: c.ts\r\n@@") == ["How.Created a.ts", "How.Deleted b.ts", "How.Changed c.ts"]
 }

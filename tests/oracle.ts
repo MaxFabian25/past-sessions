@@ -416,8 +416,7 @@ function codex(id: string, all: ReadonlyArray<Row>): Session {
   const items = meta.get("history_mode").text === "paginated";
   const startedBy = meta.get("source").get("subagent");
   const isSubagent =
-    startedBy.value !== undefined ||
-    !/^(-.*)?$/.test(meta.get("parent_thread_id").text);
+    startedBy.value !== undefined || meta.get("parent_thread_id").text !== "";
   const person = isSubagent ? "lead agent" : "you";
   const from = meta.get("subagent_history_start_ordinal").number ?? 0;
   const messages: Array<Message> = [];

@@ -57,7 +57,7 @@ export type Step =
 
 /**
  * Versions of Codex, one for each form that its logs had. `docs/codex-logs.md` says what each of them wrote and which
- * tags of its source that was read from.
+ * tags of its source that was read at.
  */
 export const VERSIONS = [
   "0.62",

@@ -41,12 +41,19 @@ pub fn card(found: past.logs.Found, index: u64, mut room: past.reader.Room) -> C
     let folder = if top.folder.is_empty() { about.folder.clone() } else { top.folder.clone() }
     // The parent's log can be gone already. Its ID is still the one to open.
     let id = past.text.pasted(if top.parent.is_empty() { file.session() } else { top.parent.clone() })
-    let resume = if file.app is .Claude { "claude --resume $id" } else { "codex resume $id" }
-    if file.archived { resume = "codex unarchive $id && $resume" }
+    // An ID that starts with a dash would be an option of the app.
+    let odd = id.starts_with("-")
+    let resume = match file.app {
+        .Claude => if odd { "claude --resume=$id" } else { "claude --resume $id" },
+        .Codex => {
+            let word = if odd { "-- $id" } else { id.clone() }
+            if file.archived { "codex unarchive $word && codex resume $word" } else { "codex resume $word" }
+        }
+    }
     let gone = !folder.is_empty() && (try std.sys.Fs.exists(folder)).ok() == .Some(false)
     Card {
         project: project_of(about.folder)
-        open: if folder.is_empty() { resume } else { "cd ${past.text.pasted(folder)} && $resume" }
+        open: if folder.is_empty() { resume } else { "cd ${if folder.starts_with("-") { "-- " } else { "" }}${past.text.pasted(folder)} && $resume" }
         gone
         about
     }

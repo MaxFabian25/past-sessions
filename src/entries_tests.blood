@@ -229,8 +229,6 @@ test "Codex: the session that started this one" {
     assert parent_of("{\"parent_thread_id\":\"a\",\"source\":{\"subagent\":{\"thread_spawn\":{\"parent_thread_id\":\"b\"}}}}")? == ("a", true)
     // Codex started this one itself, and doesn't say from where.
     assert parent_of("{\"source\":{\"subagent\":\"review\"}}")? == ("", true)
-    // In a command, this would be an option.
-    assert parent_of("{\"parent_thread_id\":\"--last\"}")? == ("", false)
 }
 
 test "Codex: messages in a newer log count once" {

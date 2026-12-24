@@ -15,14 +15,21 @@ Verify changes with `bun run verify`. The first run downloads the pinned compile
 | `src/reader.blood`                    | Gives a log in pieces of whole lines, in a fixed amount of memory           |
 | `src/scan.blood`, `src/seek.blood`    | Search all logs at once. Only lines that can match are read as JSON         |
 | `src/claude.blood`, `src/codex.blood` | Turn a line into messages, commands, and files                              |
+| `src/patch.blood`                     | Reads the files in a patch, for older logs of Codex                         |
+| `src/text.blood`                      | Finds and folds text, and makes it safe to print and to paste               |
 | `src/query.blood`                     | Decides whether one of those is a match                                     |
 | `src/print.blood`, `src/show.blood`   | The output                                                                  |
+| `src/out.blood`                       | Writes it, and the notes, and gives the exit status when that fails         |
 | `tests/oracle.ts`                     | A second, simple reader. Its answers have to be the same as the program's   |
 | `scripts/mistakes.ts`                 | Plants mistakes in copies of the source and names those that the tests miss |
 
 A change in what counts as a match goes into the README, the program and `tests/oracle.ts`. Write the last one from the README and not from the Blood code, because a copied mistake would go unnoticed.
 
-A new record type of either app goes into the list `SILENT` when it holds nothing new, or gets a case of its own. Until then, `past` names the line that has it.
+**Put fields together with `Seam.add` only.** A search looks for the words in the raw line before it reads the line, and there the fields are apart. `Needle.new` leaves out what a seam can have made, so a text that was put together in another way would be shown and never found.
+
+A new record type of either app goes into the list `SILENT` when it holds nothing new, or gets a case of its own. The parts of records have lists too: `BLOCKS` in `src/claude.blood`, and `EVENTS`, `ITEMS` and `RESPONSES` in `src/codex.blood`. Until then, `past` names the line that has it.
+
+When Codex's logs get a new form, add the version that wrote it to `VERSIONS` in `tests/made-up-logs.ts` and a row to [docs/codex-logs.md](docs/codex-logs.md).
 
 ## What the compiler doesn't tell you
 

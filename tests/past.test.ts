@@ -521,14 +521,35 @@ describe("what a person sees", () => {
     expect(open(homeOf(story([{ you: "pool" }], odd)), "said", "pool")).toEqual(
       [`open again: cd ${root} && codex resume 'x; rm -r y'`],
     );
-    // This ID would be an option of Codex.
+    // These would be options.
     expect(
       open(
         homeOf(story([{ you: "pool" }], { ...odd, parent: "--last" })),
         "said",
         "pool",
       ),
-    ).toEqual([`open again: cd ${root} && codex resume ${codex}`]);
+    ).toEqual([`open again: cd ${root} && codex resume -- --last`]);
+    expect(
+      open(homeWith([log(`${typed("pool")}\n`, "--help")]), "said", "pool"),
+    ).toEqual([
+      "open again: cd /home/ada/web && claude --resume=--help  (that folder is gone)",
+    ]);
+    expect(
+      open(
+        homeOf(
+          story([{ you: "pool" }], {
+            app: "codex",
+            id: "-x",
+            folder: "-P",
+            archived: true,
+          }),
+        ),
+        "said",
+        "pool",
+      ),
+    ).toEqual([
+      "open again: cd -- -P && codex unarchive -- -x && codex resume -- -x  (that folder is gone)",
+    ]);
     expect(
       open(
         homeOf(

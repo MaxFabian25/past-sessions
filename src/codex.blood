@@ -63,8 +63,6 @@ pub fn session(line: [u8]) -> Option<Session> fails { std.json.Bad } {
     if parent.is_empty() && started_by is .Some(by) && past.json.field(by, "thread_spawn")? is .Some(spawn) {
         parent = past.json.text_in(spawn, "parent_thread_id")?
     }
-    // It goes into a command that people paste, and there it would be an option.
-    if parent.starts_with("-") { parent = "" }
     .Some(Session {
         id: past.json.text_in(p, "id")?
         subagent: !parent.is_empty() || !(started_by is .None)
@@ -227,7 +225,7 @@ fn call(p: std.json.Cursor, number: u64, time: str, want: past.entry.Want, mut l
         if name == "apply_patch" {
             patched(id, input, number, time, want, mut log)
         } else if name == "exec" && (input.contains("exec_command") || input.contains("shell_command")) {
-            // Versions 0.144 to 0.157 keep a script's commands only in the script.
+            // An older log has the commands of a script only in the script.
             log.start(id, input, number, time, want)
         }
     } else if kind == "local_shell_call" {
@@ -274,7 +272,7 @@ fn function(
 }
 
 fn from_here(file: str, log: past.entry.Log) -> str {
-    if file.is_empty() || file.starts_with("/") { file.clone() } else { std.path.normalize(std.path.join(log.here, file)) }
+    if file.is_empty() { "" } else { std.path.normalize(std.path.join(log.here, file)) }
 }
 
 /// The files of a patch wait for its end, because a patch that doesn't fit changes nothing.
