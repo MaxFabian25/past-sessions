@@ -240,7 +240,7 @@ fn entries(line: [u8], number: u64, file: past.logs.File, want: past.entry.Want,
         if log.folder.is_empty() { log.folder = past.json.text_in(std.json.Cursor.new(line), "cwd")? }
         return
     }
-    // The same for OpenCode, whose copies say so.
+    // The same for OpenCode.
     if !file.origin.is_empty() && std.bytes.starts_with(line, past.database.COPIED) && known.contains(file.origin) { return }
     past.record.read(file.app, line, number, want, mut log)?
 }

@@ -73,7 +73,7 @@ const HOW = new Map([
 ]);
 
 /** Any JSON value, with every field allowed. A missing one is another `Any` that holds nothing. */
-class Any {
+export class Any {
   readonly value: unknown;
   constructor(value: unknown) {
     this.value = value;
@@ -794,7 +794,7 @@ function copied<A>(file: string, f: (db: Database) => A): A {
   }
 }
 
-const select = (db: Database, sql: string, ...values: Array<string>) =>
+const select = (db: Database, sql: string, ...values: Array<string | number>) =>
   db
     .query(sql)
     .all(...values)
@@ -830,6 +830,38 @@ function printedBy(text: string): string {
   return /^\(no output(, exit code 0)?\)$/.test(own) ? "" : own;
 }
 
+/** What the app noted about a call. Before version 2.0 this had another name. */
+const notesOf = (state: Any) =>
+  state.get("metadata").value === undefined
+    ? state.get("structured")
+    : state.get("metadata");
+
+/** What a person wrote when they refused a call. */
+function wordsOf(error: Any): string {
+  const why = error.text || error.get("message").text;
+  const [, words] =
+    /^The user rejected permission to use this specific tool call with the following feedback: ([^]*)$/.exec(
+      why,
+    ) ?? [];
+  if (words !== undefined) return words;
+  const isApps =
+    /^Permission denied: | needs approval, and nobody is present to give it$/.test(
+      why,
+    );
+  return error.get("type").text === "permission.rejected" && !isApps ? why : "";
+}
+
+/** The old name for each part of a patch that renames a file, and an empty text for each other part. */
+const renamed = (patch: string) =>
+  patch
+    .split(/^(?=\*\*\* (?:Add|Delete|Update) File: )/m)
+    .slice(1)
+    .map((part) => {
+      const [, from = "", to] =
+        /^\*\*\* Update File: (.*)\n\*\*\* Move to: (.*)/.exec(part) ?? [];
+      return to === undefined || to.trim() === from.trim() ? "" : from.trim();
+    });
+
 /** How a command ended that started. */
 function endedAs(
   about: Any,
@@ -850,7 +882,7 @@ function endedAs(
 function toolEnd(state: Any): ReturnType<typeof endedAs> & {
   readonly output: string;
 } {
-  const about = state.get("metadata");
+  const about = notesOf(state);
   const texts = state.get("content").list.map((c) => c.get("text").text);
   const text = [state.get("output").text, ...texts].find((t) => t !== "") ?? "";
   const error = state.get("error");
@@ -902,6 +934,8 @@ function laterEnd(
     from < 0
       ? ""
       : text.slice(from + head.length).replace(/(^|\n)<\/[^\n]*$/, "");
+  // The app says where the output ends, and older versions don't.
+  const length = about.get("outputLength").number;
   // The last paragraph can be the app's.
   const gap = inside.lastIndexOf("\n\n");
   const [before, rest] =
@@ -911,7 +945,11 @@ function laterEnd(
       rest,
     );
   const output = printedBy(
-    isApps && (gap >= 0 || !rest.includes("\n")) ? before : inside,
+    length !== undefined
+      ? inside.slice(0, length)
+      : isApps && (gap >= 0 || !rest.includes("\n"))
+        ? before
+        : inside,
   );
   if (state === "error" || state === "cancelled")
     return { result: state === "error" ? "failed" : "ended", output };
@@ -919,68 +957,112 @@ function laterEnd(
   return { result, ...(exit === undefined ? {} : { exit }), output };
 }
 
-/** A session of OpenCode. The number of a message is its place in the session. */
+/** The rows of a session's messages in their order: those of version 2, and those that only version 1 has. */
+function messagesOf(
+  db: Database,
+  id: string,
+  since: number,
+): Array<{ readonly row: Any; readonly isFirst: boolean }> {
+  const [hasSeq] = select(
+    db,
+    "SELECT 1 FROM pragma_table_info('session_message') WHERE name = 'seq'",
+  );
+  const out = !hasTable(db, "session_message")
+    ? []
+    : select(
+        db,
+        `SELECT * FROM session_message WHERE session_id = ? ORDER BY ${hasSeq === undefined ? "time_created, id" : "seq"}`,
+        id,
+      ).map((row) => ({ row, isFirst: false }));
+  if (!hasTable(db, "message")) return out;
+  const known = new Set(out.map(({ row }) => row.get("id").text));
+  const time = (row: Any) => row.get("time_created").number ?? 0;
+  for (const row of select(
+    db,
+    "SELECT * FROM message WHERE session_id = ? AND time_created >= ? ORDER BY time_created, id",
+    id,
+    since,
+  )) {
+    if (known.has(row.get("id").text)) continue;
+    // It comes before the first one of version 2 that is newer.
+    const next = out.findIndex((m) => !m.isFirst && time(m.row) > time(row));
+    out.splice(next < 0 ? out.length : next, 0, { row, isFirst: true });
+  }
+  return out;
+}
+
+/** A session of OpenCode. The number of a message is its place in the session. Messages of version 1 count from `since` on. */
 function opencode(
   db: Database,
   about: Any,
-  isFirst: boolean,
+  since: number,
   others: ReadonlySet<string>,
-): Session {
+): Session & { readonly changed: number } {
   const id = about.get("id").text;
   const origin = about.get("fork_session_id").text;
   const messages: Array<Message> = [];
   const commands: Array<Command> = [];
   const touches: Array<Touch> = [];
-  const isApart = !isFirst && hasTable(db, "session_part");
-  const all = select(
-    db,
-    isFirst
-      ? "SELECT * FROM message WHERE session_id = ? ORDER BY time_created, id"
-      : "SELECT * FROM session_message WHERE session_id = ? ORDER BY seq",
-    id,
-  )
-    .map((row, i) => {
-      const own = row.get("id").text;
+  const isApart = hasTable(db, "session_part");
+  const own = messagesOf(db, id, since);
+  const all = own
+    .map(({ row, isFirst }, i) => {
+      const message = row.get("id").text;
       const parts = isFirst
         ? select(
             db,
             "SELECT data FROM part WHERE message_id = ? ORDER BY id",
-            own,
+            message,
           )
         : isApart
           ? select(
               db,
               "SELECT data FROM session_part WHERE session_id = ? AND message_id = ? ORDER BY ordinal",
               id,
-              own,
+              message,
             )
           : [];
-      return { row, line: i + 1, parts: parts.map((p) => p.get("data").text) };
+      return {
+        row,
+        isFirst,
+        line: i + 1,
+        parts: parts.map((p) => p.get("data").text),
+      };
     })
-    // The copies are the first session's.
+    // The copies are the first session's, as long as it has the message itself.
     .filter(
-      ({ row }) =>
+      ({ row, isFirst }) =>
+        isFirst ||
         !others.has(origin) ||
-        !row.get("id").text.endsWith(`_${String(row.get("seq").number)}`),
+        !row.get("id").text.endsWith(`_${String(row.get("seq").number)}`) ||
+        select(
+          db,
+          "SELECT 1 FROM session_message WHERE session_id = ? AND seq = ? AND time_created = ?",
+          origin,
+          row.get("seq").number ?? 0,
+          row.get("time_created").number ?? 0,
+        ).length === 0,
     )
-    .flatMap(({ row, line, parts }) => {
+    .flatMap(({ row, isFirst, line, parts }) => {
       try {
         const data = new Any(JSON.parse(row.get("data").text || "null"));
         const kind = isFirst ? data.get("role").text : row.get("type").text;
-        const own =
+        const inside =
           isFirst || kind === "assistant"
             ? parts.map((p) => new Any(JSON.parse(p)))
             : [];
         const time = new Date(
           row.get("time_created").number ?? 0,
         ).toISOString();
-        return [{ line, kind, data, parts: own, time }];
+        // A summary of what came before, by version 1.
+        if (isFirst && data.get("summary").value === true) return [];
+        return [{ line, isFirst, kind, data, parts: inside, time }];
       } catch {
         // Damaged.
         return [];
       }
     });
-  for (const { line, kind, data, parts, time } of all) {
+  for (const { line, isFirst, kind, data, parts, time } of all) {
     const person =
       about.get("parent_id").text !== "" ||
       data.get("metadata").get("sessionOrigin").value !== undefined
@@ -1009,7 +1091,9 @@ function opencode(
     };
     const tool = (name: string, state: Any, at: string): void => {
       const input = state.get("input");
-      const notes = state.get("metadata");
+      const notes = notesOf(state);
+      const refusal = wordsOf(state.get("error"));
+      if (refusal !== "") say("you", refusal, at);
       const touch = (file: string, how: string) => {
         if (file !== "") touches.push({ line, time: at, file, how });
       };
@@ -1048,7 +1132,8 @@ function opencode(
           if (call.get("tool").text !== "execute")
             tool(call.get("tool").text, call, at);
       if (state.get("status").text !== "completed") return;
-      const files = notes.get("files").list.flatMap((f) => {
+      const renames = renamed(input.get("patchText").text);
+      const files = notes.get("files").list.flatMap((f, i, { length }) => {
         const [file = ""] = [f.get("file").text, f.get("filePath").text].filter(
           (t) => t !== "",
         );
@@ -1058,8 +1143,14 @@ function opencode(
           : what.startsWith("delete")
             ? "deleted"
             : "changed";
+        const before =
+          length === renames.length && f.get("movePath").text === ""
+            ? (renames[i] ?? "")
+            : "";
+        // Version 2 has the new name only. The old one is in the patch.
         return [
-          { file, how },
+          { file: before, how: "changed" },
+          { file, how: before === "" ? how : "created" },
           { file: f.get("movePath").text, how: "created" },
         ].filter((c) => c.file !== "");
       });
@@ -1113,7 +1204,8 @@ function opencode(
                 { running: "unknown", timeout: "failed" }[status] ?? "ended",
             }
           : { result: exit === 0 ? "ok" : "failed", exit }),
-        output: data.get("output").get("output").text,
+        output:
+          data.get("output").text || data.get("output").get("output").text,
       });
     }
     if (kind !== "assistant") continue;
@@ -1147,11 +1239,23 @@ function opencode(
     messages,
     commands,
     touches,
+    changed: Math.max(
+      ...[about, ...own.map(({ row }) => row)].map(
+        (row) => row.get("time_updated").number ?? 0,
+      ),
+    ),
   };
 }
 
+type Kept = ReturnType<typeof opencode> & { readonly since: number };
+
 /** The sessions of a database of OpenCode. One that is in the tables of both versions counts once. */
-function opencodeIn(db: Database, f: (session: Session) => void): void {
+function opencodeIn(db: Database): Array<Kept> {
+  // When version 2 began to take the sessions of version 1 over.
+  const [start] = hasTable(db, "kv")
+    ? select(db, "SELECT * FROM kv WHERE key = 'migration.v1-v2'")
+    : [];
+  const since = start?.get("time_created").number ?? 0;
   const news = hasTable(db, "session_v2")
     ? select(db, "SELECT * FROM session_v2")
     : [];
@@ -1162,8 +1266,32 @@ function opencodeIn(db: Database, f: (session: Session) => void): void {
       )
     : [];
   for (const row of olds) ids.add(row.get("id").text);
-  for (const row of news) f(opencode(db, row, false, ids));
-  for (const row of olds) f(opencode(db, row, true, ids));
+  return [
+    ...news.map((row) => ({ ...opencode(db, row, since, ids), since })),
+    ...olds.map((row) => ({ ...opencode(db, row, 0, ids), since: 0 })),
+  ];
+}
+
+/** The sessions of all databases. Version 2 took those of its beta over from another database, which is still there. */
+function opencodes(folder: string): Array<Kept> {
+  if (!fs.existsSync(folder)) return [];
+  const all = fs
+    .readdirSync(folder)
+    .filter((name) => /^opencode(-.*)?\.db$/.test(name))
+    .toSorted()
+    .toReversed()
+    .flatMap((name) => copied(path.join(folder, name), opencodeIn));
+  return all.filter((session, i) => {
+    const same = all.filter((other) => other.id === session.id);
+    const newest = Math.max(...same.map((other) => other.changed));
+    const first = same.find((other) => other.changed === newest);
+    if (first === undefined || all.indexOf(first) === i) return true;
+    // An older one only counts when it went on after that.
+    return (
+      session.changed !== newest &&
+      session.changed > Math.max(session.since, first.since)
+    );
+  });
 }
 
 const STATUS = new Map([
@@ -1301,13 +1429,7 @@ export function readEach(home: string, f: (session: Session) => void): void {
         );
     }
   }
-  const databases = path.join(home, OPENCODE);
-  if (fs.existsSync(databases))
-    for (const name of fs.readdirSync(databases))
-      if (/^opencode(-.*)?\.db$/.test(name))
-        copied(path.join(databases, name), (db) => {
-          opencodeIn(db, f);
-        });
+  for (const session of opencodes(path.join(home, OPENCODE))) f(session);
 }
 
 /** Where OpenCode keeps its databases. */

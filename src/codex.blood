@@ -285,7 +285,7 @@ fn from_here(file: str, log: past.entry.Log) -> str {
 fn patched(id: str, patch: str, number: u64, time: str, want: past.entry.Want, mut log: past.entry.Log) {
     if !want.touched() { return }
     let files: Vec<past.entry.What> = []
-    for c in past.patch.changes(patch) { files.push(.Touched { file: from_here(c.file, log), how: c.how, command: "" }) }
+    for (file, how) in past.patch.by_file(past.patch.changes(patch)) { files.push(.Touched { file: from_here(file, log), how, command: "" }) }
     log.wait(past.entry.Pending { id: id.clone(), line: number, time: time.clone(), what: files })
 }
 

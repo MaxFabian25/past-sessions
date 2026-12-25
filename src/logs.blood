@@ -16,11 +16,11 @@ pub struct File {
     pub in_t3: bool = false
     /// Antigravity and OpenCode: the folder that the session started in, or empty when nothing names it.
     pub folder: str = ""
-    /// OpenCode: the title, the session that this one goes on from with copies of its messages, and whether version 1 of
-    /// the app wrote it.
+    /// OpenCode: the title, the session that this one goes on from with copies of its messages, and the time from which on
+    /// the messages of version 1 count, in milliseconds since 1970.
     pub title: str = ""
     pub origin: str = ""
-    pub first: bool = false
+    pub since: i64 = 0
     /// When it last changed, in nanoseconds since 1970.
     pub modified: i64 = 0
     pub size: u64 = 0
@@ -97,21 +97,40 @@ pub fn all() -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     antigravity(gemini, false, mut db, mut found)
     for account in names_in(accounts, mut found.troubles) { antigravity(std.path.join(accounts, account), true, mut db, mut found) }
     let set = std.sys.Env.var("OPENCODE_DB") ?? ""
-    if !set.is_empty() { opencode_sessions(std.path.join(opencode, set), mut db, mut found) }
+    let sessions: Vec<File> = []
+    if !set.is_empty() { opencode_sessions(std.path.join(opencode, set), mut db, mut sessions, mut found.troubles) }
     else {
         // Versions of the app that people try before a release have databases of their own, such as `opencode-pr-12.db`.
         for name in names_in(opencode, mut found.troubles) {
-            if name == "opencode.db" || (name.starts_with("opencode-") && name.ends_with(".db")) { opencode_sessions(std.path.join(opencode, name), mut db, mut found) }
+            if name == "opencode.db" || (name.starts_with("opencode-") && name.ends_with(".db")) { opencode_sessions(std.path.join(opencode, name), mut db, mut sessions, mut found.troubles) }
         }
     }
+    found.files.append_move(without_copies(move sessions))
     found
 }
 
 /// Whether there is a database at `path`. Most people don't have all of the apps.
 fn is_there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.exists(path)).ok() ?? true }
 
+/// `all` without the sessions that another database has, too, and as new. Version 2 takes the sessions of its own beta over
+/// from `opencode-next.db` and leaves that database there. When both went on after that, both count.
+fn without_copies(move all: Vec<File>) -> Vec<File> {
+    // The newest of the same session comes first, and `opencode.db` before the others.
+    all.sort_by { a, b => if a.id != b.id { a.id.cmp(b.id) } else if a.modified != b.modified { b.modified.cmp(a.modified) } else { b.path.cmp(a.path) } }
+    let out: Vec<File> = []
+    let newest: u64 = 0
+    for file in move all {
+        if out.is_empty() || out[newest].id != file.id { newest = out.len() } else {
+            let taken = std.num.max(file.since, out[newest].since)
+            if file.modified == out[newest].modified || file.modified / 1_000_000 <= taken { continue }
+        }
+        out.push(file)
+    }
+    out
+}
+
 /// The sessions in a database of OpenCode.
-fn opencode_sessions(path: str, mut db: past.sqlite.Database, mut found: Found) needs { std.sys.Fs, std.sys.Clock } {
+fn opencode_sessions(path: str, mut db: past.sqlite.Database, mut out: Vec<File>, mut troubles: Vec<Trouble>) needs { std.sys.Fs, std.sys.Clock } {
     if !is_there(path) { return }
     try {
         let all = past.database.sessions(path, mut db)?
@@ -121,12 +140,12 @@ fn opencode_sessions(path: str, mut db: past.sqlite.Database, mut found: Found) 
             let modified = std.num.max(0, std.num.min(s.changed, past.when.LAST)) * 1_000_000
             // The app of version 1 gives each session such a title, until its model finds one.
             let untitled = s.title.starts_with("New session - ") || s.title.starts_with("Child session - ")
-            found.files.push(File {
+            out.push(File {
                 app: .OpenCode, id: s.id.clone(), parent: s.parent.clone(), path: path.clone(), folder: s.folder.clone(), origin: s.origin.clone()
-                title: if untitled { "" } else { s.title.clone() }, first: s.first, modified, size
+                title: if untitled { "" } else { s.title.clone() }, since: s.since, modified, size
             })
         }
-    } catch { problem => found.troubles.push(Trouble { path: path.clone(), why: problem.message() }) }
+    } catch { problem => troubles.push(Trouble { path: path.clone(), why: problem.message() }) }
 }
 
 /// What comes after the folder of a session of Antigravity, below `brain`.

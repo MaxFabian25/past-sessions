@@ -1,6 +1,7 @@
 /**
  * Made-up databases in the forms of OpenCode and Antigravity, beside the logs of `made-up-logs.ts`. The tables are those of
- * the apps, and every row was written for these tests.
+ * the apps, and every row was written for these tests. `opencode-rows.json` has rows that OpenCode itself wrote, and
+ * `recorded.test.ts` checks that the forms here are the same.
  */
 import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
@@ -64,7 +65,12 @@ const SECOND = [
   `CREATE INDEX \`session_message_time_created_idx\` ON \`session_message\` (\`time_created\`)`,
   // The app has a table for searching, too, and triggers that fill it.
   `CREATE VIEW session_search_source AS SELECT id, title FROM session_v2`,
-  `CREATE TABLE \`kv\` (\`key\` text PRIMARY KEY, \`value\` text)`,
+  `CREATE TABLE \`kv\` (
+    \`key\` text PRIMARY KEY,
+    \`value\` text NOT NULL,
+    \`time_created\` integer NOT NULL,
+    \`time_updated\` integer NOT NULL
+  )`,
 ];
 /** Newer ones of version 2 have this table, too. */
 const PARTS = [
@@ -249,10 +255,23 @@ function secondRows(story: Story): Array<Row> {
   const file = (name: string, status: string) => ({
     file: name,
     patch: "@@ -1 +1 @@\n-deploy\n+pool\n",
+    status,
     additions: 1,
     deletions: 1,
-    status,
   });
+  /** A patch with one part. The app notes one file for it, and of a renamed one the new name only. */
+  const patched = (at: number, part: string, noted?: Json) => {
+    tool(
+      at,
+      "patch",
+      done(
+        { patchText: `*** Begin Patch\n${part}\n*** End Patch` },
+        noted === undefined ? {} : { files: [noted] },
+        "Success. Updated the following files:\nM a",
+      ),
+      true,
+    );
+  };
   /** The messages about commands that went on in the background. They come a little later. */
   const ends: Array<(at: number) => void> = [];
   const runs = (at: number, step: Shell) => {
@@ -263,7 +282,18 @@ function secondRows(story: Story): Array<Row> {
       .join("\n");
     const printed = prints === "" ? "(no output)" : prints;
     if (refused !== undefined) {
-      tool(at, "shell", wrong(REASONS[refused], input));
+      // A person can say why, and then their words are the whole message.
+      const isTold = refused === "person" && prints !== "";
+      tool(
+        at,
+        "shell",
+        wrong(
+          isTold
+            ? { type: "permission.rejected", message: prints }
+            : REASONS[refused],
+          input,
+        ),
+      );
       return;
     }
     if (step.background === true || step.later === true) {
@@ -281,7 +311,8 @@ function secondRows(story: Story): Array<Row> {
       );
       if (step.later !== true) return;
       ends.push((when) => {
-        const isOld = rows.length % 2 === 0;
+        const isOld = rows.length % 3 === 0;
+        const isNew = rows.length % 3 === 1;
         const state = exit === undefined ? "cancelled" : "completed";
         const notice =
           exit === undefined
@@ -304,7 +335,15 @@ function secondRows(story: Story): Array<Row> {
             source: "shell",
             shellID,
             state,
-            ...(exit === undefined ? {} : { truncated: false, exit }),
+            ...(exit === undefined
+              ? {}
+              : {
+                  truncated: false,
+                  exit,
+                  ...(isNew
+                    ? { jobID: shellID, outputLength: printed.length }
+                    : {}),
+                }),
           },
         });
       });
@@ -444,15 +483,10 @@ function secondRows(story: Story): Array<Row> {
           done({ method: "unlink", path: step.deletes }, {}, "a"),
         );
       else
-        tool(
+        patched(
           at,
-          "patch",
-          done(
-            { patchText: `*** Delete File: ${step.deletes}` },
-            { files: [file(step.deletes, "deleted")] },
-            `D ${step.deletes}`,
-          ),
-          true,
+          `*** Delete File: ${step.deletes}`,
+          file(step.deletes, "deleted"),
         );
     } else if ("edits" in step) {
       const input = {
@@ -473,29 +507,11 @@ function secondRows(story: Story): Array<Row> {
           done(input, { files: [file(step.edits, "modified")] }, "Edited"),
         );
       if (step.renamed !== undefined)
-        tool(
+        patched(
           at,
-          "patch",
-          // Without the list of files, the patch itself has to do.
-          calls % 2 === 0
-            ? done(
-                {
-                  patchText: `*** Begin Patch\n*** Update File: ${step.edits}\n*** Move to: ${step.renamed}\n@@\n-a\n+b\n*** End Patch`,
-                },
-                {},
-                "M",
-              )
-            : done(
-                { patchText: "*** Begin Patch\n*** End Patch" },
-                {
-                  files: [
-                    file(step.edits, "deleted"),
-                    file(step.renamed, "added"),
-                  ],
-                },
-                "D",
-              ),
-          true,
+          `*** Update File: ${step.edits}\n*** Move to: ${step.renamed}\n@@\n-a\n+b`,
+          // A call inside a program can lack the list of files, and then the patch itself has to do.
+          calls % 2 === 0 ? undefined : file(step.renamed, "modified"),
         );
     } else if ("writes" in step) {
       const input = { path: step.writes, content: step.to ?? "new" };
@@ -613,8 +629,7 @@ function firstRows(story: Story): Array<Row> {
         failed(
           input,
           {
-            person:
-              "The user rejected permission to use this specific tool call.",
+            person: `The user rejected permission to use this specific tool call${prints === "" ? "." : ` with the following feedback: ${prints}`}`,
             rule: "The user has specified a rule which prevents you from using this specific tool call. Here are some of the relevant rules []",
             hook: "Not here",
             app: "The bash tool was called with invalid arguments: a",
@@ -757,15 +772,49 @@ function firstRows(story: Story): Array<Row> {
     else tool(at, "read", done({ filePath: step.views }, "Image read", {}));
   }
   flush();
+  // The app's own summary of what came before.
+  rows.push({
+    type: "message",
+    at: rows.at(-1)?.at ?? next(),
+    data: { role: "assistant", mode: "compaction", summary: true },
+    parts: [{ type: "text", text: "deploy the pool, in short" }],
+  });
   return rows;
 }
 
 const asText = (data: Json | string) =>
   typeof data === "string" ? data : JSON.stringify(data);
 
+interface Numbered extends Row {
+  readonly id: string;
+  readonly seq: number;
+}
+
+/** The messages of a session of version 2: copies of the first ones of another session, and then its own. */
+function numbered(story: Story, others: ReadonlyArray<Story>): Array<Numbered> {
+  const name = `msg_${story.id.slice(4)}`;
+  const from = others.find((other) => other.id === story.from);
+  // A copy keeps the number and the time.
+  const copies =
+    from === undefined
+      ? []
+      : numbered(from, others)
+          .slice(0, 9)
+          .map((row) => ({ ...row, id: `${name}_${String(row.seq)}` }));
+  const last = copies.at(-1)?.seq ?? 3;
+  return [
+    ...copies,
+    // The numbers have gaps.
+    ...secondRows(story).map((row, i) => ({
+      ...row,
+      id: `${name}${String(i).padStart(6, "0")}`,
+      seq: last + i * (1 + (story.id.length % 2)) + 1,
+    })),
+  ];
+}
+
 /** Puts a session of version 2 into its tables. */
-function putSecond(put: Put, story: Story, copied: ReadonlyArray<Row>): void {
-  const all = [...copied, ...secondRows(story)];
+function putSecond(put: Put, story: Story, all: ReadonlyArray<Numbered>): void {
   put("session_v2", {
     id: story.id,
     project_id: "global",
@@ -779,13 +828,8 @@ function putSecond(put: Put, story: Story, copied: ReadonlyArray<Row>): void {
     // The app changes this before it adds a message, and not for every one.
     time_updated: Date.parse(story.start),
   });
-  for (const [i, row] of all.entries()) {
-    // The numbers have gaps, and each one fits the ID of a copy.
-    const seq = i * (1 + (story.id.length % 2)) + 1;
-    const id =
-      i < copied.length
-        ? `msg_${story.id.slice(4)}_${String(seq)}`
-        : `msg_${story.id.slice(4)}${String(i).padStart(6, "0")}`;
+  for (const row of all.slice(0, story.left)) {
+    const { id, seq } = row;
     const parts = row.parts ?? [];
     const isApart = story.written === "apart" && row.parts !== undefined;
     const times = { time_created: row.at, time_updated: row.at };
@@ -819,8 +863,11 @@ function putSecond(put: Put, story: Story, copied: ReadonlyArray<Row>): void {
 }
 
 /** Puts a session of version 1 into its tables. */
-function putFirst(put: Put, story: Story): void {
-  const all = firstRows(story);
+function putFirst(
+  put: Put,
+  story: Story,
+  all: ReadonlyArray<Row & { readonly id?: string }> = firstRows(story),
+): void {
   put("session", {
     id: story.id,
     project_id: "global",
@@ -834,7 +881,8 @@ function putFirst(put: Put, story: Story): void {
   });
   // An index has the order, or the time and the ID have. The rows themselves can be in any.
   for (const [i, row] of [...all.entries()].toReversed()) {
-    const id = `msg_${story.id.slice(4)}${String(i).padStart(6, "0")}`;
+    const id =
+      row.id ?? `msg_${story.id.slice(4)}${String(i).padStart(6, "0")}`;
     const times = { time_created: row.at, time_updated: row.at };
     put("message", {
       id,
@@ -851,6 +899,41 @@ function putFirst(put: Put, story: Story): void {
         data: JSON.stringify(part),
       });
   }
+}
+
+/** When version 1 went on with a session, which is in the middle of what version 2 has. */
+const wentOn = (all: ReadonlyArray<Row>) =>
+  (all[Math.floor(all.length / 2)]?.at ?? 0) + 500;
+
+/**
+ * What version 1 has of a session that version 2 took over at `taken`: the messages that both have, one that someone took
+ * back in version 2, and what came later.
+ */
+function firstAgain(
+  story: Story,
+  all: ReadonlyArray<Numbered>,
+  taken: number,
+): Array<Row & { readonly id: string }> {
+  const name = `msg_${story.id.slice(4)}`;
+  const old = (id: string, at: number) => ({
+    type: "message",
+    id,
+    at,
+    data: { role: "user" },
+    parts: [{ type: "text", text: "deploy the pool as before" }],
+  });
+  return [
+    ...all.filter((row) => row.at < taken).map((row) => old(row.id, row.at)),
+    old(`${name}back`, taken - 1000),
+    ...firstRows({
+      ...story,
+      start: new Date(wentOn(all)).toISOString(),
+      steps: story.late ?? [],
+    }).map((row, i) => ({
+      ...row,
+      id: `${name}late${String(i).padStart(3, "0")}`,
+    })),
+  ];
 }
 
 /**
@@ -965,11 +1048,18 @@ export function databasesOf(
   const first = own.filter((story) => story.written === "first");
   const second = own.filter((story) => story.written !== "first");
   if (own.length === 0) return out;
+  const rows = new Map(
+    second.map((story) => [story, numbered(story, all)] as const),
+  );
+  const again = second.filter((story) => story.late !== undefined);
+  const taken = Math.min(
+    ...again.map((story) => wentOn(rows.get(story) ?? [])),
+  );
   out.push(
     ...database(
       `${OPENCODE}/opencode.db`,
       [
-        ...(first.length === 0
+        ...(first.length + again.length === 0
           ? []
           : [...FIRST, ...(FIRST_INDEXES[own.length % 2] ?? [])]),
         ...(second.length === 0 && first.length > 0 ? [] : SECOND),
@@ -977,14 +1067,16 @@ export function databasesOf(
       ],
       (put) => {
         for (const story of first) putFirst(put, story);
-        for (const story of second) {
-          const from = all.find((s) => s.id === story.from);
-          putSecond(
-            put,
-            story,
-            from === undefined ? [] : secondRows(from).slice(0, 9),
-          );
-        }
+        for (const [story, messages] of rows) putSecond(put, story, messages);
+        for (const story of again)
+          putFirst(put, story, firstAgain(story, rows.get(story) ?? [], taken));
+        if (again.length > 0)
+          put("kv", {
+            key: "migration.v1-v2",
+            value: '{"phase":"completed"}',
+            time_created: taken,
+            time_updated: taken + 100,
+          });
       },
       kept,
     ),

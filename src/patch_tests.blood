@@ -2,7 +2,7 @@ namespace past.patch
 
 fn told(patch: str) -> Vec<str> {
     let out: Vec<str> = []
-    for c in changes(patch) { out.push("${std.text.show(c.how)} ${c.file}") }
+    for (file, how) in by_file(changes(patch)) { out.push("${std.text.show(how)} $file") }
     out
 }
 

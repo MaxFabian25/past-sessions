@@ -187,6 +187,15 @@ test "with a log, an answer counts as long as its part of the log isn't used aga
     }
 }
 
+test "how far the log was copied counts only while the log goes on" {
+    assert is_within(shared(1, 2), shared(1, 2), 2)
+    assert is_within(shared(1, 2), shared(1, 3), 2)
+    assert !is_within(shared(1, 3), shared(1, 3), 2)
+    // The app started the log again between the two, and the number can already be the new one.
+    assert !is_within(shared(1, 0), shared(2, 0), 2)
+    assert !is_within(shared(1, 0), zeros(0), 2)
+}
+
 test "without the shared memory, the database has to stay as it is" {
     let all: Vec<(str, u64)> = [
         ("reads", 1), ("adds to the log", 1), ("comes back", 1), ("comes back and starts the log again", 2), ("writes to the database", 2), ("writes as many bytes", 2),

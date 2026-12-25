@@ -42,7 +42,7 @@ A session is read in steps of about 256 KB. Each step has a state of its own, so
 A page that `past` reads can change in three ways only:
 
 - **A commit adds frames to the log.** It doesn't change those that are there, so the noted state stays whole.
-- **A checkpoint copies pages from the log into the database.** Those up to the noted commit are in the list, so `past` reads them from the log and doesn't look at the changed place. For later ones, SQLite first writes into `-shm` how far it is going to copy (`nBackfillAttempted`), and only then copies. `past` looks at that number after it has read.
+- **A checkpoint copies pages from the log into the database.** Those up to the noted commit are in the list, so `past` reads them from the log and doesn't look at the changed place. For later ones, SQLite first writes into `-shm` how far it is going to copy (`nBackfillAttempted`), and only then copies. `past` looks at that number after it has read, and then once more at the salts next to it, because the app sets the number back when it starts the log again.
 - **The app starts the log again from its beginning.** Before that, the whole log was copied into the database. The start of the log then has other salts, which `past` compares.
 
 Without a log, or without `-shm`, `past` compares the size and the time of the database. A time can be the same after two quick changes, so it only counts when it is more than 0.1 seconds old. A database without a log also has a journal, `-journal`, while a change isn't finished. As long as one is there, `past` doesn't trust the database.
@@ -56,5 +56,6 @@ With step 5 taken out of the program, the second program found wrong answers wit
 - **A database after a crash without a log.** When its journal is still there, only the app can take the unfinished change back, and until then `past` can't read it. OpenCode and Antigravity use a log.
 - **Text in UTF-16, tables made with `WITHOUT ROWID`, and rows with negative numbers.** Neither app has them where `past` looks, and there would be a note.
 - **A row of more than 16 MiB.** It gets a note, as a line of a log does.
+- **A database that leads round in circles.** In a damaged file, or in one that somebody made for it, thousands of entries can lead to the same long row. A sound database needs about six times its own size to be read for one answer. After sixteen times, `past` stops with a note that names the session, or the database when it was still looking for sessions.
 
 The list of pages in step 3 takes memory for each page in the log. Apps keep that log small: SQLite copies it into the database after about 1,000 pages.

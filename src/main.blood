@@ -266,7 +266,14 @@ fn fitting(files: Vec<past.logs.File>, wanted: str) -> Vec<u64> {
         if files[i].path == wanted { inside.push(i) }
         if files[i].id == wanted { same.push(i) } else if files[i].id.starts_with(wanted) { start.push(i) }
     }
-    if !inside.is_empty() { inside } else if same.is_empty() { start } else { same }
+    let out = if !inside.is_empty() { inside } else if same.is_empty() { start } else { same }
+    // Two databases of OpenCode can have the same session, and then only its state can tell them apart.
+    if out.len() > 1 && out.all({ i => files[i].app is .OpenCode && files[i].id == files[out[0]].id }) {
+        let newest = out[0]
+        for i in out { if files[i].modified > files[newest].modified { newest = i } }
+        return [newest]
+    }
+    out
 }
 
 /// Says which logs `wanted` can mean, so that the person can choose one.

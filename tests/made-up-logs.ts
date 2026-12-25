@@ -92,6 +92,10 @@ export interface Story {
   readonly from?: string;
   /** For OpenCode: someone deleted the session, and only the copies of its messages are left. */
   readonly deleted?: boolean;
+  /** For OpenCode: how many messages are left after someone took the others back. Another session can still have copies. */
+  readonly left?: number;
+  /** For OpenCode: what version 1 added after version 2 had taken the session over. */
+  readonly late?: ReadonlyArray<Step>;
   readonly id: string;
   readonly folder: string;
   readonly title?: string;
