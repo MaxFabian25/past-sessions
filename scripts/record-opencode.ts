@@ -251,6 +251,8 @@ const app = (
       Effect.gen(function* () {
         const request = HttpClientRequest.make(method)(url + where).pipe(
           HttpClientRequest.basicAuth("opencode", "pw"),
+          // With a connection that was used before, version 1 left some requests without an answer.
+          HttpClientRequest.setHeader("connection", "close"),
         );
         const response = yield* client.execute(
           body === undefined
