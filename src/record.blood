@@ -1,0 +1,11 @@
+/// Reads one line of a log with the reader of its app.
+namespace past.record
+
+/// Adds what `line`, which has the number `number`, says to `log`.
+pub fn read(app: past.entry.App, line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.Log) fails { std.json.Bad } {
+    match app {
+        .Claude => past.claude.read(line, number, want, mut log)?,
+        .Codex => past.codex.read(line, number, want, mut log)?,
+        .Antigravity => past.antigravity.read(line, number, want, mut log)?,
+    }
+}

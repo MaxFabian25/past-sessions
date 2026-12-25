@@ -67,7 +67,9 @@ function places(commit: string | undefined): Array<Mistake> {
   const changed = commit === undefined ? undefined : newLines(commit);
   const files = fs
     .readdirSync(path.join(ROOT, "src"))
-    .filter((f) => f.endsWith(".blood") && !f.endsWith("_tests.blood"));
+    .filter((f) => f.endsWith(".blood") && !f.endsWith("_tests.blood"))
+    // The system gives them in any order, and a seed has to mean the same everywhere.
+    .toSorted();
   for (const file of files) {
     const text = fs.readFileSync(path.join(ROOT, "src", file), "utf8");
     for (const [i, before] of text.split("\n").entries()) {

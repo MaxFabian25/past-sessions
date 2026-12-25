@@ -2,7 +2,10 @@
 namespace past.entry
 
 @derive(Copy, Eq, std.Show)
-pub enum App { Claude, Codex }
+pub enum App { Claude, Codex, Antigravity }
+
+/// Whether the app's logs name the folder that the session started in.
+pub fn App.names_folder(app: App) -> bool { !(app is .Antigravity) }
 
 @derive(Copy, Eq, std.Show)
 pub enum Role {
@@ -76,6 +79,8 @@ pub struct Pending {
     pub line: u64
     pub time: str
     pub what: Vec<What>
+    /// Antigravity: who sends the message about a command that was left running, or empty.
+    pub sender: str = ""
 }
 
 /// What the lines of one log share.
@@ -84,7 +89,7 @@ pub struct Log {
     pub folder: str
     /// Whether this is a subagent's log, so that its prompts come from another agent.
     pub subagent: bool
-    /// Codex: the session that started this one as a subagent, or empty.
+    /// Codex and Antigravity: the session that started this one as a subagent, or empty.
     pub parent: str = ""
     /// Codex: the folder that the agent works in at this line. An older log names files from there on.
     pub here: str = ""
@@ -131,7 +136,7 @@ pub fn Log.end(mut log: Log, id: str) -> Option<Pending> {
 }
 
 /// Counts something as it was started.
-fn Log.leave(mut log: Log, p: Pending) {
+pub fn Log.leave(mut log: Log, p: Pending) {
     for what in p.what { log.found.push(Entry { line: p.line, time: p.time.clone(), what: what.clone() }) }
 }
 

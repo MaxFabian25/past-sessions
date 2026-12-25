@@ -31,6 +31,7 @@ pub fn session(
 ) -> Outcome
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { past.reader.Problem } {
     let p = Progress { log: past.entry.Log.new(card.about.subagent), before: [] }
+    if file.app is .Antigravity { p.log.parent = file.parent.clone() }
     if !order.style.json { out.say("${past.print.header(order.style, file.app, card)}\n") }
     let long = file.read(mut room) { bytes, first =>
         let at: u64 = 0
@@ -54,7 +55,7 @@ pub fn session(
 fn one(line: [u8], number: u64, last: bool, file: past.logs.File, mut p: Progress) {
     if line.is_empty() { return }
     let had = p.log.found.len()
-    let read = if file.app is .Codex { try past.codex.read(line, number, .All, mut p.log) } else { try past.claude.read(line, number, .All, mut p.log) }
+    let read = try past.record.read(file.app, line, number, .All, mut p.log)
     if read.is_err() {
         p.log.found.truncate(had)
         if !last { p.broken += 1 }

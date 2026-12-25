@@ -17,7 +17,7 @@ const Answer = Schema.fromJsonString(
     project: Schema.optional(Schema.String),
     title: Schema.optional(Schema.String),
     log: Schema.String,
-    open: Schema.String,
+    open: Schema.optional(Schema.String),
     time: Schema.optional(Schema.String),
     role: Schema.optional(Schema.String),
     text: Schema.optional(Schema.String),

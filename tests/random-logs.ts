@@ -1,5 +1,5 @@
 /** Made-up logs with random content, to compare the program with the simple reader in `oracle.ts`. */
-import { render, VERSIONS } from "./made-up-logs.ts";
+import { besides, render, VERSIONS } from "./made-up-logs.ts";
 import type { LogFile, Step, Story } from "./made-up-logs.ts";
 import type { Question, Session } from "./oracle.ts";
 
@@ -217,6 +217,8 @@ function steps(random: () => number, folder: string): Array<Step> {
       ...(end < 0.1 ? {} : { exit: end < 0.6 ? 0 : Math.floor(end * 200) }),
       ...(end > 0.6 && end < 0.65 ? { fine: true } : {}),
       ...(end > 0.95 ? { background: true } : {}),
+      ...(end > 0.05 && end < 0.2 ? { later: true } : {}),
+      ...(end > 0.15 && end < 0.3 ? { waits: true } : {}),
       ...(end > 0.88 && end < 0.95 ? { refused: pick(REFUSERS, "app") } : {}),
     };
   };
@@ -249,7 +251,9 @@ function steps(random: () => number, folder: string): Array<Step> {
     if (kind < 0.7) return { deletes: file() };
     if (kind < 0.78) return { edits: file(), renamed: file() };
     if (kind < 0.84) return { edits: file(), fails: true };
-    if (kind < 0.92) return { views: file(), fails: random() < 0.3 };
+    if (kind < 0.89) return { views: file(), fails: random() < 0.3 };
+    if (kind < 0.93) return { sends: phrase(9) };
+    if (kind < 0.96) return { hears: phrase(9), sender: "someone" };
     return { goes: pick([folder, `${folder}/src`, "/srv/elsewhere"], folder) };
   };
   return Array.from({ length: Math.floor(random() * 40) }, (): Step => {
@@ -261,7 +265,8 @@ function steps(random: () => number, folder: string): Array<Step> {
     if (kind < 0.45) return odd();
     if (kind < 0.67) return run();
     if (kind < 0.76) return { edits: file(), to: phrase(4) };
-    if (kind < 0.83) return { writes: file(), to: phrase(4) };
+    if (kind < 0.83)
+      return { writes: file(), to: phrase(4), adds: random() < 0.3 };
     if (kind < 0.9) return { reads: file(), prints: phrase(4) };
     if (kind < 0.94)
       return {
@@ -290,6 +295,15 @@ function steps(random: () => number, folder: string): Array<Step> {
           '{"type":"event_msg","payload":{"type":"brand_new","text":"deploy"}}',
           '{"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{deploy"}}',
           '{"type":"assistant","message":{"content":[{"type":"brand_new","text":"deploy"}]}}',
+          '{"step_index":-4,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"deploy"}}]}',
+          '{"type":"PLANNER_RESPONSE","content":"deploy","tool_calls":{"name":"run_command"}}',
+          // Numbers that other steps have too.
+          '{"step_index":5,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"deploy"}},{"name":"write_file","args":{"Path":"/home/ada/web/pool.ts"}}]}',
+          '{"step_index":6,"type":"GENERIC","status":"WAITING","content":"pool"}',
+          '{"step_index":7,"type":"GENERIC","status":"DONE","content":"Command exited with code 4."}',
+          '{"step_index":"7","type":"GENERIC","status":"DONE","content":"A1: deploy\\nA2: pool"}',
+          '{"step_index":9000,"type":"SYSTEM_MESSAGE","content":"\\n[Message] sender=x/task-1 priority=LOW content=Task id deploy"}',
+          '{"step_index":9001,"type":"USER_INPUT","content":"<USER_REQUEST>\\ndeploy"}',
         ],
         "",
       ),
@@ -304,13 +318,17 @@ export function randomLogs(seed: number): Array<LogFile> {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   let last = "";
+  /** The last session of Antigravity that no other one started. */
+  let lead: Story | undefined;
   const count = 4 + Math.floor(random() * 10);
   for (let i = 0; i < count; i++) {
-    const app = random() < 0.4 ? "claude" : "codex";
+    const kind = random();
+    const app = kind < 0.35 ? "claude" : kind < 0.7 ? "codex" : "antigravity";
     const version = picker(random)(VERSIONS, "0.180");
     const folder = FOLDERS[Math.floor(random() * FOLDERS.length)] ?? "/";
     const id = `${hex(random, 8)}-${hex(random, 4)}-4${hex(random, 3)}-8${hex(random, 3)}-${hex(random, 12)}`;
-    const isSubagent = last !== "" && random() < 0.2;
+    const parent = app === "antigravity" ? (lead?.id ?? "") : last;
+    const isSubagent = parent !== "" && random() < 0.2;
     const story: Story = {
       app,
       version,
@@ -321,7 +339,10 @@ export function randomLogs(seed: number): Array<LogFile> {
         Date.UTC(2026, 10, 1) + Math.floor(random() * 50 * 86_400) * 1000,
       ).toISOString(),
       pace: Math.floor(random() * 3) * 30,
-      ...(isSubagent ? { parent: last } : {}),
+      ...(isSubagent ? { parent } : {}),
+      place: isSubagent
+        ? (lead?.place ?? "app")
+        : picker(random)(["app", "cli", "t3"] as const, "app"),
       archived: random() < 0.2,
       steps: steps(random, folder),
     };
@@ -343,7 +364,9 @@ export function randomLogs(seed: number): Array<LogFile> {
         ];
     }
     const bytes = encoder.encode(lines.join("\n") + end);
-    const isPacked = app !== "claude" && random() < 0.4;
+    out.push(...besides(story));
+    if (app === "antigravity" && !isSubagent) lead = story;
+    const isPacked = app === "codex" && random() < 0.4;
     out.push(
       isPacked
         ? { path: `${plain.path}.zst`, bytes: Bun.zstdCompressSync(bytes) }

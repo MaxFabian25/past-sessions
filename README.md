@@ -1,6 +1,6 @@
 # past-sessions
 
-`past` finds what Claude Code or Codex said, ran, and changed in your past sessions. It reads the logs that both apps already keep on your computer. It is one program of 1.5 MB. There is no index to build and nothing else to install.
+`past` finds what Claude Code, Codex, or Antigravity said, ran, and changed in your past sessions. It reads the logs that these apps already keep on your computer. It reads Antigravity's from version 0.2.0 on. It is one program of 1.5 MB. There is no index to build and nothing else to install.
 
 ```console
 $ past ran deploy staging
@@ -58,13 +58,13 @@ payments-api · Claude Code · Keep the connection pool small
 3 matches in 2 of 4 sessions.
 ```
 
-**What was I working on?** `sessions` lists your sessions, newest first. The command after `open again:` continues one.
+**What was I working on?** `sessions` lists your sessions, newest first. The command after `open again:` continues one. For a session of Antigravity's own app or of T3 Code, it says where to look instead, because no command opens those.
 
 `past show 7c1e52d0` prints a whole session, and `past show 7c1e52d0:20` prints the ten entries around line 20 of its log.
 
 ## Install
 
-Download the program for your computer from the [latest release](https://github.com/MaxFabian25/past-sessions/releases/latest).
+Download the program for your computer from the [latest release](https://github.com/MaxFabian25/past-sessions/releases/latest). Version 0.1.0 finds the sessions of Claude Code and Codex, and not those of Antigravity. Until 0.2.0 is there, you can [build the newer program yourself](#build-it-yourself).
 
 | Computer               | File                      |
 | ---------------------- | ------------------------- |
@@ -134,21 +134,21 @@ To find what was said, run, or changed in an earlier session, use `past said TEX
 
 Each line of `--json` has the fields below. Those that don't apply are left out.
 
-| Field                       | Meaning                                                                                                  |
-| --------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `app`                       | `claude` or `codex`                                                                                      |
-| `session`, `line`           | The ID of the session or subagent, and the line in its log                                               |
-| `parent`                    | For a subagent, the session that started it                                                              |
-| `project`, `title`          | The folder that the session started in, and its title                                                    |
-| `time`                      | When it happened, in UTC                                                                                 |
-| `role`                      | `you`, `agent`, or `lead agent` for the task that an agent gave a subagent                               |
-| `text`                      | The message                                                                                              |
-| `command`, `result`, `exit` | The command, how it ended, as in the next table, and its exit status if the log has it                   |
-| `output`                    | The part of the output that matched. With `show`, all of it                                              |
-| `file`, `how`, `times`      | The file, what happened to it, and how often in that session                                             |
-| `cut`                       | `true` when a text or a command is longer than 8,000 bytes. Then only the part around the match is there |
-| `log`                       | The log file                                                                                             |
-| `open`                      | The command that continues the session                                                                   |
+| Field                       | Meaning                                                                                                   |
+| --------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `app`                       | `claude`, `codex`, or `antigravity`                                                                       |
+| `session`, `line`           | The ID of the session or subagent, and the line in its log                                                |
+| `parent`                    | For a subagent, the session that started it                                                               |
+| `project`, `title`          | The folder that the session started in, and its title                                                     |
+| `time`                      | When it happened, in UTC                                                                                  |
+| `role`                      | `you`, `agent`, or `lead agent` for the task that an agent gave a subagent                                |
+| `text`                      | The message                                                                                               |
+| `command`, `result`, `exit` | The command, how it ended, as in the next table, and its exit status if the log has it                    |
+| `output`                    | The part of the output that matched. With `show`, all of it                                               |
+| `file`, `how`, `times`      | The file, what happened to it, and how often in that session                                              |
+| `cut`                       | `true` when a text or a command is longer than 8,000 bytes. Then only the part around the match is there  |
+| `log`                       | The log file                                                                                              |
+| `open`                      | The command that continues the session. Antigravity has one only for sessions of its command line version |
 
 | `result`     | How the command ended                                                                     |
 | ------------ | ----------------------------------------------------------------------------------------- |
@@ -164,19 +164,21 @@ An older Codex log can also say `refused` about a command that had started, and 
 ## Limits
 
 - **Deleted sessions are gone.** Claude Code deletes its logs after 30 days, unless you set [`cleanupPeriodDays`](https://docs.claude.com/en/docs/claude-code/settings) to more.
-- **Thinking is left out.** `past` skips Claude's, and Codex encrypts its own.
+- **Thinking is left out.** `past` skips Claude's and Antigravity's, and Codex encrypts its own.
+- **`--project` leaves Antigravity's sessions out.** Their logs don't name the folder, and `past` doesn't read the database that does.
+- **The middle of a long output can be missing.** Claude Code and Antigravity shorten it in the log, and keep the whole of it in another file, which `past` doesn't search.
 - **Some changed files are missing.** When a command changes a file without naming it, only the app can have noted that.
-- **Codex's logs from before version 0.62 weren't tried.** That is November 2025. [docs/codex-logs.md](docs/codex-logs.md) lists the forms since then, and what the older ones can't tell.
-- **Only Claude Code and Codex on this computer are searched.** For other agents, look at the tools in the [comparison](docs/comparison.md).
+- **Codex's logs from before version 0.62 weren't tried.** That is November 2025. [docs/codex-logs.md](docs/codex-logs.md) lists the forms since then, and what the older ones can't tell. The oldest logs of Antigravity that were tried are from November 2026: see [docs/antigravity-logs.md](docs/antigravity-logs.md).
+- **Only Claude Code, Codex, and Antigravity on this computer are searched.** For other agents, look at the tools in the [comparison](docs/comparison.md).
 - **A line of more than 16 MiB is skipped,** with a note.
 
-`past` looks for the logs in `~/.claude` and `~/.codex`, or where `CLAUDE_CONFIG_DIR` and `CODEX_HOME` point.
+`past` looks for the logs in `~/.claude`, `~/.codex`, and `~/.gemini`, or where `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and `GEMINI_HOME` point. It also finds the sessions of Antigravity that [T3 Code](https://github.com/pingdotgg/t3code) ran, in `~/.t3` or where `T3CODE_HOME` points.
 
 ## Reading the logs
 
 `past` reads the logs afresh each time, on up to 8 processor cores, and holds a small part of them in memory. Searching 1.8 GB of logs for a word took about 0.6 seconds and 20 MB of memory on a busy computer. It picks out the lines that can match before it reads them as JSON, and it unpacks the logs that Codex has packed.
 
-Both apps may change their formats. When a line that may have your text is a record of a type that `past` doesn't know, or has a part of such a type, `past` names that line instead of leaving it out silently. New tools and attachments of Claude Code aren't named, because there are many and they seldom hold a message, a shell command, or a file.
+The apps may change their formats. When a line that may have your text is a record of a type that `past` doesn't know, or has a part of such a type, `past` names that line instead of leaving it out silently. New tools of Claude Code and Antigravity aren't named, and neither are new attachments of Claude Code, because there are many and they seldom hold a message, a shell command, or a file. If Antigravity gets a new tool for one of these, `past` misses it without a note.
 
 [docs/measurements.md](docs/measurements.md) has the times, the memory, and how the answers were checked. [docs/comparison.md](docs/comparison.md) compares `past` with eight other tools and with `rg`.
 

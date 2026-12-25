@@ -1,13 +1,14 @@
 /**
  * Compares the program with the simple reader on the logs of a real home folder, and prints counts, never content:
- * `bun tests/real-logs.ts [HOME]`. Logs that changed in the last ten minutes are left out, so that both read the same.
+ * `bun tests/real-logs.ts [HOME] [MINUTES]`. Logs that changed in the last ten minutes, or in as many as you say, are
+ * left out, so that both read the same.
  */
 import * as fs from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import * as path from "node:path";
 import { Console, Effect } from "effect";
 import { argumentsOf, keysOf, run, typedOf } from "./compare.ts";
-import { answer, keyOf, readEach } from "./oracle.ts";
+import { answer, antigravityFolders, keyOf, readEach } from "./oracle.ts";
 import type { Question } from "./oracle.ts";
 
 const QUESTIONS: ReadonlyArray<Question> = [
@@ -27,9 +28,17 @@ const QUESTIONS: ReadonlyArray<Question> = [
 ];
 
 /** The same logs under another home folder, as links, without those that are still being written. */
-function settled(home: string, to: string) {
-  const before = Date.now() - 600_000;
+function settled(home: string, to: string, minutes: number) {
+  const before = Date.now() - minutes * 60_000;
   const logs: Array<{ readonly link: string; readonly size: number }> = [];
+  const add = (name: string) => {
+    const about = fs.statSync(path.join(home, name), { throwIfNoEntry: false });
+    if (about === undefined || about.mtimeMs > before) return;
+    const link = path.join(to, name);
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.symlinkSync(path.join(home, name), link);
+    logs.push({ link, size: about.size });
+  };
   for (const root of [
     ".claude/projects",
     ".codex/sessions",
@@ -41,13 +50,21 @@ function settled(home: string, to: string) {
       recursive: true,
       encoding: "utf8",
     })) {
-      if (!/\.jsonl(\.zst)?$/.test(name)) continue;
-      const about = fs.statSync(path.join(folder, name));
-      if (about.mtimeMs > before) continue;
-      const link = path.join(to, root, name);
+      if (/\.jsonl(\.zst)?$/.test(name)) add(path.join(root, name));
+    }
+  }
+  for (const folder of antigravityFolders(home)) {
+    const brain = path.join(folder, "brain");
+    if (!fs.existsSync(brain)) continue;
+    for (const id of fs.readdirSync(brain)) {
+      const inside = path.join(brain, id, ".system_generated");
+      add(path.relative(home, path.join(inside, "logs/transcript_full.jsonl")));
+      // These say which session started a subagent.
+      const from = path.join(inside, "subagents");
+      if (!fs.existsSync(from)) continue;
+      const link = path.join(to, path.relative(home, from));
       fs.mkdirSync(path.dirname(link), { recursive: true });
-      fs.symlinkSync(path.join(folder, name), link);
-      logs.push({ link, size: about.size });
+      fs.symlinkSync(from, link);
     }
   }
   return logs;
@@ -63,9 +80,10 @@ const isOther = ({
 }) => fs.statSync(link, { throwIfNoEntry: false })?.size !== size;
 
 const program = Effect.gen(function* () {
+  const [from = homedir(), minutes = "10"] = process.argv.slice(2);
   const home = fs.mkdtempSync(path.join(tmpdir(), "past-real-"));
   yield* Effect.gen(function* () {
-    const logs = settled(process.argv[2] ?? homedir(), home);
+    const logs = settled(from, home, Number(minutes));
     const bytes = logs.reduce((sum, { size }) => sum + size, 0);
     yield* Console.log(
       `${String(logs.length)} logs, ${(bytes / 1e6).toFixed(0)} MB`,

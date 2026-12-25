@@ -1,6 +1,6 @@
 /**
- * A second reader of the same logs, to check the program's answers against. It was written from the README, and its part
- * for the older logs of Codex from Codex's source. It is as simple as it can be: it reads whole files, parses every line
+ * A second reader of the same logs, to check the program's answers against. It was written from the README, its part for
+ * the older logs of Codex from Codex's source, and its part for Antigravity from `docs/antigravity-logs.md`. It is as simple as it can be: it reads whole files, parses every line
  * and looks through all entries.
  */
 import * as fs from "node:fs";
@@ -563,6 +563,210 @@ function codex(id: string, all: ReadonlyArray<Row>): Session {
   return { id, folder: meta.get("cwd").text, messages, commands, touches };
 }
 
+/** The text of the last of these tags, which stands on lines of its own, without the tags. */
+function tagged(text: string, name: string): string | undefined {
+  const lines = text.split("\n");
+  const from = lines.indexOf(`<${name}>`);
+  if (from < 0) return undefined;
+  const to = lines.findLastIndex((line) => line.startsWith(`</${name}>`));
+  return lines.slice(from + 1, to > from ? to : undefined).join("\n");
+}
+
+/** What a person typed into Antigravity, without what the app and T3 Code put around it. */
+function requested(content: string): string {
+  const own = tagged(content, "USER_REQUEST") ?? content;
+  const added = /^<(t3_code(?:_orchestration)?_instructions)>[^]*?<\/\1>/.exec(
+    own,
+  );
+  if (added === null) return own;
+  const rest = own.slice(added[0].length);
+  return tagged(rest, "user_request") ?? rest;
+}
+
+/** Antigravity starts each result with when it began and ended, and does so twice in some versions. */
+const untimed = (text: string) =>
+  text.replace(/^(?:(?:Created|Completed) At: .*(?:\n|$))+/, "");
+
+/** What the app's words about a command that has ended say. */
+function reported(
+  text: string,
+  known?: number,
+): Pick<Command, "result" | "exit" | "output"> {
+  const after = (mark: string, from: string) => {
+    const at = from.indexOf(mark);
+    return at < 0 ? "" : from.slice(at + mark.length);
+  };
+  const whole = (
+    text.startsWith("The tool's output was truncated ")
+      ? untimed(after("with the middle of the output truncated:\n", text))
+      : text
+  ).replace(/^Duration: .*(?:\n|$)/, "");
+  const code = /^Command exited with code (-?\d+)/.exec(whole)?.[1];
+  const exit = code === undefined ? known : Number(code);
+  return {
+    result: exit === undefined ? "ended" : exit === 0 ? "ok" : "failed",
+    ...(exit === undefined ? {} : { exit }),
+    output: code === undefined ? whole : after("\nCommand output:\n", whole),
+  };
+}
+
+/** Who sent a message that the app passes on, and its text. */
+const passedOn = (content: string) => {
+  const [, head = "", rest = ""] =
+    /\n\[Message\] ((?:(?! content=)[^])*) content=([^]*)$/.exec(content) ?? [];
+  const end = rest.lastIndexOf("\n</SYSTEM_MESSAGE>");
+  return {
+    sender: / sender=(\S*)/.exec(` ${head}`)?.[1] ?? "",
+    text: end < 0 ? rest : rest.slice(0, end),
+  };
+};
+
+function antigravityEnd(
+  step: Any | undefined,
+  later: ReadonlyArray<Row>,
+): Pick<Command, "result" | "exit" | "output"> {
+  if (step === undefined) return { result: "unknown", output: "" };
+  const status = step.get("status").text;
+  const body = untimed(step.get("content").text);
+  if (status === "INVALID") return { result: "refused", output: body };
+  if (status === "ERROR") {
+    const isRefusal =
+      /^(tool call denied by |permission check failed for |JSON hook )/.test(
+        step.get("error").text,
+      );
+    return { result: isRefusal ? "refused" : "failed", output: body };
+  }
+  if (body.startsWith("Tool is running as a background task")) {
+    const task = /with task id: (.*)/.exec(body)?.[1];
+    for (const { json } of later) {
+      if (json.get("type").text !== "SYSTEM_MESSAGE") continue;
+      const { sender, text } = passedOn(json.get("content").text);
+      if (sender !== task || !text.startsWith("Task id ")) continue;
+      const end = text.lastIndexOf("\nLog: file:");
+      const words = end < 0 ? text : text.slice(0, end);
+      return reported(words.split("\n").slice(1).join("\n"));
+    }
+    const mark = "\nLog output:\n";
+    const at = body.indexOf(mark);
+    return {
+      result: "background",
+      output: at < 0 ? "" : body.slice(at + mark.length),
+    };
+  }
+  if (status !== "DONE")
+    return { result: status === "CANCELED" ? "ended" : "unknown", output: "" };
+  return reported(body, step.get("exit_code").number);
+}
+
+function antigravity(
+  id: string,
+  parent: string | undefined,
+  all: ReadonlyArray<Row>,
+): Session {
+  const messages: Array<Message> = [];
+  const commands: Array<Command> = [];
+  const touches: Array<Touch> = [];
+  const HOWS = new Map([
+    ["read_file", "read"],
+    ["edit_file", "changed"],
+    ["write_file", "created"],
+  ]);
+  for (const [i, { line, json }] of all.entries()) {
+    const type = json.get("type").text;
+    const time = json.get("created_at").text;
+    const content = json.get("content").text;
+    const say = (role: string, text: string) => {
+      if (text.trim() !== "") messages.push({ line, time, role, text });
+    };
+    if (type === "USER_INPUT") say("you", requested(content));
+    if (type === "SYSTEM_MESSAGE" && parent !== undefined) {
+      const { sender, text } = passedOn(content);
+      if (sender === parent) say("lead agent", text);
+    }
+    if (type === "GENERIC") {
+      const lines = untimed(content).replace(/^Duration: .*\n/, "");
+      let rest = lines;
+      for (let k = 1; rest.startsWith(`A${String(k)}: `); k++) {
+        const end = rest.indexOf(`\nA${String(k + 1)}: `);
+        const answer = rest.slice(
+          `A${String(k)}: `.length,
+          end < 0 ? undefined : end,
+        );
+        if (answer !== "User Skipped") say("you", answer);
+        rest = end < 0 ? "" : rest.slice(end + 1);
+      }
+    }
+    if (type !== "PLANNER_RESPONSE") continue;
+    say("agent", content);
+    const step = json.get("step_index").number;
+    if (step === undefined || step < 0) continue;
+    for (const [k, call] of json.get("tool_calls").list.entries()) {
+      const number = step + 1 + k;
+      const later = all.slice(i + 1);
+      // A later call that has the number takes the results from there on.
+      const again = later.findIndex((r) => {
+        const from = r.json.get("step_index").number ?? -1;
+        return (
+          r.json.get("type").text === "PLANNER_RESPONSE" &&
+          from >= 0 &&
+          from < number &&
+          number <= from + r.json.get("tool_calls").list.length
+        );
+      });
+      const name = call.get("name").text;
+      const input = call.get("args");
+      const end = later.slice(0, again < 0 ? undefined : again).find(
+        (r) =>
+          r.json.get("type").text === "GENERIC" &&
+          r.json.get("step_index").number === number &&
+          // Only a state, and the result comes later.
+          !(
+            /^(RUNNING|WAITING)$/.test(r.json.get("status").text) &&
+            !untimed(r.json.get("content").text).startsWith(
+              "Tool is running as a background task",
+            )
+          ),
+      );
+      if (name === "send_message") say("agent", input.get("Message").text);
+      if (name === "ask_question")
+        for (const q of input.get("questions").list)
+          say(
+            "agent",
+            joined("\n- ", [
+              q.get("question").text,
+              ...q.get("options").list.map((o) => o.text),
+            ]),
+          );
+      const command = input.get("CommandLine").text;
+      if (name === "run_command" && command !== "")
+        commands.push({
+          line,
+          time,
+          command,
+          ...antigravityEnd(
+            end?.json,
+            all.filter((r) => r.line > (end?.line ?? 0)),
+          ),
+        });
+      const how = HOWS.get(name);
+      if (
+        how !== undefined &&
+        !/^(ERROR|INVALID|CANCELED)$/.test(end?.json.get("status").text ?? "")
+      )
+        touches.push({
+          line,
+          time,
+          file: input.get("Path").text,
+          how:
+            name === "write_file" && input.get("Append").value === true
+              ? "changed"
+              : how,
+        });
+    }
+  }
+  return { id, folder: "", messages, commands, touches };
+}
+
 const STATUS = new Map([
   ["declined", "refused"],
   ["failed", "failed"],
@@ -669,6 +873,41 @@ export function readEach(home: string, f: (session: Session) => void): void {
       ),
     );
   }
+  for (const folder of antigravityFolders(home)) {
+    const brain = path.join(folder, "brain");
+    if (!fs.existsSync(brain)) continue;
+    const ids = fs.readdirSync(brain);
+    const inside = (id: string, name: string) =>
+      path.join(brain, id, ".system_generated", name);
+    const parents = new Map(
+      ids.flatMap((id) =>
+        fs.existsSync(inside(id, "subagents"))
+          ? fs
+              .readdirSync(inside(id, "subagents"))
+              .map((name) => [path.basename(name, ".json"), id] as const)
+          : [],
+      ),
+    );
+    for (const id of ids) {
+      const file = inside(id, "logs/transcript_full.jsonl");
+      if (fs.existsSync(file))
+        f(antigravity(id, parents.get(id), rows(fs.readFileSync(file))));
+    }
+  }
+}
+
+/** Where Antigravity keeps its sessions: its own folders, and one for each account in T3 Code. */
+export function antigravityFolders(home: string): Array<string> {
+  const below = (folder: string) =>
+    fs.existsSync(folder)
+      ? fs.readdirSync(folder).map((name) => path.join(folder, name))
+      : [];
+  return [
+    path.join(home, ".gemini"),
+    ...below(path.join(home, ".t3/userdata/providers/antigravity")),
+  ]
+    .flatMap(below)
+    .filter((folder) => path.basename(folder).startsWith("antigravity"));
 }
 
 export function readAll(home: string): Array<Session> {

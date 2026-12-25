@@ -1,6 +1,6 @@
 # Measurements
 
-Every number here comes from a run on 23 or 24 December 2026. The program changed on 24 December, after a review, and the answers, damaged logs, and times were then measured again. Two more reviews led to small changes on the same day, and [the last two sections](#after-the-second-review) say what was run again for them. The logs are those of one person who uses both apps for daily work, on three computers. Only counts, times, and sizes were printed.
+Every number here comes from a run on 23 or 24 December 2026. The program changed on 24 December, after a review, and the answers, damaged logs, and times were then measured again. Two more reviews led to small changes on the same day, and [the two sections about them](#after-the-second-review) say what was run again for them. Antigravity came after that and has [a section of its own](#with-antigravity). The logs are those of one person who uses these apps for daily work, on three computers. Only counts, times, and sizes were printed.
 
 ## Right answers
 
@@ -122,3 +122,40 @@ These changes were smaller still: large folders are listed twice, a first line t
 | Planted mistakes in the changed lines                         | 13 mistakes     | 11 noticed, 2 refused by the compiler, none missed |
 
 The version before lost matches in 12 of 128 searches while the large folder was being packed.
+
+## With Antigravity
+
+Measured on 24 and 25 December 2026, with the program that becomes version 0.2.0. The second reader got a part for Antigravity's logs, written from [antigravity-logs.md](antigravity-logs.md). A review then found faults, and everything but the table of times was measured again after they were mended.
+
+| Logs                                                          | Of Antigravity | Questions | Matches | Differences |
+| ------------------------------------------------------------- | -------------- | --------- | ------- | ----------- |
+| Made-up logs with random content, 236 sets with 2,732 logs    | 593            | 46,090    | 411,529 | 0           |
+| Real logs on the PC, Antigravity's: 2,037 logs, 1,419 MB      | 2,037          | 13        | 216,303 | 0           |
+| Real logs on the PC, Claude Code's: 475 logs, 3,235 MB        | 0              | 13        | 133,417 | 0           |
+| Real logs on the Mac, all three apps: 2,497 logs, 9,471 MB    | up to 426      | 13        | 531,784 | 0           |
+| Real logs on the laptop, all three apps: 1,951 logs, 2,409 MB | up to 752      | 13        | 131,625 | 0           |
+
+On the Mac and the laptop, logs that had changed in the last 12 hours were left out. Before that, one run on each of them differed, by up to 5 and 466 matches, and 3 and 13 logs had changed or gone away while it ran. A script that only counts words found the same number of Antigravity's commands on the PC as `past` did, 73,826.
+
+The comparison only finds what the two readers do differently. Both left out what agents write to each other, because the description of the logs did, and the review noticed that. The random logs found two more faults: a message about command 1 of another session ended command 1 of this one, and a search didn't see that a later message had taken the number of a command.
+
+| Check                              | Size                                | Result                                          |
+| ---------------------------------- | ----------------------------------- | ----------------------------------------------- |
+| Damaged logs                       | 8,195 runs                          | each ended with one of the three exit statuses  |
+| Damaged logs with AddressSanitizer | 2,420 runs                          | no memory error                                 |
+| Planted mistakes                   | all 205 places in the changed lines | 151 noticed, 39 refused by the compiler, 15 not |
+
+Those 15 were read one by one. Eight change only how much of a log is read, six change nothing, and one matters only for a session whose ID has an underscore, which none of Antigravity's and Claude Code's on the PC has.
+
+**Times:** on the PC, `bun scripts/measure.ts 9 deploy` searched 5,269 MB. Its load was 92 on 22 threads, more than in the table above, so the times say little about an idle computer. This was before the review.
+
+| Command                     | Median | Shortest to longest | Memory |
+| --------------------------- | ------ | ------------------- | ------ |
+| `past said deploy`          | 1.74 s | 0.84 s to 6.80 s    | 31 MB  |
+| `past ran deploy`           | 1.32 s | 0.68 s to 4.18 s    | 28 MB  |
+| `past ran --output deploy`  | 4.93 s | 2.66 s to 9.58 s    | 28 MB  |
+| `past touched package.json` | 1.91 s | 0.80 s to 4.12 s    | 27 MB  |
+| `rg -c -z -uu -F deploy`    | 0.94 s | 0.58 s to 11.74 s   | 46 MB  |
+| `rg -c -z -uu -F -i deploy` | 1.07 s | 0.60 s to 12.15 s   | 43 MB  |
+
+On the Mac, `past said`, `past ran`, and `past touched` took 3.6 s to 4.4 s and 44 MB to 62 MB before the review, and 3.6 s to 4.8 s and 53 MB to 56 MB after it. On the PC's Claude Code logs alone, they took, before the review, as much processor time as version 0.1.0, 2.5 s to 2.9 s, and found the same number of matches. The check for races between threads wasn't repeated.

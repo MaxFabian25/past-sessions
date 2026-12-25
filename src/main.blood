@@ -1,7 +1,7 @@
 /// The command line of `past`.
 namespace past.main
 
-/// Finds what Claude Code and Codex said, ran, and changed in your past sessions.
+/// Finds what Claude Code, Codex, and Antigravity said, ran, and changed in your past sessions.
 @derive(cli.Command)
 @cli.Command(name: "past", version: "0.1.0", after_help: """
 Examples:
@@ -137,7 +137,7 @@ fn style(json: bool) -> past.print.Style needs { std.sys.Env, std.sys.Stdio } {
 fn logs() -> past.logs.Found needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let found = past.logs.all()
     for t in found.troubles { past.out.note("can't look at ${t.path}: ${t.why}") }
-    if found.files.is_empty() && found.troubles.is_empty() { past.out.note("there are no logs in ${found.roots[0]} or ${found.roots[1]}") }
+    if found.files.is_empty() && found.troubles.is_empty() { past.out.note("there are no logs in ${past.out.either(found.roots)}") }
     found
 }
 

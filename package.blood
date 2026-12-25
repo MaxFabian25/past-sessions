@@ -1,4 +1,4 @@
-/// Finds what Claude Code or Codex said, ran, and changed in past sessions.
+/// Finds what Claude Code, Codex, or Antigravity said, ran, and changed in past sessions.
 Package {
     name: "past"
     version: "0.1.0"
