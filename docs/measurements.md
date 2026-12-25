@@ -221,18 +221,18 @@ On the PC's real logs, `past` held at most 30 MB for OpenCode's database, 48 MB 
 
 Measured on 25 December 2026, with the program that becomes version 0.2.0. The second reader got a part for T3 Code's threads, written from [t3-code-logs.md](t3-code-logs.md). It opens the database with the SQLite library of Bun, for reading only. It makes no copy, because the largest one has 30 GB. So the real threads were compared where they are: `tests/real-threads.ts` leaves out threads that changed in the last ten minutes, and asks again when two answers differ.
 
-| Logs                                                                          | Questions | Matches   | Differences |
-| ----------------------------------------------------------------------------- | --------- | --------- | ----------- |
-| Made-up logs and databases with random content, 5,455 sets, all five apps     | 1,180,179 | 9,659,966 | 0           |
-| Real database on the laptop, as if no log were there: 2,688 threads           | 864       | 51,751    | 0           |
-| Real database on the laptop, beside its logs: 1,079 threads that no log has   | 144       | 32,971    | 0           |
-| Real database on the PC, beside its logs: 69 of 8,684 threads that no log has | 20        | 3,000     | 0           |
-| Real logs of the four apps on the laptop, 2,873 MB                            | 56        | 160,087   | 0           |
-| Real database of OpenCode on the PC                                           | 14        | 8,040     | 0           |
+| Logs                                                                         | Questions | Matches   | Differences |
+| ---------------------------------------------------------------------------- | --------- | --------- | ----------- |
+| Made-up logs and databases with random content, 5,455 sets, all five apps    | 1,180,179 | 9,659,966 | 0           |
+| Real database on the laptop, as if no log were there: 2,688 threads          | 864       | 51,751    | 0           |
+| Real database on the laptop, beside its logs: 1,079 threads that no log has  | 144       | 32,971    | 0           |
+| Real database on the PC, beside its logs: 2 of 8,728 threads that no log has | 10        | 63        | 0           |
+| Real logs of the four apps on the laptop, 2,873 MB                           | 56        | 160,087   | 0           |
+| Real database of OpenCode on the PC                                          | 14        | 8,040     | 0           |
 
-The program prints the newest 1,000 matches of a question at most, and only those were compared one by one. In the third row, 27 of them came from the database. The other 32,944 came from logs, and each named the right thread. For the older ones, their number was compared. The logs of the four apps were read again because messages of Claude Code count in another way since this version. On the PC, other work kept the computer too busy for more than a small part, and on the Mac there was no memory left for it.
+The program prints the newest 1,000 matches of a question at most, and only those were compared one by one. In the third row, 27 of them came from the database. The other 32,944 came from logs, and each named the right thread. For the older ones, their number was compared. The logs of the four apps were read again because messages of Claude Code count in another way since this version. On the PC, other work kept the computer too busy for more than two threads. The program from before the review below was compared there with 69 threads, 20 questions, and 3,000 matches, and there was no difference either. On the Mac there was no memory left for it.
 
-**The program from before this version** and the new one also got eleven questions about the PC's real logs, 5.5 GB without T3 Code's database. For the seven about commands and files, all matches were the same: up to 1,000 of each were compared one by one, and of the others the number. The four about messages were asked about eleven parts of the logs, one after the other, so that more matches could be compared one by one. The old program has 14,646 there, and the new one 12,073. What differs has five causes:
+**The program from before this version** and the new one also got eleven questions about the PC's real logs, 5.5 GB without T3 Code's database. They were asked about eleven parts of the logs, one after the other, and the newest 1,000 matches in each part were compared one by one. For the seven questions about commands and files, both programs have the same 36,727 matches. For the four about messages, the old program has 14,646, and the new one 12,073. What differs has five causes:
 
 | What differs                                                   | Matches |
 | -------------------------------------------------------------- | ------- |
