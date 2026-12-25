@@ -176,17 +176,13 @@ fn piece(
     if m.moment != d.moment {
         let all = messages(mut d, files, file)?
         if m.next > 0 {
-            let last = m.all[m.next - 1].clone()
             // The person can have taken messages back, so the count isn't enough.
-            let next: u64 = 0
-            while next < all.len() && !all[next].after(last) { next += 1 }
-            // The numbers of the lines go on, whatever happened to those before.
-            let before: Vec<Place> = []
-            for k in 0..m.next { before.push(m.all[k].clone()) }
-            for k in next..all.len() { before.push(all[k].clone()) }
-            all = before
+            let last = m.all[m.next - 1].clone()
+            all.retain { p => p.after(last) }
         }
-        m.all = all
+        // The numbers of the lines go on, whatever happened to those before.
+        m.all.truncate(m.next)
+        m.all.append_move(move all)
         m.moment = d.moment
     }
     let k = m.next

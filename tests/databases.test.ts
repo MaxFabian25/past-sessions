@@ -478,6 +478,44 @@ describe("OpenCode", () => {
     },
   );
 
+  test("the messages of version 1 come by their time, and then by their ID", () => {
+    const home = homeOf(
+      own([], { written: "first" }),
+      own([{ you: "pool" }], { id: ses(2), written: "first" }),
+    );
+    const db = new Database(path.join(home, FILE));
+    const day = Date.parse("2026-12-03T10:00:00.000Z");
+    for (const [id, days] of [
+      ["msg_1", 1],
+      ["msg_3", 0],
+      ["msg_2", 0],
+      ["msg_4", -1],
+    ] as const) {
+      const at = day + days * 86_400_000;
+      db.query("INSERT INTO message VALUES (?, ?, ?, ?, ?)").run(
+        id,
+        ses(1),
+        at,
+        at,
+        '{"role":"user"}',
+      );
+      db.query("INSERT INTO part VALUES (?, ?, ?, 1, 1, ?)").run(
+        `prt_${id}`,
+        id,
+        ses(1),
+        JSON.stringify({ type: "text", text: id }),
+      );
+    }
+    db.close();
+    expect(shown(home, ses(1)).map(({ text }) => text)).toEqual([
+      "msg_4",
+      "msg_2",
+      "msg_3",
+      "msg_1",
+    ]);
+    expect(run(home, ["sessions"]).stdout).toContain("  2026-12-04 11:00\n");
+  });
+
   test("a title with line breaks and terminal codes stays on its line", () => {
     const home = homeOf(own([{ you: "a" }], { title: "The\n\u001b[31mpool" }));
     const { stdout } = run(home, ["sessions"]);
@@ -559,10 +597,15 @@ describe("OpenCode", () => {
   });
 
   test("texts of every length, however the database splits them", () => {
-    // With pages this small, most rows go on in other pages.
-    const lengths = Array.from({ length: 900 }, (_, i) => 330 + i);
-    const steps = lengths.map((n) => ({ you: `${"x".repeat(n)}end` }));
-    for (const pageSize of [512, 1024]) {
+    // With pages this small, most rows go on in other pages. Every second message has another field, and with it the
+    // rows of one session are all even or all odd.
+    for (const [pageSize, least] of [
+      [512, 330],
+      [512, 331],
+      [1024, 330],
+    ] as const) {
+      const lengths = Array.from({ length: 900 }, (_, i) => least + i);
+      const steps = lengths.map((n) => ({ you: `${"x".repeat(n)}end` }));
       const home = homeKept({ pageSize }, own(steps, { pace: 1 }));
       const { stdout } = run(home, [
         "said",
@@ -576,6 +619,45 @@ describe("OpenCode", () => {
       );
       expect(found.toSorted((a, b) => a - b)).toEqual(lengths);
     }
+  });
+
+  test("IDs of every length, however the index splits them", () => {
+    const stories = Array.from({ length: 700 }, (_, i) =>
+      own([{ you: "pool" }], {
+        id: `ses_${String(i).padStart(3, "0")}${"x".repeat(i)}`,
+      }),
+    );
+    const { stdout, stderr } = run(homeKept({ pageSize: 512 }, ...stories), [
+      "said",
+      "pool",
+    ]);
+    expect([last(stdout), stderr]).toEqual([
+      "700 matches in 700 of 700 sessions.",
+      "",
+    ]);
+  });
+
+  test("messages of no session, and columns of any kind, are in nobody's way", () => {
+    const home = homeOf(own([{ you: "the pool" }, { agent: "a pool" }]));
+    const db = new Database(path.join(home, FILE));
+    db.run(
+      `CREATE TABLE copy AS SELECT *, x'' AS nothing FROM session_message`,
+    );
+    db.run("DROP TABLE session_message");
+    db.run("ALTER TABLE copy RENAME TO session_message");
+    // An index has these before and after the texts.
+    for (const id of ["NULL", "7", "x'ff'"])
+      for (let i = 0; i < 9; i++)
+        db.run(
+          `INSERT INTO session_message SELECT id, ${id}, type, ${String(i)}, 1, 1, data, nothing FROM session_message LIMIT 1`,
+        );
+    db.run("CREATE INDEX of_session ON session_message (session_id, seq)");
+    db.close();
+    const { stdout, stderr } = run(home, ["said", "pool"]);
+    expect([last(stdout), stderr]).toEqual([
+      "2 matches in 1 of 1 session.",
+      "",
+    ]);
   });
 
   test("no session yet, and a database that isn't there, are no trouble", () => {
@@ -610,6 +692,22 @@ describe("OpenCode", () => {
     expect(
       said({ XDG_DATA_HOME: path.join(second, ".local/share") }, "/nowhere"),
     ).toEqual(one);
+  });
+
+  test("two databases of the same size and time are two", () => {
+    const home = homeOf(own([{ you: "One pool" }]));
+    const other = homeOf(own([{ you: "Two pool" }], { id: ses(2) }));
+    const files = [FILE, `${OPENCODE}/opencode-dev.db`].map((name) =>
+      path.join(home, name),
+    );
+    const [first = "", second = ""] = files;
+    fs.copyFileSync(path.join(other, FILE), second);
+    for (const file of files) fs.utimesSync(file, 1, 1);
+    expect(fs.statSync(second).size).toBe(fs.statSync(first).size);
+    const { stdout } = run(home, ["said", "pool"]);
+    expect(last(stdout)).toBe("2 matches in 2 of 2 sessions.");
+    expect(stdout).toContain("One pool");
+    expect(stdout).toContain("Two pool");
   });
 
   test("a path of a database needs the ID when there are more sessions in it", () => {
@@ -704,6 +802,11 @@ describe("the databases that apps write to", () => {
       "it isn't a database that past knows",
       // In UTF-16.
       (b: Buffer) => Buffer.from(b.with(59, 2)),
+    ],
+    [
+      "it isn't a database that past knows",
+      // In a form that a later SQLite may bring.
+      (b: Buffer) => Buffer.from(b.with(19, 3)),
     ],
     ["the database is damaged", (b: Buffer) => b.subarray(0, 4096)],
     ["the database is damaged", (b: Buffer) => b.fill(0, 100, 200)],

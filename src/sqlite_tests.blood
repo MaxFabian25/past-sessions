@@ -22,6 +22,10 @@ test "a column that no row has isn't counted" {
     assert columns("CREATE TABLE t (a, b text GENERATED ALWAYS AS (a || 'x') VIRTUAL, c AS (1), d AS (2) STORED, as_e)") == ["a", "d", "as_e"]
 }
 
+test "what comes after the columns names none" {
+    assert columns("CREATE TABLE t (a, b text) STRICT, WITHOUT ROWID") == ["a", "b"]
+}
+
 test "the columns of an index" {
     assert columns("CREATE UNIQUE INDEX `i` ON `t` (`a`,`b` DESC) WHERE (`c`) > 1") == ["a", "b"]
 }

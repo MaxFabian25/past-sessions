@@ -119,15 +119,20 @@ interface Row {
 /** The lines that are whole. A line without its end counts too. */
 function rows(bytes: Uint8Array): Array<Row> {
   const out: Array<Row> = [];
-  for (const [i, line] of new TextDecoder()
-    .decode(bytes)
-    .split("\n")
-    .entries()) {
+  // One line at a time, because the text of a whole log can take up more than a gigabyte.
+  for (let line = 1, at = 0; at <= bytes.length; line += 1) {
+    const found = bytes.indexOf(10, at);
+    const end = found < 0 ? bytes.length : found;
+    const text = new TextDecoder("utf-8", { ignoreBOM: line > 1 });
     try {
-      out.push({ line: i + 1, json: new Any(JSON.parse(line)) });
+      out.push({
+        line,
+        json: new Any(JSON.parse(text.decode(bytes.subarray(at, end)))),
+      });
     } catch {
       // Cut off, or not JSON.
     }
+    at = end + 1;
   }
   return out;
 }

@@ -60,6 +60,8 @@ const SECOND = [
   `CREATE INDEX \`session_message_user_idx\` ON \`session_message\` (\`session_id\`,\`seq\`) WHERE \`type\` = 'user'`,
   `CREATE UNIQUE INDEX \`session_message_session_seq_idx\` ON \`session_message\` (\`session_id\`,\`seq\`)`,
   `CREATE INDEX \`session_message_session_type_seq_idx\` ON \`session_message\` (\`session_id\`,\`type\`,\`seq\`)`,
+  `CREATE INDEX \`session_message_session_time_created_id_idx\` ON \`session_message\` (\`session_id\`,\`time_created\`,\`id\`)`,
+  `CREATE INDEX \`session_message_time_created_idx\` ON \`session_message\` (\`time_created\`)`,
   // The app has a table for searching, too, and triggers that fill it.
   `CREATE VIEW session_search_source AS SELECT id, title FROM session_v2`,
   `CREATE TABLE \`kv\` (\`key\` text PRIMARY KEY, \`value\` text)`,
@@ -115,6 +117,7 @@ const FIRST_INDEXES = [
   [
     `CREATE INDEX \`message_session_idx\` ON \`message\` (\`session_id\`)`,
     `CREATE INDEX \`part_message_idx\` ON \`part\` (\`message_id\`)`,
+    `CREATE INDEX \`part_session_idx\` ON \`part\` (\`session_id\`)`,
   ],
   [
     `CREATE INDEX \`message_session_time_created_id_idx\` ON \`message\` (\`session_id\`,\`time_created\`,\`id\`)`,

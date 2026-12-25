@@ -1,7 +1,8 @@
 /**
  * Compares the program with the simple reader on the logs of a real home folder, and prints counts, never content:
- * `bun tests/real-logs.ts [HOME] [MINUTES]`. Logs that changed in the last ten minutes, or in as many as you say, are
- * left out, so that both read the same. Databases are always there, and are read as they were at one moment.
+ * `bun tests/real-logs.ts [HOME] [MINUTES] [APP]`. Logs that changed in the last ten minutes, or in as many as you
+ * say, are left out, so that both read the same. Databases are always there, and are read as they were at one moment.
+ * With `claude`, `codex`, `antigravity` or `opencode` as the third word, only that app's logs are read.
  */
 import * as fs from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -35,7 +36,8 @@ const QUESTIONS: ReadonlyArray<Question> = [
 ];
 
 /** The same logs under another home folder, as links, without those that are still being written. */
-function settled(home: string, to: string, minutes: number) {
+function settled(home: string, to: string, minutes: number, app = "") {
+  const has = (name: string) => app === "" || app === name;
   const before = Date.now() - minutes * 60_000;
   const logs: Array<{ readonly link: string; readonly size: number }> = [];
   const add = (name: string) => {
@@ -46,13 +48,13 @@ function settled(home: string, to: string, minutes: number) {
     fs.symlinkSync(path.join(home, name), link);
     logs.push({ link, size: about.size });
   };
-  for (const root of [
-    ".claude/projects",
-    ".codex/sessions",
-    ".codex/archived_sessions",
-  ]) {
+  for (const [name, root] of [
+    ["claude", ".claude/projects"],
+    ["codex", ".codex/sessions"],
+    ["codex", ".codex/archived_sessions"],
+  ] as const) {
     const folder = path.join(home, root);
-    if (!fs.existsSync(folder)) continue;
+    if (!has(name) || !fs.existsSync(folder)) continue;
     for (const name of fs.readdirSync(folder, {
       recursive: true,
       encoding: "utf8",
@@ -83,10 +85,10 @@ function settled(home: string, to: string, minutes: number) {
       if (fs.existsSync(link))
         logs.push({ link, size: fs.statSync(link).size });
   };
-  if (fs.existsSync(path.join(home, OPENCODE)))
+  if (has("opencode") && fs.existsSync(path.join(home, OPENCODE)))
     for (const name of fs.readdirSync(path.join(home, OPENCODE)))
       if (/^opencode(-.*)?\.db$/.test(name)) copy(path.join(OPENCODE, name));
-  for (const folder of antigravityFolders(home)) {
+  for (const folder of has("antigravity") ? antigravityFolders(home) : []) {
     copy(path.join(path.relative(home, folder), "conversation_summaries.db"));
     const brain = path.join(folder, "brain");
     if (!fs.existsSync(brain)) continue;
@@ -113,49 +115,61 @@ const isOther = ({
   readonly size: number;
 }) => fs.statSync(link, { throwIfNoEntry: false })?.size !== size;
 
+/** A number for a match. A real home folder has more matches than fit in memory as text. */
+const short = (key: string) => Number(BigInt.asUintN(53, Bun.hash.wyhash(key)));
+
 const program = Effect.gen(function* () {
-  const [from = homedir(), minutes = "10"] = process.argv.slice(2);
+  const [from = homedir(), minutes = "10", app] = process.argv.slice(2);
   const home = fs.mkdtempSync(path.join(tmpdir(), "past-real-"));
   yield* Effect.gen(function* () {
-    const logs = settled(from, home, Number(minutes));
+    const logs = settled(from, home, Number(minutes), app);
     const bytes = logs.reduce((sum, { size }) => sum + size, 0);
     yield* Console.log(
       `${String(logs.length)} logs, ${(bytes / 1e6).toFixed(0)} MB`,
     );
-    const wanted = QUESTIONS.map(() => new Array<string>());
+    /** For each question, how often the reader found each match. */
+    const wanted = QUESTIONS.map((q) => ({
+      q,
+      all: new Map<number, number>(),
+      count: 0,
+    }));
     readEach(home, (session) => {
-      for (const [i, q] of QUESTIONS.entries())
-        for (const found of answer([session], q)) wanted[i]?.push(keyOf(found));
+      for (const want of wanted)
+        for (const found of answer([session], want.q)) {
+          const key = short(keyOf(found));
+          want.all.set(key, (want.all.get(key) ?? 0) + 1);
+          want.count += 1;
+        }
     });
     let different = 0;
-    for (const [i, q] of QUESTIONS.entries()) {
-      const want = wanted[i] ?? [];
+    for (const { q, all, count } of wanted) {
       const words = typedOf(q);
       const said =
         /^(\d+) match/.exec(
           run(home, words).stdout.split("\n").at(-2) ?? "",
         )?.[1] ?? "0";
-      const same = Number(said) === want.length;
+      const same = Number(said) === count;
       // The program prints at most 1,000 matches, so each of those has to be among the ones that the reader found.
-      const all = new Map<string, number>();
-      for (const key of want) all.set(key, (all.get(key) ?? 0) + 1);
       let strange = 0;
-      const keys = keysOf(run(home, argumentsOf(q)).stdout);
+      const keys = keysOf(run(home, argumentsOf(q)).stdout).map(short);
       for (const key of keys) {
         const left = all.get(key) ?? 0;
         if (left === 0) strange += 1;
         else all.set(key, left - 1);
       }
-      if (!same || strange > 0 || keys.length !== Math.min(1000, want.length))
+      if (!same || strange > 0 || keys.length !== Math.min(1000, count))
         different += 1;
       yield* Console.log(
-        `${words.join(" ")}: program ${said}, reader ${String(want.length)}, unlike ${String(strange)} of ${String(keys.length)}`,
+        `${words.join(" ")}: program ${said}, reader ${String(count)}, unlike ${String(strange)} of ${String(keys.length)}`,
       );
     }
     yield* Console.log(
       different === 0
         ? "No difference."
         : `${String(different)} questions differ.`,
+    );
+    yield* Console.log(
+      `The reader used at most ${(process.resourceUsage().maxRSS / 1024).toFixed(0)} MB.`,
     );
     const changed = logs.filter(isOther).length;
     if (changed > 0)
