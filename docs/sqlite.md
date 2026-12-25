@@ -1,12 +1,12 @@
 # How `past` reads SQLite databases
 
-OpenCode keeps its sessions in a SQLite database, and Antigravity the folder of each session. `past` reads both with a reader of its own, `src/sqlite.blood`. This page says why, and why its answers can be trusted while the app writes to the same database.
+OpenCode and T3 Code keep their sessions in a SQLite database, and Antigravity the folder of each session. `past` reads all three with a reader of its own, `src/sqlite.blood`. This page says why, and why its answers can be trusted while the app writes to the same database.
 
 ## What has to hold
 
 - **Not one byte changes,** also not in the files that SQLite puts beside a database.
 - **The app never waits for `past`.** So `past` takes no lock.
-- **Memory doesn't grow with the size of the database.** OpenCode's had 194 MB on one computer.
+- **Memory doesn't grow with the size of the database.** OpenCode's had 194 MB on one computer, and T3 Code's 30 GB.
 - **What the app has just written is found.** It is in the log, `opencode.db-wal`, and not yet in the database itself.
 - **An answer is never put together from two states of the database.** When `past` can't get a whole one, it says so.
 
@@ -23,7 +23,7 @@ Blood's `bsqlite` was tried first, with Blood 0.0.22 on a Mac and a made-up data
 
 The library isn't wrong in this. SQLite's own rules for reading beside a writer need a mark in the file `-shm`, and that is a change. SQLite can also open a database as `immutable`, without any mark. Then it ignores the log, and it can't notice a change.
 
-Reading alone needs a small part of SQLite: pages, trees, and rows. The [file format](https://www.sqlite.org/fileformat.html) is documented. Databases have had it since 2004, and logs since 2010. `src/sqlite.blood` has about 600 lines.
+Reading alone needs a small part of SQLite: pages, trees, and rows. The [file format](https://www.sqlite.org/fileformat.html) is documented. Databases have had it since 2004, and logs since 2010. `src/sqlite.blood` has about 750 lines.
 
 ## How it reads
 
@@ -34,6 +34,11 @@ Reading alone needs a small part of SQLite: pages, trees, and rows. The [file fo
 5. It looks at the state again. If it is no longer the same, the answer is thrown away, and everything starts again.
 
 It tries ten times, with pauses that add up to 0.45 seconds. After that, a note says that the database `changed again and again while past read it`.
+
+**T3 Code's database needs two more things,** because of its size:
+
+- **An index leads to the entries that a search needs.** `past` looks up which threads no log has, and then only their messages, commands, or files, by `thread_id` and `type`. A command is read up to its output, unless you search in outputs.
+- **It asks for pages before it needs them.** A disk gives many pages at once in about the time of one. So `past` tells the system which pages the next 32 rows start on, and goes on with the first. Pages near each other go into one request.
 
 A session is read in steps of about 256 KB. Each step has a state of its own, so a long session can have a message that came while it was read. A log file that grows does the same.
 
@@ -53,8 +58,8 @@ With step 5 taken out of the program, the second program found wrong answers wit
 
 ## What it can't read
 
-- **A database after a crash without a log.** When its journal is still there, only the app can take the unfinished change back, and until then `past` can't read it. OpenCode and Antigravity use a log.
-- **Text in UTF-16, tables made with `WITHOUT ROWID`, and rows with negative numbers.** Neither app has them where `past` looks, and there would be a note.
+- **A database after a crash without a log.** When its journal is still there, only the app can take the unfinished change back, and until then `past` can't read it. All three apps use a log.
+- **Text in UTF-16, tables made with `WITHOUT ROWID`, and rows with negative numbers.** None of the three apps has them where `past` looks, and there would be a note.
 - **A row of more than 16 MiB.** It gets a note, as a line of a log does.
 - **A database that leads round in circles.** In a damaged file, or in one that somebody made for it, thousands of entries can lead to the same long row. A sound database needs about six times its own size to be read for one answer. After sixteen times, `past` stops with a note that names the session, or the database when it was still looking for sessions.
 

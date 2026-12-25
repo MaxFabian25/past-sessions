@@ -388,6 +388,8 @@ fn is_far(start: [u8]) -> bool { std.bytes.find(start, 0, start.len(), "\"childT
 /// stands before the output.
 fn Sift.may_count(sift: Sift, kind: str, start: [u8]) -> bool {
     if sift.mark.is_empty() || sift.output || !(kind == "command_execution" || kind == "dynamic_tool") { return true }
+    // The start has the whole command, because quotes inside a text are written in another way than those around `output`.
+    if kind == "command_execution" && past.seek.find(start, 0, sift.mark) == start.len() { return false }
     let end = before_output(start)
     end == 0 || past.seek.find(start[0..end], 0, sift.mark) < end
 }
