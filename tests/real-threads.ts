@@ -6,16 +6,17 @@
  *
  * With `alone`, the logs of the other apps are left out, so that every thread is read from the database. Without it, the
  * script also checks which threads have a log, and that the matches from those logs name their thread. The answers have the
- * newest 1,000 matches only, so it compares the numbers of all matches, too. With a number of threads, folders with more of
- * them are left out, and each round takes one, for a computer with a slow or busy disk.
+ * newest 1,000 matches only, so it compares the numbers of all matches, too: those in threads without a log, and those in
+ * messages that a log of Codex only points to. With a number of threads, folders with more of them are left out, and each
+ * round takes one, for a computer with a slow or busy disk.
  */
 import * as fs from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import * as path from "node:path";
 import { Clock, Console, DateTime, Effect, Random } from "effect";
 import { argumentsOf, foundIn, run, typedOf } from "./compare.ts";
-import { answer, keyOf, readThreads } from "./oracle.ts";
-import type { Listed, Question, Thread } from "./oracle.ts";
+import { answer, keyOf, pointedTo, readThreads } from "./oracle.ts";
+import type { Listed, Question, Session, Thread } from "./oracle.ts";
 
 const QUESTIONS: ReadonlyArray<Question> = [
   { said: ["the"] },
@@ -103,6 +104,7 @@ const sum = {
   questions: 0,
   matches: 0,
   logs: 0,
+  pointed: 0,
   counted: 0,
   different: 0,
   slow: 0,
@@ -114,11 +116,14 @@ function differs(
   q: Question,
   {
     mine,
+    pointed,
     settled,
     threads,
     without,
   }: {
     readonly mine: ReadonlyArray<Match>;
+    /** What a log only points to. Without the database, the program doesn't find it. */
+    readonly pointed: ReadonlyArray<Session>;
     readonly settled: ReadonlySet<string>;
     readonly threads: ReadonlyMap<string, string>;
     /** A folder that is T3 Code's without its database, unless a thread changes just now. */
@@ -146,9 +151,11 @@ function differs(
     without === undefined
       ? 0
       : countOf(home, q) - countOf(home, q, { T3CODE_HOME: without });
+  const inLogs = without === undefined ? 0 : answer(pointed, q).length;
   if (without !== undefined) sum.counted += 1;
+  sum.pointed += inLogs;
   return (
-    (without === undefined ? 0 : Math.abs(more - mine.length)) +
+    (without === undefined ? 0 : Math.abs(more - mine.length - inLogs)) +
     strange.length +
     lacking(theirs, mine).length +
     lacking(
@@ -198,6 +205,7 @@ const program = Effect.gen(function* () {
   yield* Console.log(
     `${String(all.length)} threads that no log has, in ${String(new Set(all.map((t) => t.folder)).size)} folders`,
   );
+  const pointed = pointedTo(home);
   const small = new Set(
     [...new Set(all.map((t) => t.folder))].filter(
       (folder) =>
@@ -228,12 +236,13 @@ const program = Effect.gen(function* () {
         const { settled, threads } = left;
         const mine = left.found[f]?.[k] ?? [];
         const without = left.busy.has(project) ? undefined : bare;
-        if (differs(home, q, { mine, settled, threads, without }) === 0)
-          continue;
+        const own = { mine, pointed, settled, threads, without };
+        if (differs(home, q, own) === 0) continue;
         // T3 Code can have written to one of them, or deleted old steps. So this lists the threads afresh.
         const again = read(home, [project], before, {});
         const more = differs(home, q, {
           mine: again.found[0]?.[k] ?? [],
+          pointed: pointedTo(home),
           settled: again.settled,
           threads: again.threads,
           without: again.busy.has(project) ? undefined : bare,
@@ -247,7 +256,7 @@ const program = Effect.gen(function* () {
     for (const id of left.settled) compared.add(id);
   }
   yield* Console.log(
-    `${String(compared.size)} threads, ${String(sum.questions)} questions, ${String(sum.matches)} matches from the database, ${String(sum.logs)} from logs; for ${String(sum.counted)} questions all were counted; ${String(sum.slow)} answers took too long`,
+    `${String(compared.size)} threads, ${String(sum.questions)} questions, ${String(sum.matches)} matches from the database, ${String(sum.logs)} from logs; for ${String(sum.counted)} questions all were counted, with ${String(sum.pointed)} matches in messages that a log only points to; ${String(sum.slow)} answers took too long`,
   );
   yield* Console.log(
     sum.questions === 0

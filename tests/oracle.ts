@@ -2139,14 +2139,9 @@ export function readEach(home: string, f: (session: Session) => void): void {
     false,
     (threadOf, entryOf) => {
       readLogs(home, (session, above) => {
-        const { pointers = [], messages } = session;
-        const passed = pointers.flatMap(({ item, ...at }) => {
-          const said = entryOf(item);
-          return said === undefined ? [] : [{ ...at, ...said }];
-        });
         f({
           ...session,
-          messages: [...messages, ...passed],
+          messages: [...session.messages, ...textsOf(session, entryOf)],
           thread: threadOf(ownId(session.id), above),
         });
       });
@@ -2245,6 +2240,57 @@ function subagentsIn(brain: string): Map<string, string> {
 const aboveIn = (file: string) =>
   /([^/]+)\/subagents\//.exec(file)?.slice(1) ?? [];
 
+/** Calls `f` with the ID and the text of each log of Codex. */
+function readCodex(home: string, f: (id: string, bytes: Buffer) => void): void {
+  const all = [
+    ...logsIn(home, ".codex/sessions"),
+    ...logsIn(home, ".codex/archived_sessions"),
+  ];
+  for (const file of all) {
+    const name = /rollout-.{19}-(.+?)\.jsonl(\.zst)?$/.exec(file);
+    if (
+      name === null ||
+      (name[2] !== undefined && all.includes(file.slice(0, -4)))
+    )
+      continue;
+    const bytes = fs.readFileSync(file);
+    f(name[1] ?? "", name[2] === undefined ? bytes : zstdDecompressSync(bytes));
+  }
+}
+
+/** The messages that a session only points to, with the texts that T3 Code has. */
+const textsOf = (
+  { pointers = [] }: Session,
+  entryOf: (id: string) => ReturnType<typeof writtenIn>,
+): Array<Message> =>
+  pointers.flatMap(({ item, ...at }) => {
+    const said = entryOf(item);
+    return said === undefined ? [] : [{ ...at, ...said }];
+  });
+
+/**
+ * The sessions in a real home folder whose log only points to some of the messages, with those messages and nothing else.
+ * They are in the answer only when the database of T3 Code is there, but the program shows them from the log.
+ */
+export function pointedTo(home: string): Array<Session> {
+  const file = path.join(home, ".t3/userdata/statev2.sqlite");
+  const out: Array<Session> = [];
+  const db = new Database(file, { readonly: true });
+  try {
+    db.run("PRAGMA query_only = 1");
+    readCodex(home, (id, bytes) => {
+      if (!bytes.includes("Read the message with t3_thread_read ")) return;
+      const session = codex(id, rows(bytes));
+      const messages = textsOf(session, (item) => entryIn(db, item));
+      if (messages.length > 0)
+        out.push({ ...session, messages, commands: [], touches: [] });
+    });
+  } finally {
+    db.close();
+  }
+  return out;
+}
+
 function readLogs(home: string, f: Each): void {
   const claudes = logsIn(home, ".claude/projects").filter((f) =>
     f.endsWith(".jsonl"),
@@ -2262,26 +2308,9 @@ function readLogs(home: string, f: Each): void {
       aboveIn(file),
     );
   }
-  const codexes = [
-    ...logsIn(home, ".codex/sessions"),
-    ...logsIn(home, ".codex/archived_sessions"),
-  ];
-  for (const file of codexes) {
-    const name = /rollout-.{19}-(.+?)\.jsonl(\.zst)?$/.exec(file);
-    if (
-      name === null ||
-      (name[2] !== undefined && codexes.includes(file.slice(0, -4)))
-    )
-      continue;
-    const bytes = fs.readFileSync(file);
-    f(
-      codex(
-        name[1] ?? "",
-        rows(name[2] === undefined ? bytes : zstdDecompressSync(bytes)),
-      ),
-      [],
-    );
-  }
+  readCodex(home, (id, bytes) => {
+    f(codex(id, rows(bytes)), []);
+  });
   for (const folder of antigravityFolders(home)) {
     const brain = path.join(folder, "brain");
     if (!fs.existsSync(brain)) continue;
