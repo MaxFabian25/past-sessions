@@ -2,7 +2,7 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import * as path from "node:path";
-import { run } from "./compare.ts";
+import { PROGRAM, run } from "./compare.ts";
 import { filesOf } from "./files.ts";
 import { EVERY_THREAD, threadFormsIn } from "./forms.ts";
 import { homes, ID, last, shown, story } from "./homes.ts";
@@ -629,6 +629,60 @@ describe("the database", () => {
     const { stdout, stderr } = run(home, ["said", "pool"]);
     expect([last(stdout), stderr]).toEqual(["1 match in 1 of 1 session.", ""]);
   });
+
+  test("each entry is found once while T3 Code writes, and only whole changes", async () => {
+    const long = Array.from({ length: 400 }, (_, i) => ({
+      agent: `stays ${String(i)} ${"y".repeat(3000)}`,
+    }));
+    const home = homeOf(
+      inT3(long, { thread: "thread-long", gone: true }, { id: apart(1) }),
+      inT3(
+        [{ agent: "left -1" }],
+        { thread: "thread-pairs", gone: true },
+        { id: apart(2) },
+      ),
+    );
+    const writer = Bun.spawn([
+      process.execPath,
+      path.join(import.meta.dirname, "writer.ts"),
+      path.join(home, ".t3/userdata/statev2.sqlite"),
+      "wal",
+      "6",
+    ]);
+    const ask = async (...args: ReadonlyArray<string>) => {
+      const child = Bun.spawn([PROGRAM, ...args, "--json", "--limit", "1000"], {
+        env: { HOME: home },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(await new Response(child.stderr).text()).toBe("");
+      return new Response(child.stdout).text();
+    };
+    let newest = -1;
+    let answers = 0;
+    while (writer.exitCode === null) {
+      const stays = await ask("said", "stays");
+      const numbers = [...stays.matchAll(/"text":"stays (\d+) /g)].map(
+        ([, n]) => Number(n),
+      );
+      expect(numbers.toSorted((a, b) => a - b)).toEqual(long.map((_, i) => i));
+      const pairs = Map.groupBy(
+        (await ask("said", " "))
+          .matchAll(/"text":"(left|right) (\d+)/g)
+          .map(([, side, n]) => ({ side, n: Number(n) })),
+        ({ n }) => n,
+      );
+      const own = [...pairs.keys()].toSorted((a, b) => a - b);
+      expect([...pairs.values()].every((two) => two.length === 2)).toBe(true);
+      expect(own).toEqual(own.map((_, i) => (own[0] ?? 0) + i));
+      expect(own.at(-1) ?? -1).toBeGreaterThanOrEqual(newest);
+      newest = own.at(-1) ?? -1;
+      answers += 1;
+    }
+    expect(await writer.exited).toBe(0);
+    expect(answers).toBeGreaterThan(3);
+    expect(newest).toBeGreaterThan(20);
+  }, 60_000);
 
   test("a damaged entry is named, and those around it are found", () => {
     const home = homeOf(
