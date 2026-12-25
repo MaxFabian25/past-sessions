@@ -1,6 +1,6 @@
 # The forms of OpenCode's sessions
 
-`past` reads these from version 0.2.0 on. OpenCode has no log files. It keeps its sessions in a SQLite database, and [sqlite.md](sqlite.md) says how `past` reads that. The forms below come from OpenCode's [public source](https://github.com/anomalyco/opencode), read at 1.2.0, 1.19.6, 2.0.0, 2.2.7, 2.3.2, 2.5.1, and at its newest state of 24 December 2026. They were then compared with the real databases of three computers, which hold 143 sessions of the versions 2.0.30 to 2.6.7, by counting the names of tables, fields, types, and tools.
+`past` reads these from version 0.2.0 on. OpenCode has no log files. It keeps its sessions in a SQLite database, and [sqlite.md](sqlite.md) says how `past` reads that. The forms below come from OpenCode's [public source](https://github.com/anomalyco/opencode), read at 1.2.0, 1.19.6, 2.0.0, 2.2.7, 2.3.2, 2.5.1, and at its newest state of 24 December 2026. They were then compared with the real databases of three computers, which hold 143 sessions of the versions 2.0.30 to 2.6.6, by counting the names of tables, fields, types, and tools.
 
 ## Where they are
 
@@ -20,6 +20,8 @@ Before version 1.2, of February 2026, OpenCode had a folder of small files, `sto
 Version 2 copies the sessions of version 1 into its own tables and keeps the old ones. A session that is in both is read from the new ones.
 
 **The number of a message is its place in the session,** and `past` shows it where a log has the number of a line. When someone takes messages back, the ones after them move up.
+
+A session is as new as its last message. The app notes a time for the session, too, but in all but one of the 143 a last message is a little newer.
 
 The other 31 tables are left out:
 

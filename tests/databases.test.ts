@@ -371,16 +371,17 @@ describe("OpenCode", () => {
     );
   });
 
-  test("a session of version 1 is as new as its last message", () => {
-    const { stdout } = run(
-      homeOf(
-        own([{ you: "a" }, { you: "b" }], { written: "first", pace: 7200 }),
-      ),
-      ["sessions"],
-    );
-    expect(stdout).toContain(`  ${ses(1)}`.slice(0, 14));
-    expect(stdout).toContain("  2026-12-01 13:00\n");
-  });
+  test.each(["first", "inside"] as const)(
+    "a session is as new as its last message: %s",
+    (written) => {
+      const steps = [{ you: "a pool" }, { you: "the pool" }];
+      const home = homeOf(own(steps, { written, pace: 86_400 }));
+      const { stdout } = run(home, ["sessions"]);
+      expect(stdout).toContain(`  ${ses(1).slice(0, 12)}  2026-12-02 11:00\n`);
+      const since = run(home, ["said", "pool", "--since", "2026-12-02"]);
+      expect(last(since.stdout)).toBe("1 match in 1 of 1 session.");
+    },
+  );
 
   test("the first message is the title until the app has one", () => {
     const { title: _, ...untitled } = own([{ you: "The pool" }]);

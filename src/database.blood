@@ -70,8 +70,8 @@ fn sessions_in(mut d: past.sqlite.Database, files: past.sqlite.Files) -> Vec<Ses
         for s in move all {
             if known.contains(s.id) { continue }
             known.insert(s.id.clone())
-            // Version 1 doesn't always note a change of a session there.
-            if first { s.changed = std.num.max(s.changed, last_change(mut d, files, s.id)?) }
+            // The app doesn't note every change of a session there.
+            s.changed = std.num.max(s.changed, last_change(mut d, files, s.id, first)?)
             out.push(s)
         }
     }
@@ -79,10 +79,14 @@ fn sessions_in(mut d: past.sqlite.Database, files: past.sqlite.Files) -> Vec<Ses
     out
 }
 
-/// When the last message of a session of version 1 changed.
-fn last_change(mut d: past.sqlite.Database, files: past.sqlite.Files, id: str) -> i64 needs { std.sys.Fs } fails { past.reader.Problem } {
-    let t = table(d, "message", ["time_updated"])?
-    let all = d.entries(files, index(d, "message", ["session_id"], "time_created")?.0, [id.clone()])?
+/// The table with the messages of a version, and the column that puts them in order.
+fn message_table(first: bool) -> (str, str) { if first { ("message", "time_created") } else { ("session_message", "seq") } }
+
+/// When the last message of a session changed.
+fn last_change(mut d: past.sqlite.Database, files: past.sqlite.Files, id: str, first: bool) -> i64 needs { std.sys.Fs } fails { past.reader.Problem } {
+    let (name, order) = message_table(first)
+    let t = table(d, name, ["time_updated"])?
+    let all = d.entries(files, index(d, name, ["session_id"], order)?.0, [id.clone()])?
     if all.is_empty() || !(d.find(files, t.root, all[all.len() - 1].row)? is .Yes) { return 0 }
     d.whole(places(t, ["time_updated"])[0])
 }
@@ -102,8 +106,7 @@ struct Messages {
 
 /// Where the messages of `file` are.
 fn messages(mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.logs.File) -> Vec<Place> needs { std.sys.Fs } fails { past.reader.Problem } {
-    let name = if file.first { "message" } else { "session_message" }
-    let order = if file.first { "time_created" } else { "seq" }
+    let (name, order) = message_table(file.first)
     let t = table(d, name, ["id", "session_id", order.clone(), "data"])?
     let (root, ordered) = index(d, name, ["session_id"], order)?
     let out: Vec<Place> = []
@@ -199,7 +202,7 @@ fn piece(
 fn line(
     mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.logs.File, row: u64, mut out: std.bytes.Bytes,
 ) -> bool needs { std.sys.Fs } fails { past.reader.Problem } {
-    let t = table(d, if file.first { "message" } else { "session_message" }, [])?
+    let t = table(d, message_table(file.first).0, [])?
     match d.find(files, t.root, row)? {
         .Yes => (),
         .No => return true,

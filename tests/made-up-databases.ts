@@ -758,7 +758,6 @@ const asText = (data: Json | string) =>
 /** Puts a session of version 2 into its tables. */
 function putSecond(put: Put, story: Story, copied: ReadonlyArray<Row>): void {
   const all = [...copied, ...secondRows(story)];
-  const last = all.at(-1)?.at ?? Date.parse(story.start);
   put("session_v2", {
     id: story.id,
     project_id: "global",
@@ -769,7 +768,8 @@ function putSecond(put: Put, story: Story, copied: ReadonlyArray<Row>): void {
     title: story.title ?? null,
     version: "2.6.7",
     time_created: Date.parse(story.start),
-    time_updated: last,
+    // The app changes this before it adds a message, and not for every one.
+    time_updated: Date.parse(story.start),
   });
   for (const [i, row] of all.entries()) {
     // The numbers have gaps, and each one fits the ID of a copy.
@@ -823,7 +823,6 @@ function putFirst(put: Put, story: Story): void {
     title: story.title ?? `New session - ${story.start}`,
     version: "1.4.3",
     time_created: Date.parse(story.start),
-    // The app didn't always change this with a new message.
     time_updated: Date.parse(story.start),
   });
   for (const [i, row] of all.entries()) {
