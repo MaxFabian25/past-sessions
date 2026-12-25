@@ -169,11 +169,11 @@ Measured on 25 December 2026, with the program that becomes version 0.2.0. The s
 | Made-up logs and databases with random content, 2,378 sets with 4,267 sessions of OpenCode | 463,842   | 4,028,020 | 0           |
 | Real database of OpenCode on the PC: 121 sessions, 199 MB                                  | 14        | 8,127     | 0           |
 | Real logs on the PC, Antigravity's: 2,051 logs, 1,430 MB                                   | 14        | 240,855   | 0           |
-| Real logs on the PC, Claude Code's: 479 logs, 3,004 MB                                     | 14        | 145,703   | 0           |
+| Real logs on the PC, Claude Code's: 483 logs, 3,335 MB                                     | 14        | 158,401   | 0           |
 | Real logs on the Mac, all four apps: 2,513 logs, 9,503 MB                                  | 14        | 607,425   | 0           |
 | Real logs on the laptop, all four apps: 1,979 logs, 2,480 MB                               | 14        | 144,317   | 0           |
 
-The Mac has 7 sessions of OpenCode and the laptop 15. After the comparisons on these two, the program changed a little: in the order of old messages, and in the time of a session.
+The Mac has 7 sessions of OpenCode and the laptop 15. After the comparisons on these two, the program changed a little: in the order of old messages, and in the time of a session. The laptop's sessions of OpenCode were then compared again, without a difference. The Mac's weren't.
 
 The first random sets had 14 differences in 341,807 questions. All were faults of the second reader or of the made-up databases. Counting in the real databases found one of the program: OpenCode notes a time for each session, and in 142 of 143 it is older than the last message, by up to 131 seconds. So the newest sessions could come in the wrong order, and `past` now takes the time of the last message.
 
@@ -208,4 +208,4 @@ In the first round, 137 of 668 weren't noticed. All were read one by one, and te
 | `past sessions`            | 4 ms  | 4 ms   | 23 ms    |
 | The most memory of any     | 7 MB  | 8 MB   | 9 MB     |
 
-On the PC's real logs, `past` held at most 28 MB for OpenCode's database, 48 MB for Antigravity's logs, and 49 MB for Claude Code's. Its times there aren't given, because other work kept the PC too busy for them to say anything. The check for races between threads wasn't repeated.
+On the PC's real logs, `past` held at most 30 MB for OpenCode's database, 48 MB for Antigravity's logs, and 49 MB for Claude Code's. Its times there aren't given, because other work kept the PC too busy for them to say anything. The check for races between threads wasn't repeated.
