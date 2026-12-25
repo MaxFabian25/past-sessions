@@ -1520,6 +1520,16 @@ describe("Antigravity", () => {
     );
   });
 
+  test("the task of a subagent is its title when nothing else gives one", () => {
+    const { title: _, ...untitled } = story([{ you: "Look at the pool" }], {
+      ...agy,
+      parent: "9b8c7d6e-4b0e-4c55-9d0a-2f6f7c1e52d1",
+    });
+    expect(run(homeOf(untitled), ["said", "pool"]).stdout).toStartWith(
+      "web · Antigravity · Look at the pool",
+    );
+  });
+
   test("a subagent's report is found once, in its own log, though the session that gets it has a copy", () => {
     const child = "9b8c7d6e-4b0e-4c55-9d0a-2f6f7c1e52d1";
     const report = "The cause is the uncached tokenizer step.";

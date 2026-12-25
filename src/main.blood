@@ -263,10 +263,7 @@ fn fitting(files: Vec<past.logs.File>, wanted: str) -> Vec<u64> {
     // One database has many sessions.
     let inside: Vec<u64> = []
     for i in 0..files.len() {
-        if files[i].path == wanted {
-            if !(files[i].app is .OpenCode) { return [i] }
-            inside.push(i)
-        }
+        if files[i].path == wanted { inside.push(i) }
         if files[i].id == wanted { same.push(i) } else if files[i].id.starts_with(wanted) { start.push(i) }
     }
     if !inside.is_empty() { inside } else if same.is_empty() { start } else { same }
