@@ -78,7 +78,7 @@ fn sessions_in(mut d: past.sqlite.Database, files: past.sqlite.Files) -> Vec<Ses
         for s in move all {
             if known.contains(s.id) { continue }
             known.insert(s.id.clone())
-            let last = last_change(mut d, files, s.id, s.since)?
+            let last = last_change(mut d, files, s.id, s.since, s.deleted)?
             if s.deleted && last == 0 { continue }
             // The app doesn't note every change of a session there.
             s.changed = std.num.max(s.changed, last)
@@ -135,8 +135,9 @@ fn message_table(first: bool) -> str { if first { "message" } else { "session_me
 /// The column that puts them in order. Version 1 has no numbers, and neither had that beta before June 2026.
 fn order_of(t: past.sqlite.Table) -> str { if past.entry.is_among("seq", t.columns) { "seq" } else { "time_created" } }
 
-/// When the last message of a session changed. Those of version 1 count from `since` on.
-fn last_change(mut d: past.sqlite.Database, files: past.sqlite.Files, id: str, since: i64) -> i64 needs { std.sys.Fs } fails { past.reader.Problem } {
+/// When the last message of a session changed. Those of version 1 count from `since` on. When it is `deleted`, only these are
+/// left, and any of them can be one.
+fn last_change(mut d: past.sqlite.Database, files: past.sqlite.Files, id: str, since: i64, deleted: bool) -> i64 needs { std.sys.Fs } fails { past.reader.Problem } {
     let out: i64 = 0
     for first in versions(d)? {
         let name = message_table(first)
@@ -145,9 +146,10 @@ fn last_change(mut d: past.sqlite.Database, files: past.sqlite.Files, id: str, s
         let all = d.entries(files, root, [id.clone()])?
         let at = places(t, ["time_updated", "time_created"])
         // Without an index in their order, any of them can be the last.
-        for k in if ordered { all.len().saturating_sub(1) } else { 0 }..all.len() {
-            if first && ordered && all[k].order < since { continue }
-            if d.find(files, t.root, all[k].row, "")? is .Yes && (!first || d.whole(at[1]) >= since) { out = std.num.max(out, d.whole(at[0])) }
+        for k in if ordered && !deleted { all.len().saturating_sub(1) } else { 0 }..all.len() {
+            if !(d.find(files, t.root, all[k].row, "")? is .Yes) { continue }
+            let changed = d.whole(at[0])
+            if !first || std.num.max(changed, d.whole(at[1])) >= since { out = std.num.max(out, changed) }
         }
     }
     out
@@ -159,6 +161,8 @@ struct Place {
     order: i64
     id: str
     row: u64
+    /// Of a message of version 1: when it was written there. One that someone imports keeps the older time that orders it.
+    written: i64 = 0
     /// Where the table of version 1 has the message, when version 2 took it over from there.
     original: Option<u64> = .None
 }
@@ -199,7 +203,7 @@ fn messages(mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.lo
     for first in versions(d)? { all.push(of_version(mut d, files, file, first)?) }
     let late = all.try_pop() ?? []
     if file.deleted {
-        late.retain { p => p.order >= file.since }
+        late.retain { p => p.written >= file.since }
         return late
     }
     let own = all.try_pop() ?? return late
@@ -247,7 +251,7 @@ fn left_over(
     let gone = false
     for k in 0..all.len() {
         if known.contains(all[k].id) { continue }
-        if all[k].order < since {
+        if all[k].written < since {
             // After the last one that is still there, the first one that version 2 could read is where they were taken back.
             if k >= end && !gone { gone = is_readable(mut d, files, all[k].row)? }
             if gone { continue }
@@ -272,13 +276,14 @@ fn of_version(mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.
     let order = order_of(t)
     let (root, ordered) = index(d, name, ["session_id"], order)?
     let out: Vec<Place> = []
-    let at = places(t, ["id", order.clone()])
+    let at = places(t, ["id", order.clone(), "time_updated"])
     for e in d.entries(files, root, [file.id.clone()])? {
         let p = Place { first, order: e.order, id: "", row: e.row }
         // The numbers are all different. The times aren't, and then the ID decides.
         if (order != "seq" || !ordered) && d.find(files, t.root, e.row, "")? is .Yes {
             p.order = d.whole(at[1])
             p.id = d.word(at[0])
+            p.written = std.num.max(p.order, d.whole(at[2]))
         }
         out.push(p)
     }
@@ -370,13 +375,26 @@ pub fn join(mut lines: std.bytes.Bytes, from: u64) {
 }
 
 /// Writes one message as JSON: what the row says about it, its data, and the parts that have rows of their own. False when
-/// it is too long. A row that is gone, or that has another message now, stays empty.
+/// it is too long. A row that is gone, or that has another message now, stays empty. Of a message that version 2 took over,
+/// its own row counts when someone has emptied the old one, to make the database smaller.
 fn line(
     mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.logs.File, place: Place, origin: Map<i64, i64>, mut out: std.bytes.Bytes,
 ) -> bool needs { std.sys.Fs } fails { past.reader.Problem } {
-    let first = place.first || place.original is .Some(_)
+    let from = out.len()
+    if place.original is .Some(row) {
+        if !one(mut d, files, file, true, row, origin, mut out)? { return false }
+        if !past.opencode.is_emptied(out.view_of()[from..]) { return true }
+        out.truncate(from)
+    }
+    one(mut d, files, file, place.first, place.row, origin, mut out)?
+}
+
+/// The same for one row, of the table of either version.
+fn one(
+    mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.logs.File, first: bool, row: u64, origin: Map<i64, i64>, mut out: std.bytes.Bytes,
+) -> bool needs { std.sys.Fs } fails { past.reader.Problem } {
     let t = table(d, message_table(first), [])?
-    match d.find(files, t.root, place.original ?? place.row, "")? {
+    match d.find(files, t.root, row, "")? {
         .Yes => (),
         .No => return true,
         .TooLong => return false,
@@ -417,7 +435,8 @@ fn parts(
     mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.logs.File, first: bool, id: str, mut out: std.bytes.Bytes,
 ) -> bool needs { std.sys.Fs } fails { past.reader.Problem } {
     let name = if first { "part" } else { "session_part" }
-    if !first && !d.tables.contains(name) { return true }
+    // Version 1 always had it, and someone can delete it once version 2 has all.
+    if !d.tables.contains(name) && (!first || d.tables.contains("session_v2")) { return true }
     let order = if first { "id" } else { "ordinal" }
     let t = table(d, name, ["message_id", order.clone(), "data"])?
     let at = places(t, ["data", "id", "ordinal"])

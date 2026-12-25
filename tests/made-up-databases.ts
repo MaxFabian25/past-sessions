@@ -155,6 +155,8 @@ interface Row {
   /** A text goes in as it is. */
   readonly data: Json | string;
   readonly parts?: ReadonlyArray<Json>;
+  /** For version 1: when it was written there, if that was later. */
+  readonly written?: number;
 }
 
 const wrong = (error: Json, input: Json, metadata?: Json): Json => ({
@@ -940,7 +942,10 @@ function putFirst(
   for (const [i, row] of [...all.entries()].toReversed()) {
     const id =
       row.id ?? `msg_${story.id.slice(4)}${String(i).padStart(6, "0")}`;
-    const times = { time_created: row.at, time_updated: row.at };
+    const times = {
+      time_created: row.at,
+      time_updated: row.written ?? row.at,
+    };
     put("message", {
       id,
       session_id: story.id,
@@ -967,6 +972,20 @@ const isSkipped = ({ early = 0 }: Story, row: Row, i: number) =>
   i < early &&
   typeof row.data !== "string" &&
   (row.data["role"] === "assistant" || i < early / 2);
+
+/** The parts of a message of version 1, after someone made the database smaller. */
+const emptied = (
+  parts: ReadonlyArray<Json> = [],
+  how: Story["emptied"],
+): ReadonlyArray<Json> =>
+  how === "parts"
+    ? []
+    : parts.map((part) => {
+        const { state } = part;
+        return how === "outputs" && typeof state === "object"
+          ? { ...part, state: { ...state, output: "", metadata: {} } }
+          : part;
+      });
 
 /** What version 2 took over of a session at `taken`, and its own messages. */
 function tookOver(
@@ -999,11 +1018,12 @@ function firstAgain(
       .flatMap(({ id, at }, i) => {
         const row = originals[i];
         if (row === undefined) return [];
+        const parts = emptied(row.parts, story.emptied);
         if (!isSkipped(story, row, i) || typeof row.data === "string")
-          return [{ ...row, id, at }];
+          return [{ ...row, id, at, parts }];
         // That is what it lacks.
         const { agent: _, ...data } = row.data;
-        return [{ ...row, id, at, data }];
+        return [{ ...row, id, at, data, parts }];
       }),
     {
       type: "message",
@@ -1017,12 +1037,16 @@ function firstAgain(
       ? []
       : firstRows({
           ...story,
-          start: new Date(wentOn(all)).toISOString(),
+          start: new Date(
+            // Then it can stand before and between what version 2 has.
+            story.brought === true ? taken - 300_500 : wentOn(all),
+          ).toISOString(),
           steps: story.late ?? [],
         })
     ).map((row, i) => ({
       ...row,
       id: `${name}late${String(i).padStart(3, "0")}`,
+      ...(story.brought === true ? { written: taken + 900 } : {}),
     })),
   ];
 }
@@ -1154,14 +1178,18 @@ export function databasesOf(
       ],
       (put) => {
         // When version 2 lacks one of these, version 1 made it later.
-        for (const story of first)
-          putFirst(
-            put,
-            story,
-            again.length === 0
-              ? Date.parse(story.start)
-              : Math.max(taken, Date.parse(story.start)),
-          );
+        for (const story of first) {
+          const start = Date.parse(story.start);
+          if (again.length === 0) putFirst(put, story, start);
+          else if (story.brought === true)
+            putFirst(
+              put,
+              story,
+              Math.min(taken - 1, start),
+              firstRows(story).map((row) => ({ ...row, written: taken + 900 })),
+            );
+          else putFirst(put, story, Math.max(taken, start));
+        }
         for (const [story, messages] of rows)
           if (story.deleted !== true)
             putSecond(

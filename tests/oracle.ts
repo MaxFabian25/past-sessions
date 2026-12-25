@@ -1088,7 +1088,8 @@ function laterEnd(
 
 /**
  * The rows of a session's messages in their order: those of version 2, and those that only version 1 has. When version 2
- * has a message from version 1, its old row says what it was. Of the older ones that it lacks, those without an `agent`
+ * has a message from version 1, its old row says what it was, unless someone has emptied that. A message is new when it was
+ * written there after the takeover, also when someone brought it from another computer. Of the older ones that it lacks, those without an `agent`
  * were never in it, and neither was any that comes before one that it has. From the first other one on, someone took
  * them back. When someone deleted the session, only the new ones are left of it.
  */
@@ -1112,6 +1113,8 @@ function messagesOf(
   if (!hasTable(db, "message")) return out;
   const known = new Set(out.map(({ row }) => row.get("id").text));
   const time = (row: Any) => row.get("time_created").number ?? 0;
+  const isNew = (row: Any) =>
+    time(row) >= since || (row.get("time_updated").number ?? 0) >= since;
   const olds = select(
     db,
     "SELECT * FROM message WHERE session_id = ? ORDER BY time_created, id",
@@ -1122,12 +1125,12 @@ function messagesOf(
   const taken = olds.findIndex(
     (row, i) =>
       i > lastKnown &&
-      time(row) < since &&
+      !isNew(row) &&
       parsed(row.get("data").text).get("agent").text !== "",
   );
   for (const [i, row] of olds.entries()) {
     const isGone = isDeleted || (taken >= 0 && i >= taken);
-    if (isKnown(row) || (time(row) < since && isGone)) continue;
+    if (isKnown(row) || (!isNew(row) && isGone)) continue;
     // It comes before the first one of version 2 that is newer.
     const next = out.findIndex((m) => !m.isFirst && time(m.row) > time(row));
     out.splice(next < 0 ? out.length : next, 0, { row, isFirst: true });
@@ -1135,9 +1138,34 @@ function messagesOf(
   const originals = new Map(olds.map((row) => [row.get("id").text, row]));
   return out.map((m) => {
     const row = originals.get(m.row.get("id").text);
-    return row === undefined ? m : { row, isFirst: true };
+    return row === undefined || isEmptied(db, row) ? m : { row, isFirst: true };
   });
 }
+
+/** Whether someone has deleted the parts of this message of version 1, or what a tool in it printed and noted. */
+function isEmptied(db: Database, row: Any): boolean {
+  const parts = partsOf(db, row.get("id").text).map((text) => parsed(text));
+  return (
+    parts.length === 0 ||
+    parts.some((part) => {
+      const state = part.get("state");
+      return (
+        state.get("output").value === "" &&
+        Object.keys(state.get("metadata").value ?? {}).length === 0
+      );
+    })
+  );
+}
+
+/** The parts of a message of version 1. */
+const partsOf = (db: Database, message: string): ReadonlyArray<string> =>
+  !hasTable(db, "part") && hasTable(db, "session_v2")
+    ? []
+    : select(
+        db,
+        "SELECT data FROM part WHERE message_id = ? ORDER BY id",
+        message,
+      ).map((row) => row.get("data").text);
 
 /** A session of OpenCode. The number of a message is its place in the session. Messages of version 1 count from `since` on. */
 function opencode(
@@ -1158,24 +1186,20 @@ function opencode(
     .map(({ row, isFirst }, i) => {
       const message = row.get("id").text;
       const parts = isFirst
-        ? select(
-            db,
-            "SELECT data FROM part WHERE message_id = ? ORDER BY id",
-            message,
-          )
+        ? partsOf(db, message)
         : isApart
           ? select(
               db,
               "SELECT data FROM session_part WHERE session_id = ? AND message_id = ? ORDER BY ordinal",
               id,
               message,
-            )
+            ).map((p) => p.get("data").text)
           : [];
       return {
         row,
         isFirst,
         line: i + 1,
-        parts: parts.map((p) => p.get("data").text),
+        parts,
       };
     })
     // The copies are the first session's, as long as it has the message itself.

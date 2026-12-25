@@ -134,6 +134,10 @@ export interface Story {
   readonly early?: number;
   /** For OpenCode: what version 1 added after version 2 had taken the session over. */
   readonly late?: ReadonlyArray<Step>;
+  /** For OpenCode: version 1 has that, or all of the session, from another computer, with its old times. */
+  readonly brought?: boolean;
+  /** For OpenCode: what someone threw away in the tables of version 1, once version 2 had the session. */
+  readonly emptied?: "parts" | "outputs";
   readonly id: string;
   readonly folder: string;
   readonly title?: string;

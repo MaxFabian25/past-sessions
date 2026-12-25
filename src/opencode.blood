@@ -55,6 +55,27 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
     }
 }
 
+/// Whether someone has emptied this message of version 1: it has no parts, or a tool in it that ended has neither an output nor
+/// anything that the app always notes beside that.
+pub fn is_emptied(line: [u8]) -> bool {
+    if std.bytes.ends_with(line, "\"parts\":[]}") { return true }
+    // This is quick, and rules out most of them.
+    if std.bytes.find(line, 0, line.len(), "\"output\":\"\"") == line.len() { return false }
+    (try has_emptied(std.json.Cursor.new(line))).ok() ?? false
+}
+
+fn has_emptied(top: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let out = false
+    let parts = past.json.field(top, "parts")? ?? return false
+    past.json.each(parts) { p =>
+        if past.json.field(p, "state")? is .Some(state) && past.json.field(state, "output")? is .Some(output) && past.json.text(output)?.is_empty() {
+            let notes = past.json.field(state, "metadata")? ?? std.json.Cursor.new("{}")
+            if notes.kind()? == .Object && notes.next_field()? is .None { out = true }
+        }
+    }?
+    out
+}
+
 fn Message.said(m: Message, role: past.entry.Role, text: str, mut log: past.entry.Log) {
     if !m.want.said() || text.trim_view().is_empty() { return }
     log.found.push(past.entry.Entry { line: m.number, time: m.time.clone(), what: .Said { role, text: text.clone() } })

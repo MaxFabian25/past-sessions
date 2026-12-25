@@ -680,6 +680,50 @@ describe("OpenCode", () => {
     expect(shown(later, ses(1))).toEqual(shown(again, ses(1)));
   });
 
+  test("what version 1 imports later is found, though it keeps its old times", () => {
+    const kept = own([{ you: "Another pool" }], { id: ses(2), late: [] });
+    const steps = [{ you: "One pool" }, { you: "Two pools" }];
+    const elsewhere = own([{ you: "A pool elsewhere" }, { agent: "Seen" }], {
+      id: ses(3),
+      written: "first",
+      brought: true,
+    });
+    const home = homeOf(kept, elsewhere);
+    expect(shown(home, ses(3)).map(({ text }) => text)).toEqual([
+      "A pool elsewhere",
+      "Seen",
+    ]);
+    // A newer state of a session that both know, and one that someone had deleted in version 2.
+    const newer = { late: [{ you: "Three pools" }], brought: true };
+    const texts = (more: Partial<Story>) =>
+      shown(homeOf(own(steps, { ...newer, ...more }), kept), ses(1)).map(
+        ({ text }) => text,
+      );
+    expect(texts({})).toEqual(["Three pools", "One pool", "Two pools"]);
+    expect(texts({ deleted: true })).toEqual(["Three pools"]);
+  });
+
+  test("what someone throws away in the tables of version 1 is still in those of version 2", () => {
+    const steps: ReadonlyArray<Step> = [
+      { you: "Test the pool" },
+      { run: "bun test", prints: "2 fail", exit: 1 },
+      { run: "true", prints: "", exit: 0 },
+      { writes: `${W}/a.ts` },
+      { agent: "Two fail" },
+    ];
+    const whole = shown(homeOf(own(steps, { late: [] })), ses(1), "--output");
+    const failed = { result: "failed", exit: 1, output: "2 fail" };
+    expect(whole).toMatchObject([{}, failed, { result: "ok" }, {}, {}]);
+    for (const emptied of ["parts", "outputs"] as const) {
+      const home = homeOf(own(steps, { late: [], emptied }));
+      expect(shown(home, ses(1), "--output")).toEqual(whole);
+    }
+    const home = homeOf(own(steps, { late: [] }));
+    change(home, (db) => db.run("DROP TABLE part"));
+    expect(shown(home, ses(1), "--output")).toEqual(whole);
+    expect(run(home, ["said", "pool"]).stderr).toBe("");
+  });
+
   test("messages of 2025, which version 2 can't read and skipped", () => {
     const words = ["One", "Two", "Three", "Four", "Five", "Six"];
     const steps = words.map((you) => ({ you }));
