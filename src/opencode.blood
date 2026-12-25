@@ -30,7 +30,7 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
         "user" => {
             // Another session can write to this one, too.
             if past.json.field(data, "metadata")? is .Some(about) && past.json.field(about, "sessionOrigin")? is .Some(_) { m.role = .LeadAgent }
-            m.by_person(past.json.text_in(data, "text")?, mut log)
+            m.by_person(without_files(past.json.text_in(data, "text")?), mut log)
         }
         "assistant" => {
             if past.json.field(top, "parts")? is .Some(parts) { past.json.each(parts) { p => m.part(p, mut log)? }? }
@@ -65,12 +65,23 @@ fn Message.by_person(m: Message, text: str, mut log: past.entry.Log) {
     if past.t3.message(text, m.role is .LeadAgent) is .Some((role, own)) { m.said(role, own, mut log) }
 }
 
+/// How version 2 starts what it writes in place of a file that it couldn't take over from version 1.
+const LOST_FILE: str = "[Attachment unavailable after migration: "
+
+/// `text` without that. Each of these is a paragraph of its own.
+fn without_files(text: str) -> str {
+    if !text.contains(LOST_FILE) { return text.clone() }
+    let out = ""
+    for part in text.split("\n\n") { if !(part.starts_with(LOST_FILE) && part.ends_with(")]")) { past.text.Seam.Paragraph.add(mut out, part) } }
+    out
+}
+
 /// What the person wrote in a message of version 1. The app adds texts of its own, which it calls synthetic.
 fn words(parts: std.json.Cursor, mut log: past.entry.Log) -> str fails { std.json.Bad } {
     let out = ""
     past.json.each(parts) { p =>
         let kind = past.json.text_in(p, "type")?
-        if kind == "text" { if !is_apps(p)? { past.text.Seam.Line.add(mut out, past.json.text_in(p, "text")?) } }
+        if kind == "text" { if !is_apps(p)? { past.text.Seam.Paragraph.add(mut out, past.json.text_in(p, "text")?) } }
         else if !past.entry.is_among(kind, PARTS) { log.strange.push(kind) }
     }?
     out
@@ -161,14 +172,16 @@ fn noted(state: std.json.Cursor) -> std.json.Cursor fails { std.json.Bad } {
     past.json.field(state, "metadata")? ?? past.json.field(state, "structured")? ?? std.json.Cursor.new("{}")
 }
 
-/// How the words start with which the person refused a call in version 1. The app writes this before them.
+/// How the words start with which the person refused a call in version 1. The app writes this before them, and in older
+/// versions `Error: ` before that.
 const REFUSED: str = "The user rejected permission to use this specific tool call with the following feedback: "
 
 /// What the person wrote when they refused a call, or empty. Version 2 has their words in the place where the reason of a
 /// rule stands otherwise.
 fn refusal(error: std.json.Cursor) -> str fails { std.json.Bad } {
     let why = reason(error)?
-    if why.starts_with(REFUSED) { return why[REFUSED.len()..].clone() }
+    let from = if why.starts_with("Error: ") { "Error: ".len() } else { 0 }
+    if why[from..].starts_with(REFUSED) { return why[from + REFUSED.len()..].clone() }
     let apps = why.starts_with("Permission denied: ") || why.ends_with(" needs approval, and nobody is present to give it")
     if past.json.text_in(error, "type")? == "permission.rejected" && !apps { why } else { "" }
 }
@@ -189,8 +202,7 @@ fn Message.touched(
         // Version 2 notes one file for each part of the patch, in its order, and of a renamed one the new name only.
         if parts.len() == changes.len() {
             for k in 0..parts.len() {
-                let renamed = !parts[k].renamed.is_empty() && parts[k].renamed != parts[k].file
-                if !renamed || !changes[k].renamed.is_empty() { continue }
+                if !parts[k].is_renamed() || !changes[k].renamed.is_empty() { continue }
                 changes[k] = past.patch.Change { file: parts[k].file.clone(), how: .Changed, renamed: changes[k].file.clone() }
             }
         }
@@ -245,6 +257,7 @@ fn Message.ran(m: Message, command: str, state: std.json.Cursor, about: std.json
     if m.want.touched() { log.start("", command, m.number, m.time, .Touched) }
     if !m.want.ran() { return }
     let (ending, output) = result(state, about)?
+    if output.is_empty() && first_text(state)? == CLEARED && past.json.field(about, "output")? is .None { log.cleared += 1 }
     let what: past.entry.What = .Ran { command: command.clone(), ending, output }
     let shell = if ending.result is .Background { past.json.text_in(about, "shellID")? } else { "" }
     // The app writes a message when a command ends that went on in the background.
@@ -261,23 +274,47 @@ fn first_text(state: std.json.Cursor) -> str fails { std.json.Bad } {
     out
 }
 
+/// What stands in place of the output of an old command of version 1 that version 2 took over. Version 1 only marks such an
+/// output, and keeps it.
+const CLEARED: str = "[Old tool result content cleared]"
+
+/// What version 2 calls the error of a command that had no end yet in version 1 when it took the session over.
+const LEFT: str = "tool.interrupted"
+
 /// How a command ended, and what it printed.
 fn result(state: std.json.Cursor, about: std.json.Cursor) -> (past.entry.Ending, str) fails { std.json.Bad } {
-    // Version 1 has one text.
+    // Version 1 has one text, and version 2 a list. While a command runs, version 1 has what it printed so far in its notes
+    // only. They have at most the first or the last 30,000 letters.
     let text = past.json.text_in(state, "output")?
     if text.is_empty() { text = first_text(state)? }
+    if text.is_empty() || text == CLEARED { text = past.json.text_in(about, "output")? }
     let status = past.json.text_in(state, "status")?
     if status == "error" {
         // A call inside a program has no reason with it.
         let error = past.json.field(state, "error")? ?? return (past.entry.Ending.of(.Failed), printed(text))
+        let kind = past.json.text_in(error, "type")?
+        if kind == LEFT { return (past.entry.Ending.of(.Unknown), printed(text)) }
         let why = reason(error)?
-        if past.json.truth_in(about, "interrupted")? { return (past.entry.Ending.of(.Ended), without_notice(why, past.json.text_in(about, "notice")?)) }
-        return (past.entry.Ending.of(failure(past.json.text_in(error, "type")?, why)), printed(if text.is_empty() { why } else { text }))
+        let told = if text.is_empty() { why.clone() } else { text }
+        if past.json.truth_in(about, "interrupted")? { return (past.entry.Ending.of(.Ended), without_notice(told, past.json.text_in(about, "notice")?)) }
+        return (past.entry.Ending.of(failure(kind, why)), printed(told))
     }
-    if status != "completed" { return (past.entry.Ending.of(if status == "interrupted" { .Ended } else { .Unknown }), "") }
+    if status != "completed" { return (past.entry.Ending.of(if status == "interrupted" { .Ended } else { .Unknown }), printed(text)) }
     let ending = exit_in(about, text)?
     // The text is the app's then, about a command that goes on.
-    (ending, if ending.result is .Background { "" } else { printed(text) })
+    (ending, if ending.result is .Background { "" } else { printed(plain(text, about)?) })
+}
+
+/// What a command printed that a release of 2025 ran. Those put other words below it than later ones.
+fn plain(text: str, about: std.json.Cursor) -> str fails { std.json.Bad } {
+    // Later ones all note this.
+    if past.json.field(about, "truncated")? is .Some(_) { return text.clone() }
+    let end = text.len()
+    for note in ["(Command was aborted)", "(Command timed out after ", "(Output was truncated due to length limit)"] {
+        let own = text[0..end]
+        if (try own.rfind("\n\n$note")).ok() is .Some(at) && own.ends_with(")") && !own[at + 2..].contains("\n") { end = at }
+    }
+    text[0..end].clone()
 }
 
 /// What a command had printed when the person stopped it. The app's words about that come last.
@@ -291,14 +328,21 @@ fn exit_in(about: std.json.Cursor, text: str) -> past.entry.Ending fails { std.j
     if past.json.text_in(about, "status")? == "running" { return past.entry.Ending.of(.Background) }
     if past.json.whole_in(about, "exit")? is .Some(n) { return past.entry.Ending.with(n) }
     let stopped = past.json.truth_in(about, "timeout")? || past.json.truth_in(about, "killed")? || !past.json.text_in(about, "signal")?.is_empty()
-    past.entry.Ending.of(if stopped || text.contains("\nshell tool terminated command after exceeding timeout") || text.contains("\nbash tool terminated command after exceeding timeout") { .Failed } else { .Ended })
+    for words in LATE { if text.contains(words) { stopped = true } }
+    past.entry.Ending.of(if stopped { .Failed } else { .Ended })
 }
+
+/// How version 1 told the agent that a command took too long. One release had a third `m` in the word.
+const LATE: [str; 4] = [
+    "\nshell tool terminated command after exceeding timeout", "\nbash tool terminated command after exceeding timeout",
+    "\nbash tool terminated commmand after exceeding timeout", "\n\n(Command timed out after ",
+]
 
 /// What the app says about a command that ran and was stopped.
 const STOPPED: [str; 2] = ["Tool execution aborted", "Command cancelled"]
 
-/// What an error says about a command. One that ran has its exit status, its signal or the time that it was given, also
-/// when it failed. So any other error means that a person, a rule, a hook or the app kept it from running.
+/// What an error says about a command that has an end. One that ran has its exit status, its signal or the time that it was
+/// given, also when it failed. So any other error means that a person, a rule, a hook or the app kept it from running.
 fn failure(kind: str, why: str) -> past.entry.Result {
     if why == "The user declined this tool call" { return .Refused }
     if kind == "aborted" || past.entry.is_among(why, STOPPED) { .Ended } else { .Refused }

@@ -595,7 +595,12 @@ function firstRows(story: Story): Array<Row> {
     rows.push({
       type: "message",
       at,
-      data: { role: "assistant", modelID: "model-3", time: { created: at } },
+      data: {
+        role: "assistant",
+        modelID: "model-3",
+        time: { created: at },
+        agent: "build",
+      },
       parts: [
         { type: "step-start" },
         ...parts,
@@ -658,7 +663,8 @@ function firstRows(story: Story): Array<Row> {
         failed(
           input,
           {
-            person: `The user rejected permission to use this specific tool call${prints === "" ? "." : ` with the following feedback: ${prints}`}`,
+            // Older versions write `Error: ` first.
+            person: `${calls % 3 === 0 ? "Error: " : ""}The user rejected permission to use this specific tool call${prints === "" ? "." : ` with the following feedback: ${prints}`}`,
             rule: "The user has specified a rule which prevents you from using this specific tool call. Here are some of the relevant rules []",
             hook: "Not here",
             app: "The bash tool was called with invalid arguments: a",
@@ -674,6 +680,22 @@ function firstRows(story: Story): Array<Row> {
       else tool(at, name, failed(input, "Tool execution aborted"));
     } else if (step.background === true) {
       const isLate = calls % 2 === 0;
+      if (calls % 3 === 0) {
+        // As a release of 2025 wrote it.
+        const words = isLate
+          ? "(Command timed out after 120000 ms)"
+          : "(Command was aborted)";
+        const cut = "(Output was truncated due to length limit)";
+        tool(
+          at,
+          name,
+          done(input, `${printed}\n\n${cut}\n\n${words}`, {
+            exit: null,
+            output: "a",
+          }),
+        );
+        return;
+      }
       const why = isLate
         ? `${name} tool terminated command after exceeding timeout 120000 ms`
         : "User aborted the command";
@@ -805,7 +827,12 @@ function firstRows(story: Story): Array<Row> {
   rows.push({
     type: "message",
     at: rows.at(-1)?.at ?? next(),
-    data: { role: "assistant", mode: "compaction", summary: true },
+    data: {
+      role: "assistant",
+      mode: "compaction",
+      summary: true,
+      agent: "compaction",
+    },
     parts: [{ type: "text", text: "deploy the pool, in short" }],
   });
   return rows;
@@ -895,6 +922,7 @@ function putSecond(put: Put, story: Story, all: ReadonlyArray<Numbered>): void {
 function putFirst(
   put: Put,
   story: Story,
+  made: number,
   all: ReadonlyArray<Row & { readonly id?: string }> = firstRows(story),
 ): void {
   put("session", {
@@ -905,7 +933,7 @@ function putFirst(
     directory: story.folder,
     title: story.title ?? `New session - ${story.start}`,
     version: "1.4.3",
-    time_created: Date.parse(story.start),
+    time_created: made,
     time_updated: Date.parse(story.start),
   });
   // An index has the order, or the time and the ID have. The rows themselves can be in any.
@@ -934,6 +962,25 @@ function putFirst(
 const wentOn = (all: ReadonlyArray<Row>) =>
   (all[Math.floor(all.length / 2)]?.at ?? 0) + 500;
 
+/** Whether version 2 skipped this message of version 1, the one at `i`, because it couldn't read it. */
+const isSkipped = ({ early = 0 }: Story, row: Row, i: number) =>
+  i < early &&
+  typeof row.data !== "string" &&
+  (row.data["role"] === "assistant" || i < early / 2);
+
+/** What version 2 took over of a session at `taken`, and its own messages. */
+function tookOver(
+  story: Story,
+  all: ReadonlyArray<Numbered>,
+  taken: number,
+): Array<Numbered> {
+  const originals = firstRows(story);
+  return all.filter((row, i) => {
+    const old = originals[i];
+    return row.at >= taken || old === undefined || !isSkipped(story, old, i);
+  });
+}
+
 /**
  * What version 1 has of a session that version 2 took over at `taken`: the messages that both have, one that someone took
  * back in version 2, and what came later.
@@ -944,21 +991,36 @@ function firstAgain(
   taken: number,
 ): Array<Row & { readonly id: string }> {
   const name = `msg_${story.id.slice(4)}`;
-  const old = (id: string, at: number) => ({
-    type: "message",
-    id,
-    at,
-    data: { role: "user" },
-    parts: [{ type: "text", text: "deploy the pool as before" }],
-  });
+  const originals = firstRows(story);
   return [
-    ...all.filter((row) => row.at < taken).map((row) => old(row.id, row.at)),
-    old(`${name}back`, taken - 1000),
-    ...firstRows({
-      ...story,
-      start: new Date(wentOn(all)).toISOString(),
-      steps: story.late ?? [],
-    }).map((row, i) => ({
+    // What version 1 wrote. Version 2 has the same in its own form.
+    ...all
+      .filter((row) => row.at < taken)
+      .flatMap(({ id, at }, i) => {
+        const row = originals[i];
+        if (row === undefined) return [];
+        if (!isSkipped(story, row, i) || typeof row.data === "string")
+          return [{ ...row, id, at }];
+        // That is what it lacks.
+        const { agent: _, ...data } = row.data;
+        return [{ ...row, id, at, data }];
+      }),
+    {
+      type: "message",
+      id: `${name}back`,
+      // Version 2 lost it with all that came after it.
+      at: taken - 400,
+      data: { role: "user", agent: "build" },
+      parts: [{ type: "text", text: "deploy the pool as before" }],
+    },
+    ...(story.late?.length === 0
+      ? []
+      : firstRows({
+          ...story,
+          start: new Date(wentOn(all)).toISOString(),
+          steps: story.late ?? [],
+        })
+    ).map((row, i) => ({
       ...row,
       id: `${name}late${String(i).padStart(3, "0")}`,
     })),
@@ -1061,10 +1123,15 @@ export function databasesOf(
     );
   }
   const all = stories.filter((story) => story.app === "opencode");
-  const own = all.filter((story) => story.deleted !== true);
-  const first = own.filter((story) => story.written === "first");
-  const second = own.filter((story) => story.written !== "first");
-  if (own.length === 0) return out;
+  const first = all.filter(
+    (story) => story.deleted !== true && story.written === "first",
+  );
+  const second = all.filter(
+    (story) =>
+      story.written !== "first" &&
+      (story.deleted !== true || story.late !== undefined),
+  );
+  if (first.length + second.length === 0) return out;
   const rows = new Map(
     second.map((story) => [story, numbered(story, all)] as const),
   );
@@ -1078,15 +1145,39 @@ export function databasesOf(
       [
         ...(first.length + again.length === 0
           ? []
-          : [...FIRST, ...(FIRST_INDEXES[own.length % 2] ?? [])]),
+          : [
+              ...FIRST,
+              ...(FIRST_INDEXES[(first.length + second.length) % 2] ?? []),
+            ]),
         ...(second.length === 0 && first.length > 0 ? [] : SECOND),
         ...(second.some((story) => story.written === "apart") ? PARTS : []),
       ],
       (put) => {
-        for (const story of first) putFirst(put, story);
-        for (const [story, messages] of rows) putSecond(put, story, messages);
+        // When version 2 lacks one of these, version 1 made it later.
+        for (const story of first)
+          putFirst(
+            put,
+            story,
+            again.length === 0
+              ? Date.parse(story.start)
+              : Math.max(taken, Date.parse(story.start)),
+          );
+        for (const [story, messages] of rows)
+          if (story.deleted !== true)
+            putSecond(
+              put,
+              story,
+              story.late === undefined
+                ? messages
+                : tookOver(story, messages, taken),
+            );
         for (const story of again)
-          putFirst(put, story, firstAgain(story, rows.get(story) ?? [], taken));
+          putFirst(
+            put,
+            story,
+            Math.min(taken - 1, Date.parse(story.start)),
+            firstAgain(story, rows.get(story) ?? [], taken),
+          );
         if (again.length > 0)
           put("kv", {
             key: "migration.v1-v2",

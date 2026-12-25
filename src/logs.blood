@@ -30,6 +30,8 @@ pub struct File {
     /// thread's entries name them.
     pub agent: str = ""
     pub skip: Vec<str> = []
+    /// OpenCode: someone deleted the session in version 2, and version 1 went on with it.
+    pub deleted: bool = false
     /// When it last changed, in nanoseconds since 1970.
     pub modified: i64 = 0
     pub size: u64 = 0
@@ -311,7 +313,7 @@ fn opencode_sessions(path: str, mut db: past.sqlite.Database, mut out: Vec<File>
             let untitled = s.title.starts_with("New session - ") || s.title.starts_with("Child session - ")
             out.push(File {
                 app: .OpenCode, id: s.id.clone(), parent: s.parent.clone(), path: path.clone(), folder: s.folder.clone(), origin: s.origin.clone()
-                title: if untitled { "" } else { s.title.clone() }, since: s.since, modified, size
+                title: if untitled { "" } else { s.title.clone() }, since: s.since, deleted: s.deleted, modified, size
             })
         }
     } catch { problem => troubles.push(Trouble { path: path.clone(), why: problem.message() }) }
@@ -485,6 +487,8 @@ pub enum Note {
     NoFolder
     /// A type of record, or of a part of one, that this program doesn't know.
     Strange { kind: str }
+    /// OpenCode threw away what this many commands had printed.
+    Cleared { commands: u64 }
 }
 
 /// The log in words. A database has many sessions, so its path isn't enough.
@@ -500,6 +504,7 @@ pub fn Note.told(note: Note, path: str, line: u64) -> str {
         .Broken => "line $line of $path may have your text, but it isn't whole, so it was left out",
         .NoFolder => "can't tell the folder of $path, because its first line isn't whole",
         .Strange { kind } => "line $line of $path may have your text, in a form that past doesn't know: '$kind'",
+        .Cleared { commands } => "OpenCode has cleared what ${past.out.counted(commands, "command", "commands")} in $path had printed",
     }
 }
 

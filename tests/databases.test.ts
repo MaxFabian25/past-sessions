@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { PROGRAM, run } from "./compare.ts";
 import { homes, last, shown, story } from "./homes.ts";
 import type { LogFile, Step, Story } from "./made-up-logs.ts";
-import { OPENCODE } from "./oracle.ts";
+import { OPENCODE, readAll } from "./oracle.ts";
 
 const { homeWith, homeOf, homeKept } = homes();
 
@@ -258,6 +258,7 @@ describe("OpenCode", () => {
       command: string,
       output: string,
       exit: number | null = null,
+      more: object = {},
     ) => ({
       type: "tool",
       tool: "bash",
@@ -265,7 +266,7 @@ describe("OpenCode", () => {
         status: "completed",
         input: { command },
         output,
-        metadata: { exit },
+        metadata: { exit, ...more },
         time: { start: 1 },
       },
     });
@@ -276,9 +277,33 @@ describe("OpenCode", () => {
       ran("a", `x\n\n${note("shell_metadata", late("shell"))}`),
       ran("b", `x\n\n${note("bash_metadata", late("bash"))}`),
       ran("c", `x\n\n${note("metadata", "User aborted the command")}`),
+      // Releases of 2025 wrote it in other ways.
+      ran(
+        "a",
+        `x\n\n${note("bash_metadata", late("bash").replace("mm", "mmm"))}`,
+      ),
+      ran("a", "x\n\n(Command timed out after 120000 ms)"),
+      ran(
+        "c",
+        "x\n\n(Output was truncated due to length limit)\n\n(Command was aborted)",
+      ),
+      ran("e", "x\n\n(Command was aborted)\ny", 0),
+      // Later ones don't, so the command itself printed that.
+      ran("e", "x\n\n(Command was aborted)", 0, { truncated: false }),
       // The command itself printed this one.
       ran("d", `${note("metadata", "a")}\n\n${note("metadata", "b")}\nend`, 0),
       ran("e", "(no output)", 0),
+      // While a command runs, the app has what it printed so far in its notes.
+      {
+        type: "tool",
+        tool: "bash",
+        state: {
+          status: "running",
+          input: { command: "f" },
+          metadata: { output: "x\n" },
+          time: { start: 1 },
+        },
+      },
     ];
     const home = homeKept({}, own([], { written: "first" }));
     const db = new Database(path.join(home, FILE));
@@ -288,7 +313,7 @@ describe("OpenCode", () => {
     );
     for (const [i, part] of parts.entries())
       db.query("INSERT INTO part VALUES (?, 'msg_1', ?, 1, 1, ?)").run(
-        `prt_${String(i)}`,
+        `prt_${String(i).padStart(2, "0")}`,
         ses(1),
         JSON.stringify(part),
       );
@@ -297,6 +322,11 @@ describe("OpenCode", () => {
       ["a", "failed", "x"],
       ["b", "failed", "x"],
       ["c", "ended", "x"],
+      ["a", "failed", "x"],
+      ["a", "failed", "x"],
+      ["c", "ended", "x"],
+      ["e", "ok", 0, "x\n\n(Command was aborted)\ny"],
+      ["e", "ok", 0, "x\n\n(Command was aborted)"],
       [
         "d",
         "ok",
@@ -304,7 +334,71 @@ describe("OpenCode", () => {
         "<metadata>\na\n</metadata>\n\n<metadata>\nb\n</metadata>\nend",
       ],
       ["e", "ok", 0],
+      ["f", "unknown", "x\n"],
     ]);
+  });
+
+  test("a file that version 2 couldn't take over is no word of yours", () => {
+    const lost = "[Attachment unavailable after migration: a.txt (text/plain)]";
+    const own1 = "See this\n\n\n\n[or (that)]";
+    const own2 = "[Attachment unavailable after migration: is what it says";
+    const home = homeOf(
+      own([
+        raw({ type: "user", text: own1 }),
+        raw({ type: "user", text: `One\n\n${lost}\n\n${own2}\n\n[or (that)]` }),
+        raw({ type: "user", text: lost }),
+      ]),
+    );
+    expect(shown(home, ses(1)).map(({ text }) => text)).toEqual([
+      own1,
+      `One\n\n${own2}\n\n[or (that)]`,
+    ]);
+  });
+
+  test("what version 2 made of an output that version 1 had cleared", () => {
+    const text = "[Old tool result content cleared]";
+    const home = homeOf(
+      own([
+        raw({
+          type: "assistant",
+          content: [
+            shell("a", { exit: 1, output: "1 fail" }, text),
+            shell("b", { exit: 0, output: "(no output)" }, text),
+            shell("c", { exit: 0 }, text),
+            // These commands printed the sentence themselves.
+            shell("d", { exit: 0, output: "x" }, `${text}\n`),
+            shell("e", { exit: 0 }, "x", text),
+            stopped(
+              "f",
+              {
+                type: "tool.interrupted",
+                message: "Tool execution was interrupted before V2 migration",
+              },
+              { output: "so far" },
+            ),
+          ],
+        }),
+      ]),
+    );
+    expect(commands(home)).toEqual([
+      ["a", "failed", 1, "1 fail"],
+      ["b", "ok", 0],
+      ["c", "ok", 0],
+      ["d", "ok", 0, `${text}\n`],
+      ["e", "ok", 0, "x"],
+      ["f", "unknown", "so far"],
+    ]);
+    const note = (place: string) =>
+      `past: OpenCode has cleared what 1 command in ${place}${home}/${FILE} had printed\n`;
+    const session = `session ${ses(1)} in `;
+    const about = (...args: Array<string>) => run(home, args).stderr;
+    expect(about("show", ses(1), "--output")).toBe(note(session));
+    expect(about("show", ses(1), "--json")).toBe(note(session));
+    expect(about("ran", "fail", "--output")).toBe(note(session));
+    expect(about("show", ses(1))).toBe("");
+    const other = homeOf(own([{ run: "a", prints: "x", exit: 0 }]));
+    expect(run(other, ["show", ses(1), "--output"]).stderr).toBe("");
+    expect(about("ran", "a")).toBe("");
   });
 
   test("a command that went on in the background has the end that came later", () => {
@@ -555,12 +649,106 @@ describe("OpenCode", () => {
     expect(run(home, ["said", "as before"]).exitCode).toBe(1);
     // Version 1 wrote while version 2 took the sessions over, so both have messages from after its start.
     const all = shown(home, ses(1));
-    change(home, (db) =>
+    change(home, (db) => {
+      db.run("DELETE FROM message WHERE id LIKE '%back'");
       db.run(
         "UPDATE kv SET time_created = (SELECT max(time_created) FROM message WHERE id IN (SELECT id FROM session_message))",
+      );
+    });
+    expect(shown(home, ses(1))).toEqual(all);
+  });
+
+  test("a session that someone deleted in version 2 is gone, though version 1 still has it", () => {
+    const kept = own([{ you: "Another pool" }], { id: ses(2), late: [] });
+    const steps = [{ you: "One pool" }, { you: "Two pools" }];
+    const gone = homeOf(own(steps, { late: [], deleted: true }), kept);
+    expect(last(run(gone, ["said", "pool"]).stdout)).toBe(
+      "1 match in 1 of 1 session.",
+    );
+    // Only what someone adds with version 1 later comes back.
+    const more = own(steps, { late: [{ you: "A new pool" }], deleted: true });
+    const again = homeOf(more, kept);
+    expect(shown(again, ses(1)).map(({ text }) => text)).toEqual([
+      "A new pool",
+    ]);
+    // It looked empty in version 2 when its messages were from 2025. They are gone with it all the same.
+    const old = homeOf(own(steps, { late: [], deleted: true, early: 9 }), kept);
+    expect(last(run(old, ["said", "pool"]).stdout)).toBe(
+      "1 match in 1 of 1 session.",
+    );
+    const later = homeOf({ ...more, early: 9 }, kept);
+    expect(shown(later, ses(1))).toEqual(shown(again, ses(1)));
+  });
+
+  test("messages of 2025, which version 2 can't read and skipped", () => {
+    const words = ["One", "Two", "Three", "Four", "Five", "Six"];
+    const steps = words.map((you) => ({ you }));
+    const home = homeOf(own(steps, { late: [] }));
+    const texts = () => shown(home, ses(1)).map(({ text }) => text);
+    const set = (...all: ReadonlyArray<string>) => {
+      change(home, (db) => {
+        for (const sql of all) db.run(sql);
+      });
+    };
+    const noAgent = "UPDATE message SET data = json_remove(data, '$.agent')";
+    // Version 2 has none of them, as with most sessions from then. All are older than the takeover.
+    set("DELETE FROM session_message", "UPDATE kv SET time_created = 9e12");
+    expect(run(home, ["show", ses(1)]).stdout).not.toContain("One");
+    set(noAgent);
+    const before = ["One", "Two", "Three", "Four", "deploy the pool as before"];
+    expect(texts()).toEqual(before);
+    // Someone took the second one back in version 2, and with it all that came after it.
+    const agent = (id: string) =>
+      `UPDATE message SET data = json_set(data, '$.agent', 'build') WHERE id = '${id}'`;
+    const db = new Database(path.join(home, FILE), { readonly: true });
+    const ids = db
+      .query<{ id: string }, []>("SELECT id FROM message ORDER BY time_created")
+      .all()
+      .map(({ id }) => id);
+    db.close();
+    const [one = "", two = "", three = ""] = ids;
+    set(agent(two));
+    expect(texts()).toEqual(["One"]);
+    // Version 2 still has the third one, so nobody took back what comes before it.
+    set(
+      `INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data)
+         SELECT id, session_id, 'user', 1, time_created, time_updated, '{"text":"Three"}' FROM message WHERE id = '${three}'`,
+      agent(one),
+    );
+    expect(texts()).toEqual(before);
+    expect(readAll(home)[0]?.messages.map(({ text }) => text)).toEqual(before);
+  });
+
+  test("a takeover that isn't done yet", () => {
+    const home = homeOf(
+      ...[1, 2, 3].map((n) =>
+        own([{ you: `Pool ${String(n)}` }], { id: ses(n), late: [] }),
       ),
     );
-    expect(shown(home, ses(1))).toEqual(all);
+    // Version 2 goes from the last ID down. It has done the third and the second, and someone deleted the second there.
+    change(home, (db) => {
+      for (const n of [1, 2]) {
+        db.query("DELETE FROM session_v2 WHERE id = ?").run(ses(n));
+        db.query("DELETE FROM session_message WHERE session_id = ?").run(
+          ses(n),
+        );
+      }
+      db.query("UPDATE kv SET value = ?").run(
+        JSON.stringify({ phase: "sessions", cursor: ses(2) }),
+      );
+    });
+    const texts = () =>
+      new Set(
+        run(home, ["said", "pool", "--json"])
+          .stdout.matchAll(/"text":"(Pool[^"]*)"/g)
+          .map(([, text]) => text),
+      );
+    expect(texts()).toEqual(new Set(["Pool 1", "Pool 3"]));
+    // It hasn't come to any session yet, or notes that in a way that past doesn't know.
+    for (const value of ['{"phase":"sessions"}', "{}", "deploy"]) {
+      change(home, (db) => db.query("UPDATE kv SET value = ?").run(value));
+      expect(texts()).toEqual(new Set(["Pool 1", "Pool 2", "Pool 3"]));
+    }
   });
 
   test("a session that only version 1 went on with is as new as that", () => {
@@ -1305,8 +1493,8 @@ describe("the databases that apps write to", () => {
         ].map(([, line, text]) => [Number(line), Number(text)] as const);
         const numbers = lines.map(([, text]) => text).toSorted((a, b) => a - b);
         expect(numbers).toEqual(numbers.map((_, i) => i));
-        // The made-up session of version 1 has a summary as its second message.
-        const more = written === "inside" ? 1 : 2;
+        // The made-up session that only version 1 has gets a summary as its second message.
+        const more = written === "first" ? 2 : 1;
         expect(
           lines.every(
             ([line, text]) => line === text + (text === 0 ? 1 : more),

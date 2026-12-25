@@ -8,6 +8,7 @@ namespace past.text
 @derive(Copy, std.Variants)
 pub enum Seam {
     Line
+    Paragraph
     Word
     /// Before each option of a question.
     Choice
@@ -15,7 +16,7 @@ pub enum Seam {
     Meaning
 }
 
-fn Seam.text(seam: Seam) -> str { match seam { .Line => "\n", .Word => " ", .Choice => "\n- ", .Meaning => ": " } }
+fn Seam.text(seam: Seam) -> str { match seam { .Line => "\n", .Paragraph => "\n\n", .Word => " ", .Choice => "\n- ", .Meaning => ": " } }
 
 /// Adds `more` to `out`, with the seam between them when both have something in them.
 pub fn Seam.add(seam: Seam, mut out: str, more: str) {

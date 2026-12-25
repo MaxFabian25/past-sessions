@@ -364,6 +364,7 @@ fn show(of: Show) -> u8
     try {
         let outcome = past.show.session(file, card, order, mut room, mut out)?
         if outcome.skipped > 0 { past.out.note("left out ${past.out.counted(outcome.skipped, "line", "lines")} of ${file.told()} that can't be read") }
+        if (of.output || of.json) && outcome.cleared > 0 { past.out.note(past.logs.Note.Cleared(outcome.cleared).told(file.told(), 0)) }
         out.end(status(outcome.shown, outcome.skipped > 0))
     } catch { problem => {
         past.out.note(past.logs.Note.Unreadable(problem.message()).told(file.told(), 0))

@@ -109,6 +109,8 @@ pub struct Log {
     pub own_from: u64 = 0
     /// Types of records, and of parts of them, that this program doesn't know, in the lines it was given.
     pub strange: Vec<str>
+    /// OpenCode: how many commands printed something that the app has thrown away since.
+    pub cleared: u64 = 0
 }
 
 pub fn Log.new(subagent: bool) -> Log {

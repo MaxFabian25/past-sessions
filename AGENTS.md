@@ -26,6 +26,7 @@ Verify changes with `bun run verify`. The first run downloads the pinned compile
 | `tests/oracle.ts`                                              | A second, simple reader. Its answers have to be the same as the program's                    |
 | `scripts/mistakes.ts`                                          | Plants mistakes in copies of the source and names those that the tests miss                  |
 | `scripts/record-opencode.ts`                                   | Lets OpenCode itself write `tests/opencode-rows.json`, with a stand-in for the model         |
+| `scripts/record-takeover.ts`                                   | Does that for each state in which its version 2 can take a session over from version 1       |
 
 A change in what counts as a match goes into the README, the program and `tests/oracle.ts`. Write the last one from the README and not from the Blood code, because a copied mistake would go unnoticed.
 

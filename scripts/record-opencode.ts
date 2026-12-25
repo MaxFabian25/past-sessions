@@ -33,31 +33,33 @@ await Bun.file("bun.ts").text();
 await Bun.file("bun.ts").unlink();`;
 
 /** What the stand-in says next: a text, or calls of tools. */
-type Turn = string | ReadonlyArray<readonly [name: string, input: object]>;
+export type Turn =
+  string | ReadonlyArray<readonly [name: string, input: object]>;
 type Json = Readonly<Record<string, unknown>>;
-type Call = (
-  method: "GET" | "POST",
+export type Call = (
+  method: "GET" | "POST" | "DELETE" | "PATCH",
   where: string,
   body?: Json,
 ) => Effect.Effect<Any, RecordError>;
 
-class RecordError extends Schema.TaggedError<
+export class RecordError extends Schema.TaggedError<
   RecordError,
   { readonly brand: unique symbol }
 >()("RecordError", {
   message: Schema.String,
 }) {}
 
-const problem = (cause: unknown) => new RecordError({ message: String(cause) });
+export const problem = (cause: unknown) =>
+  new RecordError({ message: String(cause) });
 const Json = Schema.fromJsonString(Schema.Unknown);
 const jsonOf = Schema.decodeEffect(Json, { onExcessProperty: "error" });
 const textOf = Schema.encodeEffect(Json);
 
-const MODEL = "m";
+export const MODEL = "m";
 /** Models with such a name change files with patches. */
-const PATCHES = "gpt-5.2";
+export const PATCHES = "gpt-5.2";
 
-const turns: Array<Turn> = [];
+export const turns: Array<Turn> = [];
 
 const chunk = (delta: object, finish: string | null = null) =>
   Effect.map(
@@ -132,7 +134,7 @@ const model = Effect.acquireRelease(
   (server) => Effect.promise(() => server.stop(true)),
 );
 
-const configOf = (port: number, isFirst: boolean) => {
+const configOf = (port: number, isFirst: boolean, more: Json) => {
   const baseURL = `http://127.0.0.1:${String(port)}/v1`;
   const names = { [MODEL]: { name: "M" }, [PATCHES]: { name: "P" } };
   return isFirst
@@ -140,7 +142,7 @@ const configOf = (port: number, isFirst: boolean) => {
         model: `acme/${MODEL}`,
         autoupdate: false,
         share: "disabled",
-        permission: { bash: { "*": "allow", "rm *": "ask" } },
+        permission: { bash: { "*": "allow", "rm *": "ask", "dd *": "deny" } },
         provider: {
           acme: {
             npm: "@ai-sdk/openai-compatible",
@@ -152,12 +154,13 @@ const configOf = (port: number, isFirst: boolean) => {
                 {
                   ...about,
                   tool_call: true,
-                  limit: { context: 100_000, output: 8000 },
+                  limit: { context: 1_000_000, output: 8000 },
                 },
               ]),
             ),
           },
         },
+        ...more,
       }
     : {
         model: `acme/${MODEL}`,
@@ -179,13 +182,19 @@ const configOf = (port: number, isFirst: boolean) => {
       };
 };
 
+/** Asks the program, or ends it at once, as when a computer loses its power. */
+export interface App {
+  readonly call: Call;
+  readonly kill: Effect.Effect<void>;
+}
+
 /** A program of OpenCode as a server, until the scope ends. */
-const app = (
+export const app = (
   program: string,
   home: string,
   isFirst: boolean,
-  flags: string,
-): Effect.Effect<Call, RecordError, Scope.Scope | HttpClient.HttpClient> =>
+  { flags = "", config: more = {} }: { flags?: string; config?: Json } = {},
+): Effect.Effect<App, RecordError, Scope.Scope | HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const server = yield* model;
     const client = yield* HttpClient.HttpClient;
@@ -195,7 +204,7 @@ const app = (
     fs.mkdirSync(path.dirname(config), { recursive: true });
     fs.writeFileSync(
       config,
-      JSON.stringify(configOf(server.port ?? 0, isFirst)),
+      JSON.stringify(configOf(server.port ?? 0, isFirst, more)),
     );
     const child = yield* Effect.acquireRelease(
       Effect.sync(() =>
@@ -247,7 +256,7 @@ const app = (
       Effect.timeout("90 seconds"),
       Effect.mapError(() => problem(`${program} didn't start: ${said}`)),
     );
-    return (method: "GET" | "POST", where: string, body?: Json) =>
+    const call: Call = (method, where, body) =>
       Effect.gen(function* () {
         const request = HttpClientRequest.make(method)(url + where).pipe(
           HttpClientRequest.basicAuth("opencode", "pw"),
@@ -269,10 +278,15 @@ const app = (
           problem(`${method} ${where}: ${String(cause)}`),
         ),
       );
+    const kill = Effect.promise(() => {
+      child.kill("SIGKILL");
+      return child.exited;
+    });
+    return { call, kill };
   });
 
 /** Asks again and again until there is something. */
-const until = (ask: Effect.Effect<Any, RecordError>) =>
+export const until = (ask: Effect.Effect<Any, RecordError>) =>
   ask.pipe(
     Effect.filterOrFail(
       (found) => found.value !== undefined,
@@ -280,7 +294,7 @@ const until = (ask: Effect.Effect<Any, RecordError>) =>
     ),
     Effect.retry({ schedule: Schedule.spaced("200 millis"), times: 100 }),
   );
-const firstOf = (all: Any) => all.list[0] ?? new Any(undefined);
+export const firstOf = (all: Any) => all.list[0] ?? new Any(undefined);
 
 /** A session of version 1 with everything that it can hold. Its ID is the answer. */
 const old = (call: Call, web: string) =>
@@ -371,7 +385,7 @@ const old = (call: Call, web: string) =>
   });
 
 /** What a person does in version 2. */
-const person = (call: Call, web: string) => {
+export const person = (call: Call, web: string) => {
   const made = (title: string, modelID = MODEL) =>
     Effect.map(
       call("POST", "/api/session", {
@@ -580,8 +594,59 @@ const COLUMNS = {
   session: "id, parent_id, directory, title, time_updated",
   message: "id, session_id, time_created, time_updated, data",
   part: "id, message_id, session_id, data",
-  kv: "key, time_created, time_updated",
+  kv: "key, value, time_created, time_updated",
 };
+
+/** The statements for those tables, and all of their rows. */
+export const rowsIn = (file: string) =>
+  Effect.try({
+    try: () => {
+      const db = new Database(file, constants.SQLITE_OPEN_READONLY);
+      try {
+        const names = Object.keys(COLUMNS).map((name) => `'${name}'`);
+        const there = new Set(
+          db
+            .query("SELECT name FROM sqlite_schema WHERE type = 'table'")
+            .values()
+            .flat(),
+        );
+        return {
+          tables: db
+            .query(
+              `SELECT sql FROM sqlite_master WHERE tbl_name IN (${names.join(",")}) AND type IN ('table', 'index') AND sql IS NOT NULL ORDER BY type DESC, name`,
+            )
+            .values()
+            .map(([sql]) => String(sql)),
+          rows: Object.fromEntries(
+            Object.entries(COLUMNS)
+              .filter(([name]) => there.has(name))
+              .map(([name, columns]) => [
+                name,
+                db
+                  .query<Readonly<Record<string, string | number | null>>, []>(
+                    `SELECT ${columns} FROM ${name} ${name === "kv" ? "WHERE key LIKE 'migration.%'" : ""} ORDER BY rowid`,
+                  )
+                  .all(),
+              ]),
+          ),
+        };
+      } finally {
+        db.close();
+      }
+    },
+    catch: problem,
+  });
+
+/** `all` as JSON, with the usual home folder in place of the one that the programs ran in. */
+export const written = (all: unknown, home: string) =>
+  Effect.try({
+    try: () =>
+      JSON.stringify(all, null, 2)
+        .replaceAll(home, "/home/ada")
+        // One tool has the path from the root on.
+        .replaceAll(home.slice(1), "home/ada"),
+    catch: problem,
+  });
 
 const record = (paths: ReadonlyArray<string>) =>
   Effect.gen(function* () {
@@ -600,7 +665,11 @@ const record = (paths: ReadonlyArray<string>) =>
       body: (call: Call) => Effect.Effect<A, RecordError>,
       flags = "",
     ) =>
-      Effect.scoped(Effect.flatMap(app(program, home, isFirst, flags), body));
+      Effect.scoped(
+        Effect.flatMap(app(program, home, isFirst, { flags }), ({ call }) =>
+          body(call),
+        ),
+      );
     const id = yield* during(one, true, (call) => old(call, web));
     yield* Console.error("version 1 wrote its session");
     yield* during(two, false, (call) => second(call, web));
@@ -613,36 +682,8 @@ const record = (paths: ReadonlyArray<string>) =>
         model: { providerID: "acme", modelID: MODEL },
       }),
     );
-    const db = new Database(
-      path.join(home, ".local/share/opencode/opencode.db"),
-      constants.SQLITE_OPEN_READONLY,
-    );
-    const names = Object.keys(COLUMNS).map((name) => `'${name}'`);
-    const rows = {
-      tables: db
-        .query(
-          `SELECT sql FROM sqlite_master WHERE tbl_name IN (${names.join(",")}) AND type IN ('table', 'index') AND sql IS NOT NULL ORDER BY type DESC, name`,
-        )
-        .values()
-        .map(([sql]) => String(sql)),
-      rows: Object.fromEntries(
-        Object.entries(COLUMNS).map(([name, columns]) => [
-          name,
-          db
-            .query(
-              `SELECT ${columns} FROM ${name} ${name === "kv" ? "WHERE key LIKE 'migration.%'" : ""} ORDER BY rowid`,
-            )
-            .all(),
-        ]),
-      ),
-    };
-    db.close();
-    yield* Console.log(
-      JSON.stringify(rows, null, 2)
-        .replaceAll(home, "/home/ada")
-        // One tool has the path from the root on.
-        .replaceAll(home.slice(1), "home/ada"),
-    );
+    const file = path.join(home, ".local/share/opencode/opencode.db");
+    yield* Console.log(yield* written(yield* rowsIn(file), home));
   });
 
 if (import.meta.main)

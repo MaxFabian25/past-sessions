@@ -138,6 +138,7 @@ fn one(
     s.log.settle()
     take(index, q, limit, mut s)
     if s.elsewhere { return }
+    if q.output && s.log.cleared > 0 { s.remarks.push(Remark { file: index, line: 0, note: .Cleared(s.log.cleared) }) }
     for r in move s.remarks { mine.remarks.push(r) }
     // The notes of a log that doesn't name its folder count, and its matches don't.
     if !q.project.is_empty() && s.log.folder.is_empty() { return }
