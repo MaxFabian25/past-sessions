@@ -169,7 +169,9 @@ fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { st
     // A subagent of an app has a thread without a session. The thread above it that has one says where its log would be.
     let above: Vec<u64> = []
     let children: Vec<str> = []
-    let alone = found.files.any { f => !f.parent.is_empty() && logs.lookup(f.parent) is .None }
+    // The sessions of Claude Code that have logs of subagents. Its own log can be gone already.
+    let leads: Set<str> = Set.new()
+    for file in found.files { if file.app is .Claude && !file.parent.is_empty() { leads.insert(file.parent.clone()) } }
     for k in 0..all.len() {
         let top = k
         for _ in 0..16 {
@@ -177,8 +179,8 @@ fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { st
             top = place.lookup(all[top].parent) ?? break
         }
         above.push(top)
-        // Claude Code can have deleted the log of the session and not yet those of its subagents.
-        if all[k].is_inner() && (alone || top == k || !logged[top].is_empty() || all[top].is_mixed()) { children.push(all[k].id.clone()) }
+        // To ask for each of them would take long. The app of the thread above says enough about most.
+        if all[k].is_inner() && (top == k || all[top].is_mixed() || all[top].sessions.any { s => leads.contains(s.id) }) { children.push(all[k].id.clone()) }
     }
     let made: Map<str, past.threads.Session> = if children.is_empty() { Map.new() } else {
         try { past.threads.subagents(path, children, mut db)? } catch { problem => {

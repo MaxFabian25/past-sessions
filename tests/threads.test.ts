@@ -442,7 +442,7 @@ describe("which threads", () => {
       last(run(home, ["said", "pool", "--project", "ada/web"]).stdout),
     ).toBe("1 match in 1 of 1 session.");
     expect(last(run(home, ["said", "pool", "--project", "trees"]).stdout)).toBe(
-      "1 match in 1 of 2 sessions.",
+      "1 match in 1 of 1 session.",
     );
     expect(
       last(run(home, ["said", "pool", "--since", "2026-12-05"]).stdout),
