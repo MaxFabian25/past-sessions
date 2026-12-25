@@ -1856,7 +1856,7 @@ test("the program says the version of the package", () => {
     "utf8",
   );
   const version = /version: "(.+)"/.exec(about)?.[1] ?? "none";
-  expect(run(root, ["--version"]).stdout).toBe(`past ${version}\n`);
+  expect(run(root, ["--version"]).stdout).toBe(`${version}\n`);
 });
 
 test("the second log of a continued Codex session opens by the ID of the first", () => {
