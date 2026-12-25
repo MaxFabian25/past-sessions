@@ -589,7 +589,9 @@ describe("logs that aren't whole", () => {
       ["a pool", 0],
     ] as const)
       expect(last(run(home, ["said", word]).stdout) ?? "").toMatch(
-        found === 0 ? /^$/ : new RegExp(`^${String(found)} matches in 1 of 1`),
+        found === 0
+          ? /^No match in 1 session/
+          : new RegExp(`^${String(found)} matches in 1 of 1`),
       );
   });
 

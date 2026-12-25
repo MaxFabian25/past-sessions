@@ -264,10 +264,10 @@ fn past.threads.Thread.logged(t: past.threads.Thread, logs: Map<str, Vec<u64>>) 
     out
 }
 
-/// The app of the last session of `t` that has no log.
+/// The app of the last session of `t` that has no log, or of the last one when all have one.
 fn last_app(t: past.threads.Thread, logs: Map<str, Vec<u64>>) -> str {
-    let out = ""
-    for s in t.sessions { if !logs.contains(s.id) || out.is_empty() { out = s.app.clone() } }
+    let out = if t.sessions.is_empty() { "" } else { t.sessions[t.sessions.len() - 1].app.clone() }
+    for s in t.sessions { if !logs.contains(s.id) { out = s.app.clone() } }
     out
 }
 

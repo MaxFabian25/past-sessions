@@ -334,6 +334,17 @@ describe("a thread of which some runs have a log", () => {
     expect(run(whole, ["show", THREAD]).stderr).toBe("");
   });
 
+  test("it has the name of the app that ran last", () => {
+    const unsent = [{ you: "Never mind the queue" }];
+    const home = homeOf(
+      inT3(first, {}, { id: apart(1), app: "codex" }),
+      inT3(second, { unsent }, { id: apart(2) }),
+    );
+    expect(threadsIn(home, "said", "queue")).toMatchObject([
+      { session: THREAD, app: "claude" },
+    ]);
+  });
+
   test("a run whose session T3 Code didn't note was in the one that it has", () => {
     const home = homeOf(inT3(first, { unnamed: true }));
     expect(threadsIn(home, "said", "pool")).toMatchObject([{ session: ID }]);
