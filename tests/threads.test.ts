@@ -398,21 +398,27 @@ describe("a thread of which some runs have a log", () => {
       [1, 2, 3].map((k) => ({
         agent: `${String(n)}.${String(k)} ${"y".repeat(100_000)}`,
       }));
-    const home = homeOf(
-      inT3(long(1), { gone: true }, { id: apart(1) }),
-      inT3(long(2), { gone: true }, { id: apart(2) }),
-      inT3(first, {}, { id: apart(3) }),
-    );
-    // Both the attempts and the entries name a run.
-    for (const table of ["run_attempts", "turn_items"])
-      change(
-        home,
-        `UPDATE ${P}${table} SET run_id = 'z' WHERE run_id LIKE '%:1'`,
-        `UPDATE ${P}${table} SET run_id = 'a' WHERE run_id LIKE '%:2'`,
+    const t3 = { gone: true, renamed: apart(3) };
+    for (const names of [
+      ["a", "z"],
+      ["z", "a"],
+    ]) {
+      const home = homeOf(
+        inT3(long(1), t3, { id: apart(1) }),
+        inT3(long(2), t3, { id: apart(2) }),
+        inT3(first, {}, { id: apart(3) }),
       );
-    expect(
-      shown(home, THREAD).map(({ text }) => String(text).slice(0, 3)),
-    ).toEqual(["1.1", "1.2", "1.3", "2.1", "2.2", "2.3"]);
+      // Both the attempts and the entries name a run.
+      for (const table of ["run_attempts", "turn_items"])
+        for (const [n, name] of names.entries())
+          change(
+            home,
+            `UPDATE ${P}${table} SET run_id = '${name}' WHERE run_id LIKE '%:${String(n + 1)}'`,
+          );
+      expect(
+        shown(home, THREAD).map(({ text }) => String(text).slice(0, 3)),
+      ).toEqual(["1.1", "1.2", "1.3", "2.1", "2.2", "2.3"]);
+    }
   });
 
   test("a session that two threads name belongs to the one that has it now", () => {
@@ -605,7 +611,7 @@ describe("threads that agents started", () => {
       );
   });
 
-  test("the app of a subagent is known without a thread above it, and below one of two apps", () => {
+  test("the app of a subagent is known without a thread above it, and below one of two apps or of none", () => {
     const sub = child(
       { thread: "thread:subagent:77", native: true },
       { id: "call_77", app: "opencode" },
@@ -625,6 +631,11 @@ describe("threads that agents started", () => {
         codex,
       ),
     ).toContain('"app":"opencode"');
+    const forgotten = homeOf(lead, codex, sub);
+    change(forgotten, `DELETE FROM ${P}provider_threads`);
+    expect(run(forgotten, ["said", "fine", "--json"]).stdout).toContain(
+      '"app":"opencode"',
+    );
   });
 
   test("one whose app never started is found, though the thread above it has a log", () => {
@@ -864,7 +875,7 @@ describe("messages that T3 Code took over from elsewhere", () => {
       const home = homeOf(log, inCursor);
       change(
         home,
-        `DELETE FROM ${P}provider_threads WHERE payload_json LIKE '%${session}%'`,
+        `DELETE FROM ${P}provider_threads WHERE payload_json ->> '$.nativeThreadRef.nativeId' = '${session}'`,
       );
       expect(saidIn(home, "heron budget")).toEqual(old(session, thread));
       const alone = homeOf(log, idle);
@@ -947,6 +958,17 @@ describe("a message from the agent of another thread, to one in Codex", () => {
         expect(run(home, ["said", "nine metres", ...other]).exitCode).toBe(1);
     },
   );
+
+  test("far down in a long log", () => {
+    // `past` reads about 256 KB at a time.
+    const long = [1, 2, 3, 4].map((n) => ({
+      agent: `${String(n)} ${"y".repeat(150_000)}`,
+    }));
+    const home = homeOf(inT3([...long, ...steps], {}, { app: "codex" }));
+    expect(saidIn(home, "nine metres")).toEqual([
+      { role: "lead agent", text: TEXT, session: ID, thread: THREAD },
+    ]);
+  });
 
   test("without the log, and in the log of an app that gets the text", () => {
     const gone = homeOf(inT3(steps, { gone: true }, { app: "codex" }));
@@ -1227,6 +1249,19 @@ describe("the database", () => {
     expect(last(stdout)).toBe("1 match in 1 of 1 session.");
     expect(stderr).toMatch(
       /^past: can't read \S+statev2\.sqlite: Is a directory\n$/,
+    );
+  });
+
+  test("something else in its place is left alone", () => {
+    const home = homeOf(story([{ you: "the pool" }]));
+    const place = path.join(home, ".t3/userdata/statev2.sqlite");
+    fs.mkdirSync(path.dirname(place), { recursive: true });
+    // To open this would wait for someone who writes to it.
+    expect(Bun.spawnSync(["mkfifo", place]).exitCode).toBe(0);
+    const { stdout, stderr } = run(home, ["said", "pool"]);
+    expect(last(stdout)).toBe("1 match in 1 of 1 session.");
+    expect(stderr).toMatch(
+      /^past: can't read \S+statev2\.sqlite: .*database.*\n$/,
     );
   });
 

@@ -662,6 +662,7 @@ test "T3 Code: messages that it writes itself" {
         "Handoff succeeded. You're in the new worktree.", "The thread you launched, a, has ended"] { assert passed(text) == "T3: $text" }
     assert passed("Continue where you left off. Then stop.") == "Person: Continue where you left off. Then stop."
     assert passed("Delegated tasks are slow") == "Person: Delegated tasks are slow"
+    assert passed("The first part [failed] again") == "Person: The first part [failed] again"
     assert passed("Delegated task a\nwas [completed]") == "Person: Delegated task a\nwas [completed]"
 }
 
@@ -713,6 +714,8 @@ test "T3 Code: several messages in one, and a pointer" {
     assert passed("$agent$pointer\n\nUser message:\nHello\n\nUser message:\nyou") == "Elsewhere: i:1 | Person: Hello\n\nUser message:\nyou"
     assert passed("${agent}One\n\ntwo\n\nUser message:\nHello") == "Agent: One\n\ntwo | Person: Hello"
     assert passed("${agent}One\n\n$agent$pointer") == "Agent: One | Elsewhere: i:1"
+    // Only a whole note starts the next one.
+    assert passed("${agent}One\n\n[T3 Code: is slow]\nTwo") == "Agent: One\n\n[T3 Code: is slow]\nTwo"
     assert passed("Delegated task a [completed]:\nDone\n\n${agent}Two") == "T3: Delegated task a [completed]:\nDone | Agent: Two"
     assert passed("${agent}One\n\n\nUser message:\nHello \n") == "Agent: One | Person: Hello \n"
     // The person's own words can have any of this.
