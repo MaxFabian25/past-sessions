@@ -166,7 +166,7 @@ Measured on 25 December 2026, with the program that becomes version 0.2.0. The s
 
 | Logs                                                                                       | Questions | Matches   | Differences |
 | ------------------------------------------------------------------------------------------ | --------- | --------- | ----------- |
-| Made-up logs and databases with random content, 2,015 sets with 3,651 sessions of OpenCode | 435,433   | 4,864,360 | 0           |
+| Made-up logs and databases with random content, 2,400 sets with 4,494 sessions of OpenCode | 518,615   | 5,674,457 | 0           |
 | Real database of OpenCode on the PC: 121 sessions, 199 MB                                  | 14        | 8,127     | 0           |
 | Real database of OpenCode on the laptop: 15 sessions, 38 MB                                | 14        | 82        | 0           |
 | Real logs on the PC, Antigravity's: 2,051 logs, 1,430 MB                                   | 14        | 240,855   | 0           |
@@ -174,16 +174,18 @@ Measured on 25 December 2026, with the program that becomes version 0.2.0. The s
 | Real logs on the Mac, all four apps: 2,513 logs, 9,503 MB                                  | 14        | 607,425   | 0           |
 | Real logs on the laptop, all four apps: 1,979 logs, 2,480 MB                               | 14        | 144,317   | 0           |
 
-The last four rows are older than the first three. A review then found mistakes in how OpenCode's sessions are read, and their repair changed little for the other apps: the limit on how much of a database is read, and one more look at the salts of its log.
+The last four rows are older than the first three. Two reviews then found mistakes in how OpenCode's sessions are read, and their repair changed little for the other apps: the limit on how much of a database is read, one more look at the salts of its log, and spaces in the patches of Codex. Half of the questions were asked again on the laptop's 297 logs of Codex, with 35,577 matches and no difference.
 
 **What the comparison can't find** is a mistake that both readers share, because the made-up databases were first written from a reading of OpenCode's source. That happened: both readers, and the made-up databases, had the old name of a renamed file where OpenCode doesn't write it. So `scripts/record-opencode.ts` now lets OpenCode 1.19.6 and 2.6.7 write a database themselves, and `tests/recorded.test.ts` says by hand what has to be found there. It also compares the form of every made-up row with the recorded ones, and names those that no recording has. This found one more mistake of the same kind: what a program of the agent did to a file is noted for the whole program, and not at the call.
+
+A second review found two more, in what version 2 makes of a session when it takes it over from version 1. So `scripts/record-takeover.ts` lets five releases of version 1 write a session for each state that one can be in, and 2.6.7 take them over. `tests/takeover.test.ts` says by hand what each session has, and checks it before and after. This found that version 2 skips all messages from before the middle of November 2025, which nobody had noticed. The long comparison above then found a state in which the two readers differed: someone deletes such a session in version 2, where it looks empty.
 
 **While another program writes:** `tests/writer.ts` added and deleted pairs of messages, moved the log into the database, and packed the database again, while two or three programs at a time searched it. An answer with half a pair, or with an older state than the answer before, counts as wrong.
 
 | Journal of the database          | Time      | Answers | Wrong | Notes that it kept changing |
 | -------------------------------- | --------- | ------- | ----- | --------------------------- |
-| Log (`wal`), as the apps have it | 8 minutes | 110,765 | 0     | 0                           |
-| No log (`delete`)                | 8 minutes | 153,285 | 0     | 11                          |
+| Log (`wal`), as the apps have it | 8 minutes | 167,193 | 0     | 0                           |
+| No log (`delete`)                | 8 minutes | 107,599 | 0     | 23                          |
 | Log, without the check           | 2 minutes | 59,036  | 680   | 0                           |
 | No log, without the check        | 2 minutes | 99,149  | 29    | 0                           |
 
@@ -191,14 +193,15 @@ For the last two, the look at the state after reading was taken out of the progr
 
 | Check                                   | Size                                               | Result                                           |
 | --------------------------------------- | -------------------------------------------------- | ------------------------------------------------ |
-| Damaged databases                       | 51,486 runs                                        | each ended with one of the three exit statuses   |
-| Damaged logs                            | 32,516 runs                                        | the same                                         |
-| Damaged databases with AddressSanitizer | 53,064 runs                                        | no memory error                                  |
-| Damaged logs with AddressSanitizer      | 23,826 runs                                        | no memory error                                  |
+| Damaged databases                       | 59,574 runs                                        | each ended with one of the three exit statuses   |
+| Damaged logs                            | 36,542 runs                                        | the same                                         |
+| Damaged databases with AddressSanitizer | 42,258 runs                                        | no memory error                                  |
+| Damaged logs with AddressSanitizer      | 19,371 runs                                        | no memory error                                  |
 | Planted mistakes, before the review     | all 654 places in the changed lines                | 470 noticed, 129 refused by the compiler, 55 not |
 | Planted mistakes, in the repair         | all 170 places in the changed lines, and 26 chosen | 151 noticed, 28 refused by the compiler, 17 not  |
+| Planted mistakes, in the second repair  | all 96 places in the changed lines, and 27 chosen  | 77 noticed, 17 refused by the compiler, 2 not    |
 
-All of the 72 that weren't noticed were read one by one. They take another way to the same answer, move a limit by one byte or one millisecond, or matter only for a database that is damaged or has a form that neither app writes. The exceptions are small: two matter only when the computer can't say whether a file is there, and one only when two messages of version 1 have the same time and their session changes while it is read.
+All of the 74 that weren't noticed were read one by one. They take another way to the same answer, move a limit by one byte or one millisecond, or matter only for a database that is damaged or has a form that neither app writes. The exceptions are small: two matter only when the computer can't say whether a file is there, and one only when two messages of version 1 have the same time and their session changes while it is read.
 
 **Times and memory:** on a runner of GitHub with 4 threads of an Intel Xeon 6975P-C and nothing else to do, with made-up databases of three sizes. Each number is the median of nine runs.
 
@@ -209,5 +212,7 @@ All of the 72 that weren't noticed were read one by one. They take another way t
 | `past ran --output needle` | 9 ms | 84 ms  | 862 ms   |
 | `past sessions`            | 3 ms | 3 ms   | 15 ms    |
 | The most memory of any     | 7 MB | 8 MB   | 9 MB     |
+
+**A database that version 2 took over** has each message twice. With 700 sessions of version 1 in 910 MB, `past said deploy` took 275 ms before the takeover and 376 ms after it, when the same database had 1,817 MB. `past ran --output needle` took 725 ms and 824 ms. The most memory was 8 MB. The second repair didn't change the times in the table above by more than 4 %, on two computers side by side.
 
 On the PC's real logs, `past` held at most 30 MB for OpenCode's database, 48 MB for Antigravity's logs, and 49 MB for Claude Code's. Its times there aren't given, because other work kept the PC too busy for them to say anything. The check for races between threads wasn't repeated.
