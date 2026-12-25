@@ -368,8 +368,9 @@ export function randomLogs(seed: number): Array<LogFile> {
     };
     if (app === "opencode") {
       const isCopy = open !== undefined && random() < 0.4;
+      const { parent: _, ...rest } = story;
       const own: Story = {
-        ...story,
+        ...rest,
         id: `ses_${hex(random, 25 + (i % 2))}`,
         written: picker(random)(["first", "inside", "apart"] as const, "apart"),
         ...(open !== undefined && random() < 0.25 ? { parent: open.id } : {}),

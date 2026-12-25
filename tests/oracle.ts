@@ -1155,6 +1155,7 @@ function opencodeIn(db: Database, f: (session: Session) => void): void {
         (row) => !ids.has(row.get("id").text),
       )
     : [];
+  for (const row of olds) ids.add(row.get("id").text);
   for (const row of news) f(opencode(db, row, false, ids));
   for (const row of olds) f(opencode(db, row, true, ids));
 }

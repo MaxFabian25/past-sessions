@@ -136,7 +136,7 @@ fn style(json: bool) -> past.print.Style needs { std.sys.Env, std.sys.Stdio } {
 /// Looks for the logs, and says so when there are none.
 fn logs() -> past.logs.Found needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let found = past.logs.all()
-    for t in found.troubles { past.out.note("can't look at ${t.path}: ${t.why}") }
+    for t in found.troubles { past.out.note("can't read ${t.path}: ${t.why}") }
     if found.files.is_empty() && found.troubles.is_empty() { past.out.note("there are no logs in ${past.out.either(found.roots)}") }
     found
 }
