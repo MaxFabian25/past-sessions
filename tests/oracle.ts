@@ -2003,10 +2003,7 @@ export function readEach(home: string, f: (session: Session) => void): void {
     false,
     (threadOf) => {
       readLogs(home, (session, above) => {
-        // The log of a continued session of Codex has both IDs in its name.
-        const own =
-          session.app === "codex" ? session.id.replace(/_.*/, "") : session.id;
-        f({ ...session, thread: threadOf(own, above) });
+        f({ ...session, thread: threadOf(ownId(session.id), above) });
       });
     },
     f,
@@ -2027,7 +2024,7 @@ export function readThreads(
     threadOf: (id: string, above: ReadonlyArray<string>) => string | undefined,
   ) => {
     const add = (id: string, above: ReadonlyArray<string>) => {
-      const thread = threadOf(id, above);
+      const thread = threadOf(ownId(id), above);
       if (thread !== undefined) out.set(id, thread);
     };
     for (const file of filesIn(home, ".claude/projects"))
@@ -2037,16 +2034,18 @@ export function readThreads(
       ...filesIn(home, ".codex/sessions"),
       ...filesIn(home, ".codex/archived_sessions"),
     ]) {
-      const id = /rollout-.{19}-([^_]+).*\.jsonl(\.zst)?$/.exec(file)?.[1];
-      if (id !== undefined) add(id.replace(/\.jsonl.*/, ""), []);
+      const id = /rollout-.{19}-(.+?)\.jsonl(\.zst)?$/.exec(file)?.[1];
+      if (id !== undefined) add(id, []);
     }
-    for (const folder of antigravityFolders(home))
+    for (const folder of antigravityFolders(home)) {
+      const parents = subagentsIn(path.join(folder, "brain"));
       for (const file of filesIn(folder, "brain")) {
         const id = /([^/]+)\/\.system_generated\/logs\/transcript_full/.exec(
           file,
         )?.[1];
-        if (id !== undefined) add(id, []);
+        if (id !== undefined) add(id, linesOf(id, parents));
       }
+    }
     for (const file of filesIn(home, OPENCODE))
       if (/\/opencode(-[^/]*)?\.db$/.test(file))
         copied(file, (db) => {
@@ -2064,6 +2063,25 @@ function filesIn(home: string, folder: string): Array<string> {
   return fs
     .readdirSync(root, { recursive: true, encoding: "utf8" })
     .map((name) => path.join(root, name));
+}
+
+/** The log of a continued session of Codex has both IDs in its name. */
+const ownId = (id: string) =>
+  id.startsWith("ses_") ? id : id.replace(/_.*/, "");
+
+/** The session that started each subagent of Antigravity. */
+function subagentsIn(brain: string): Map<string, string> {
+  const ids = fs.existsSync(brain) ? fs.readdirSync(brain) : [];
+  return new Map(
+    ids.flatMap((id) => {
+      const folder = path.join(brain, id, ".system_generated/subagents");
+      return fs.existsSync(folder)
+        ? fs
+            .readdirSync(folder)
+            .map((name) => [path.basename(name, ".json"), id] as const)
+        : [];
+    }),
+  );
 }
 
 /** The session whose subagent wrote this log of Claude Code. */
@@ -2114,15 +2132,7 @@ function readLogs(home: string, f: Each): void {
     const places = foldersOf(path.join(folder, "conversation_summaries.db"));
     const inside = (id: string, name: string) =>
       path.join(brain, id, ".system_generated", name);
-    const parents = new Map(
-      ids.flatMap((id) =>
-        fs.existsSync(inside(id, "subagents"))
-          ? fs
-              .readdirSync(inside(id, "subagents"))
-              .map((name) => [path.basename(name, ".json"), id] as const)
-          : [],
-      ),
-    );
+    const parents = subagentsIn(brain);
     for (const id of ids) {
       const file = inside(id, "logs/transcript_full.jsonl");
       if (fs.existsSync(file))
