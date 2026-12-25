@@ -122,8 +122,8 @@ const judge = Effect.fn("judge")(function* (folder: string) {
   const built = yield* run(folder, [...blood, ...build], 300);
   if (built.code !== 0) return "refused by the compiler" as const;
   const outside = ["bun", "test", "--bail"];
-  if ((yield* run(folder, outside, 150)).code !== 0) return "noticed" as const;
-  const inside = yield* run(folder, [...blood, "test"], 150);
+  if ((yield* run(folder, outside, 600)).code !== 0) return "noticed" as const;
+  const inside = yield* run(folder, [...blood, "test"], 600);
   return inside.code === 0 ? "NOT NOTICED" : "noticed";
 });
 

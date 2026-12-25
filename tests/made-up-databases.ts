@@ -1039,7 +1039,7 @@ function firstAgain(
           ...story,
           start: new Date(
             // Then it can stand before and between what version 2 has.
-            story.brought === true ? taken - 300_500 : wentOn(all),
+            story.brought === true ? Math.max(1, taken - 300_500) : wentOn(all),
           ).toISOString(),
           steps: story.late ?? [],
         })

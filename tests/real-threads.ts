@@ -5,13 +5,14 @@
  * answers differ is asked again. Each round takes some folders by chance, until the time is up.
  *
  * With `alone`, the logs of the other apps are left out, so that every thread is read from the database. Without it, the
- * script also checks which threads have a log, and that the matches from those logs name their thread.
+ * script also checks which threads have a log, and that the matches from those logs name their thread. The answers have the
+ * newest 1,000 matches only, so it compares the numbers of all matches, too.
  */
 import * as fs from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import * as path from "node:path";
 import { Clock, Console, DateTime, Effect, Random } from "effect";
-import { argumentsOf, foundIn, run } from "./compare.ts";
+import { argumentsOf, foundIn, run, typedOf } from "./compare.ts";
 import { answer, keyOf, readThreads } from "./oracle.ts";
 import type { Question, Thread } from "./oracle.ts";
 
@@ -54,13 +55,16 @@ function lacking(from: ReadonlyArray<Match>, other: ReadonlyArray<Match>) {
 function read(home: string, folders: ReadonlyArray<string>, before: string) {
   const found = folders.map(() => QUESTIONS.map((): Array<Match> => []));
   const settled = new Set<string>();
+  /** The folders with a thread that changes just now. */
+  const busy = new Set<string>();
   const isIn = (at: string, folder: string) =>
     at.toLowerCase().includes(folder.toLowerCase());
   const threads = readThreads(
     home,
     ({ id, changed, folder }) => {
-      const isWanted =
-        changed < before && folders.some((name) => isIn(folder, name));
+      const names = folders.filter((name) => isIn(folder, name));
+      if (changed >= before) for (const name of names) busy.add(name);
+      const isWanted = changed < before && names.length > 0;
       if (isWanted) settled.add(id);
       return isWanted;
     },
@@ -76,13 +80,21 @@ function read(home: string, folders: ReadonlyArray<string>, before: string) {
               });
     },
   );
-  return { found, settled, threads };
+  return { found, settled, busy, threads };
+}
+
+/** How many matches the program counts, also those that it doesn't print. */
+function countOf(home: string, q: Question, env = {}): number {
+  const { stdout } = run(home, typedOf(q), env, 30_000);
+  const last = stdout.trimEnd().split("\n").at(-1) ?? "";
+  return Number(/^([\d,]+) match/.exec(last)?.[1]?.replaceAll(",", "") ?? 0);
 }
 
 const sum = {
   questions: 0,
   matches: 0,
   logs: 0,
+  counted: 0,
   different: 0,
   slow: 0,
 };
@@ -95,10 +107,13 @@ function differs(
     mine,
     settled,
     threads,
+    without,
   }: {
     readonly mine: ReadonlyArray<Match>;
     readonly settled: ReadonlySet<string>;
     readonly threads: ReadonlyMap<string, string>;
+    /** A folder that is T3 Code's without its database, unless a thread changes just now. */
+    readonly without: string | undefined;
   },
 ): number {
   const { exitCode, stdout } = run(home, argumentsOf(q), {}, 30_000);
@@ -118,7 +133,13 @@ function differs(
   sum.questions += 1;
   sum.matches += theirs.length;
   sum.logs += logged.length;
+  const more =
+    without === undefined
+      ? 0
+      : countOf(home, q) - countOf(home, q, { T3CODE_HOME: without });
+  if (without !== undefined) sum.counted += 1;
   return (
+    (without === undefined ? 0 : Math.abs(more - mine.length)) +
     strange.length +
     lacking(theirs, mine).length +
     lacking(
@@ -136,10 +157,21 @@ function alone(from: string): string {
   return home;
 }
 
+/** A folder that has everything of T3 Code but its database. */
+function withoutDatabase(home: string): string {
+  const folder = fs.mkdtempSync(path.join(tmpdir(), "past-real-"));
+  fs.mkdirSync(path.join(folder, "userdata"));
+  const providers = path.join(home, ".t3/userdata/providers");
+  if (fs.existsSync(providers))
+    fs.symlinkSync(providers, path.join(folder, "userdata/providers"));
+  return folder;
+}
+
 const program = Effect.gen(function* () {
   const [from = homedir(), seconds = "60", how = ""] = process.argv.slice(2);
   const home = how === "alone" ? alone(from) : from;
   const end = (yield* Clock.currentTimeMillis) + Number(seconds) * 1000;
+  const bare = withoutDatabase(home);
   const compared = new Set<string>();
   const seen = new Set<string>();
   const all: Array<Thread> = [];
@@ -176,13 +208,16 @@ const program = Effect.gen(function* () {
         const q = { ...question, project };
         const { settled, threads } = left;
         const mine = left.found[f]?.[k] ?? [];
-        if (differs(home, q, { mine, settled, threads }) === 0) continue;
+        const without = left.busy.has(project) ? undefined : bare;
+        if (differs(home, q, { mine, settled, threads, without }) === 0)
+          continue;
         // T3 Code can have written to one of them, or deleted old steps.
         const again = read(home, [project], before);
         const more = differs(home, q, {
           mine: again.found[0]?.[k] ?? [],
           settled: again.settled,
           threads: again.threads,
+          without: again.busy.has(project) ? undefined : bare,
         });
         if (more === 0) continue;
         sum.different += 1;
@@ -193,13 +228,14 @@ const program = Effect.gen(function* () {
     for (const id of left.settled) compared.add(id);
   }
   yield* Console.log(
-    `${String(compared.size)} threads, ${String(sum.questions)} questions, ${String(sum.matches)} matches from the database, ${String(sum.logs)} from logs; ${String(sum.slow)} answers took too long`,
+    `${String(compared.size)} threads, ${String(sum.questions)} questions, ${String(sum.matches)} matches from the database, ${String(sum.logs)} from logs; for ${String(sum.counted)} questions all were counted; ${String(sum.slow)} answers took too long`,
   );
   yield* Console.log(
     sum.different === 0
       ? "No difference."
       : `${String(sum.different)} questions differ.`,
   );
+  fs.rmSync(bare, { recursive: true, force: true });
   if (home !== from) fs.rmSync(home, { recursive: true, force: true });
   if (sum.different > 0) process.exitCode = 1;
 });
