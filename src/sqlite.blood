@@ -65,8 +65,10 @@ pub struct Database {
     head: Vec<u8>
     /// The salts in the memory that the apps share, or empty without it.
     salts: Vec<u8>
-    /// The last frame of the log that a commit covers.
+    /// The last frame of the log that a commit covers, and how many frames at its start are left out, because they were
+    /// copied into the main file before.
     last: u64
+    done: u64
     /// Where in the log the newest copy of a page is.
     frames: Map<u64, u64>
     slots: Vec<std.bytes.Bytes>
@@ -88,7 +90,7 @@ pub fn Database.new() -> Database {
     }
     Database {
         path: "", moment: 0, tables: Map.new(), indexes: [], size: 0, usable: 0, pages: 0, modified: 0, length: 0, sure: false,
-        head: [], salts: [], last: 0, frames: Map.new(), slots, held, row: std.bytes.Bytes.new(), values: [], number: 0, cut: false,
+        head: [], salts: [], last: 0, done: 0, frames: Map.new(), slots, held, row: std.bytes.Bytes.new(), values: [], number: 0, cut: false,
     }
 }
 
@@ -190,8 +192,11 @@ fn Database.holds(db: Database, path: str, files: Files) -> bool needs { std.sys
     let salts = shared.view_of()[32..40]
     if db.salts.is_empty() { if salts != own { return false } } else if salts != db.salts.view_of() { return false }
     // With other salts, all of the log is in the main file, and the next commit starts the log again.
-    salts != own || std.bytes.load_u32_le(shared, 128).to_u64() <= db.last
+    salts != own || (std.bytes.load_u32_le(shared, 128).to_u64() <= db.last && copied(shared) >= db.done)
 }
+
+/// How many frames of the log are in the main file, as the memory that the apps share says.
+fn copied(shared: [u8]) -> u64 { std.bytes.load_u32_le(shared, 96).to_u64() }
 
 /// How the journal of a database starts whose app is in the middle of a change, or was stopped there.
 const JOURNAL: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]
@@ -205,6 +210,7 @@ fn Database.look(mut db: Database, path: str, files: Files) needs { std.sys.Fs, 
     db.frames.clear()
     for k in 0..SLOTS { db.held[k] = 0 }
     db.last = 0
+    db.done = 0
     let about = try { std.sys.Fs.stat_fd(files.main)? } catch { e => fail .Unreadable(e.kind) }
     if !(about.kind is .File) { fail .UnknownDatabase }
     db.modified = about.modified.ns
@@ -216,7 +222,10 @@ fn Database.look(mut db: Database, path: str, files: Files) needs { std.sys.Fs, 
     let first = std.bytes.Bytes.new()
     read(files.log, 0, LOG_HEAD, mut first)?
     db.head = as_head(first.into_vec())
-    if !db.head.is_empty() { db.follow(files)? }
+    if !db.head.is_empty() {
+        let same = !db.salts.is_empty() && db.salts.view_of() == db.head.view_of()[16..24]
+        db.follow(files, if same { copied(shared) } else { 0 })?
+    }
     let start = std.bytes.Bytes.new()
     read(files.main, 0, 100, mut start)?
     if db.last == 0 {
@@ -241,13 +250,28 @@ fn read(fd: std.os.Fd, at: u64, length: u64, mut into: std.bytes.Bytes) needs { 
 }
 
 /// Goes through the log and notes where the pages of its commits are. What comes after the last commit doesn't count:
-/// the app is still writing it, was stopped there, or left it from before it started the log again.
-fn Database.follow(mut db: Database, files: Files) needs { std.sys.Fs } fails { past.reader.Problem } {
+/// the app is still writing it, was stopped there, or left it from before it started the log again. The first `done` frames
+/// are in the main file. An app that writes a lot can have hundreds of megabytes of them.
+fn Database.follow(mut db: Database, files: Files, done: u64) needs { std.sys.Fs } fails { past.reader.Problem } {
     let size = number(db.head, 8)
     let sums = Sums { a: std.bytes.load_u32_be(db.head, 24), b: std.bytes.load_u32_be(db.head, 28), big: number(db.head, 0) == 0x377f0683 }
     let bytes = std.bytes.Bytes.new()
     let open: Vec<u64> = []
     let frame: u64 = 0
+    if done > 0 {
+        read(files.log, LOG_HEAD + (done - 1) * (FRAME_HEAD + size), FRAME_HEAD, mut bytes)?
+        let all = bytes.view_of()
+        // Only whole commits are copied, and the frame that ends one has the length of the database.
+        if all.len() == FRAME_HEAD && std.bytes.eq(all[8..16], db.head.view_of()[16..24]) && number(all, 4) > 0 {
+            sums.a = std.bytes.load_u32_be(all, 16)
+            sums.b = std.bytes.load_u32_be(all, 20)
+            frame = done
+            db.done = done
+            db.last = done
+            db.pages = number(all, 4)
+            db.size = size
+        }
+    }
     while true {
         bytes.clear()
         read(files.log, LOG_HEAD + frame * (FRAME_HEAD + size), FRAME_HEAD + size, mut bytes)?

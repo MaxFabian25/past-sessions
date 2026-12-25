@@ -29,7 +29,7 @@ Reading alone needs a small part of SQLite: pages, trees, and rows. The [file fo
 
 1. It opens the database and the log for reading only.
 2. It notes the state: the start of the log, the salts in `-shm`, and the size and time of the database.
-3. It goes through the log and checks the sums of each frame. It keeps a list of which page is where, up to the last commit. What comes after that belongs to a change that isn't finished, or to an older round of the log.
+3. It goes through the log and checks the sums of each frame. It keeps a list of which page is where, up to the last commit. What comes after that belongs to a change that isn't finished, or to an older round of the log. The file `-shm` says how many frames are in the database already (`nBackfill`), and `past` starts after those. The log of T3 Code had 75,000 frames on one computer, which are 300 MB, and all but 3,800 of them had been copied.
 4. It answers the question. A page comes from the log when it is in the list, and otherwise from the database.
 5. It looks at the state again. If it is no longer the same, the answer is thrown away, and everything starts again.
 
@@ -42,8 +42,8 @@ A session is read in steps of about 256 KB. Each step has a state of its own, so
 A page that `past` reads can change in three ways only:
 
 - **A commit adds frames to the log.** It doesn't change those that are there, so the noted state stays whole.
-- **A checkpoint copies pages from the log into the database.** Those up to the noted commit are in the list, so `past` reads them from the log and doesn't look at the changed place. For later ones, SQLite first writes into `-shm` how far it is going to copy (`nBackfillAttempted`), and only then copies. `past` looks at that number after it has read.
-- **The app starts the log again from its beginning.** Before that, the whole log was copied into the database. The start of the log then has other salts, which `past` compares.
+- **A checkpoint copies pages from the log into the database.** Those up to the noted commit are in the list, so `past` reads them from the log and doesn't look at the changed place. The ones that it left out in step 3 were copied before, and only a newer frame can change their places again. For later ones, SQLite first writes into `-shm` how far it is going to copy (`nBackfillAttempted`), and only then copies. `past` looks at that number after it has read.
+- **The app starts the log again from its beginning.** Before that, the whole log was copied into the database. The start of the log then has other salts, which `past` compares. The number of copied frames goes back to zero, and an answer counts only when that number isn't smaller than before.
 
 Without a log, or without `-shm`, `past` compares the size and the time of the database. A time can be the same after two quick changes, so it only counts when it is more than 0.1 seconds old. A database without a log also has a journal, `-journal`, while a change isn't finished. As long as one is there, `past` doesn't trust the database.
 
@@ -57,4 +57,4 @@ With step 5 taken out of the program, the second program found wrong answers wit
 - **Text in UTF-16, tables made with `WITHOUT ROWID`, and rows with negative numbers.** Neither app has them where `past` looks, and there would be a note.
 - **A row of more than 16 MiB.** It gets a note, as a line of a log does.
 
-The list of pages in step 3 takes memory for each page in the log. Apps keep that log small: SQLite copies it into the database after about 1,000 pages.
+The list of pages in step 3 takes memory for each page in the log that isn't in the database yet. SQLite copies them after about 1,000 pages, or as soon as no other program reads an older state.

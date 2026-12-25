@@ -3,7 +3,7 @@
  * the older logs of Codex from Codex's source, and its parts for Antigravity, OpenCode and T3 Code from
  * `docs/antigravity-logs.md`, `docs/opencode-logs.md` and `docs/t3-code-logs.md`. It is as simple as it can be: it reads
  * whole files, parses every line and looks through all entries. It lets SQLite itself read the databases, in a copy,
- * because opening one can change its files. T3 Code's real one is too large for that: see `Way`.
+ * because opening one can change its files. T3 Code's real one is too large for that: see `threadsOf`.
  */
 import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
@@ -1331,8 +1331,10 @@ function oldEnd(
 const T3 = "orchestration_v2_projection_";
 
 /** A thread of T3 Code, with the app's own ID of each session that ran in it. */
-interface Thread {
+export interface Thread {
   readonly id: string;
+  /** When it last changed. */
+  readonly changed: string;
   readonly folder: string;
   /** The app made it for a subagent of its own, and this one is above it. */
   readonly above?: string | undefined;
@@ -1381,7 +1383,7 @@ function threadsIn(db: Database): Map<string, Thread> {
   return new Map(
     select(
       db,
-      `SELECT thread_id, project_id, payload_json FROM ${T3}threads WHERE deleted_at IS NULL`,
+      `SELECT thread_id, project_id, updated_at, payload_json FROM ${T3}threads WHERE deleted_at IS NULL`,
     ).map((row) => {
       const id = row.get("thread_id").text;
       const about = json(row);
@@ -1393,6 +1395,7 @@ function threadsIn(db: Database): Map<string, Thread> {
         id,
         {
           id,
+          changed: row.get("updated_at").text,
           folder:
             about.get("worktreePath").text ||
             (roots.get(row.get("project_id").text) ?? ""),
@@ -1584,7 +1587,11 @@ function scriptIn(line: string): string {
   return out;
 }
 
-/** The database of T3 Code, and which threads of it no log has. */
+/**
+ * The database of T3 Code, and which threads of it no log has. The test homes have a small one, which is copied like the
+ * others. A real one can have many gigabytes and is never copied: `isThere` lets SQLite read it where it is, as one more
+ * reader beside T3 Code, and `wanted` says which threads to read.
+ */
 function threadsOf(
   home: string,
   isThere: boolean,
@@ -1592,6 +1599,7 @@ function threadsOf(
     thread: (id: string, above: ReadonlyArray<string>) => string | undefined,
   ) => void,
   f: (session: Session) => void,
+  wanted: (thread: Thread) => boolean = () => true,
 ): void {
   const file = path.join(home, ".t3/userdata/statev2.sqlite");
   if (!fs.existsSync(file)) {
@@ -1633,7 +1641,7 @@ function threadsOf(
         isInner && thread.above !== undefined && app === "claudeAgent"
           ? known.has(`agent-${thread.agent?.id ?? ""}`)
           : top.sessions.length > 0 && missing.length === 0;
-      if (isLogged) continue;
+      if (isLogged || !wanted(thread)) continue;
       f(
         threadIn(db, thread, app === "" ? "t3" : appOf(app), (part) =>
           thread.sessions.some((s) => s.part === part && known.has(s.id)),
@@ -1654,21 +1662,11 @@ function threadsOf(
   }
 }
 
-/**
- * How the second reader gets at the database of T3 Code: from a copy, or as another program that reads it where it is. The
- * real one can have many gigabytes and is never copied.
- */
-export type Way = "copy" | "in place";
-
 /** Calls `f` with each session in the logs of `home`, one at a time. */
-export function readEach(
-  home: string,
-  f: (session: Session) => void,
-  way: Way = "copy",
-): void {
+export function readEach(home: string, f: (session: Session) => void): void {
   threadsOf(
     home,
-    way === "in place",
+    false,
     (threadOf) => {
       readLogs(home, (session, above) => {
         // The log of a continued session of Codex has both IDs in its name.
@@ -1681,15 +1679,69 @@ export function readEach(
   );
 }
 
-function readLogs(home: string, f: Each): void {
-  const files = (folder: string): Array<string> => {
-    const root = path.join(home, folder);
-    if (!fs.existsSync(root)) return [];
-    return fs
-      .readdirSync(root, { recursive: true, encoding: "utf8" })
-      .map((name) => path.join(root, name));
+/**
+ * Calls `f` with what T3 Code alone has of the `wanted` threads in a real home folder, and answers with the thread of each
+ * log. It knows the logs by their names, and doesn't open them.
+ */
+export function readThreads(
+  home: string,
+  wanted: (thread: Thread) => boolean,
+  f: (session: Session) => void,
+): Map<string, string> {
+  const out = new Map<string, string>();
+  const read = (
+    threadOf: (id: string, above: ReadonlyArray<string>) => string | undefined,
+  ) => {
+    const add = (id: string, above: ReadonlyArray<string>) => {
+      const thread = threadOf(id, above);
+      if (thread !== undefined) out.set(id, thread);
+    };
+    for (const file of filesIn(home, ".claude/projects"))
+      if (file.endsWith(".jsonl"))
+        add(path.basename(file, ".jsonl"), aboveIn(file));
+    for (const file of [
+      ...filesIn(home, ".codex/sessions"),
+      ...filesIn(home, ".codex/archived_sessions"),
+    ]) {
+      const id = /rollout-.{19}-([^_]+).*\.jsonl(\.zst)?$/.exec(file)?.[1];
+      if (id !== undefined) add(id.replace(/\.jsonl.*/, ""), []);
+    }
+    for (const folder of antigravityFolders(home))
+      for (const file of filesIn(folder, "brain")) {
+        const id = /([^/]+)\/\.system_generated\/logs\/transcript_full/.exec(
+          file,
+        )?.[1];
+        if (id !== undefined) add(id, []);
+      }
+    for (const file of filesIn(home, OPENCODE))
+      if (/\/opencode(-[^/]*)?\.db$/.test(file))
+        copied(file, (db) => {
+          opencodeIn(db, ({ id }, above) => {
+            add(id, above);
+          });
+        });
   };
-  const claudes = files(".claude/projects").filter((f) => f.endsWith(".jsonl"));
+  threadsOf(home, true, read, f, wanted);
+  return out;
+}
+
+/** Every file below a folder. */
+function filesIn(home: string, folder: string): Array<string> {
+  const root = path.join(home, folder);
+  if (!fs.existsSync(root)) return [];
+  return fs
+    .readdirSync(root, { recursive: true, encoding: "utf8" })
+    .map((name) => path.join(root, name));
+}
+
+/** The session whose subagent wrote this log of Claude Code. */
+const aboveIn = (file: string) =>
+  /([^/]+)\/subagents\//.exec(file)?.slice(1) ?? [];
+
+function readLogs(home: string, f: Each): void {
+  const claudes = filesIn(home, ".claude/projects").filter((f) =>
+    f.endsWith(".jsonl"),
+  );
   const ids = new Set(claudes.map((f) => path.basename(f, ".jsonl")));
   for (const file of claudes) {
     const isSubagent = file.includes("/subagents/");
@@ -1700,12 +1752,12 @@ function readLogs(home: string, f: Each): void {
         rows(fs.readFileSync(file)),
         ids,
       ),
-      /([^/]+)\/subagents\//.exec(file)?.slice(1) ?? [],
+      aboveIn(file),
     );
   }
   const codexes = [
-    ...files(".codex/sessions"),
-    ...files(".codex/archived_sessions"),
+    ...filesIn(home, ".codex/sessions"),
+    ...filesIn(home, ".codex/archived_sessions"),
   ];
   for (const file of codexes) {
     const name = /rollout-.{19}-(.+?)\.jsonl(\.zst)?$/.exec(file);
