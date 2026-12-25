@@ -43,6 +43,6 @@ while (Date.now() < end) {
   else if (kind < 0.3) db.run("PRAGMA wal_checkpoint(TRUNCATE)");
   else if (kind < 0.5) db.run("PRAGMA wal_checkpoint(RESTART)");
   // A database without a log says only by its time that it changed, and it needs a pause to be read.
-  await Bun.sleep(random() * (mode === "wal" ? 30 : 900));
+  await Bun.sleep(random() * (mode === "wal" ? 30 : 400));
 }
 db.close();

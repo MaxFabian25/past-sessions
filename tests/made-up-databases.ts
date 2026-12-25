@@ -56,8 +56,16 @@ const SECOND = [
     \`data\` text NOT NULL,
     CONSTRAINT \`fk_session_message_session_id_session_v2_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session_v2\`(\`id\`) ON DELETE CASCADE
   )`,
+  // An index that lacks most of the rows. The app has such ones for other tables.
+  `CREATE INDEX \`session_message_user_idx\` ON \`session_message\` (\`session_id\`,\`seq\`) WHERE \`type\` = 'user'`,
   `CREATE UNIQUE INDEX \`session_message_session_seq_idx\` ON \`session_message\` (\`session_id\`,\`seq\`)`,
   `CREATE INDEX \`session_message_session_type_seq_idx\` ON \`session_message\` (\`session_id\`,\`type\`,\`seq\`)`,
+  // The app has a table for searching, too, and triggers that fill it.
+  `CREATE VIEW session_search_source AS SELECT id, title FROM session_v2`,
+  `CREATE TABLE \`kv\` (\`key\` text PRIMARY KEY, \`value\` text)`,
+];
+/** Newer ones of version 2 have this table, too. */
+const PARTS = [
   `CREATE TABLE \`session_part\` (
     \`message_id\` text NOT NULL,
     \`session_id\` text NOT NULL,
@@ -70,9 +78,6 @@ const SECOND = [
     CONSTRAINT \`session_part_pk\` PRIMARY KEY(\`message_id\`, \`ordinal\`)
   )`,
   `CREATE INDEX \`session_part_session_message_idx\` ON \`session_part\` (\`session_id\`,\`message_id\`,\`ordinal\`)`,
-  // The app has a table for searching, too, and triggers that fill it.
-  `CREATE VIEW session_search_source AS SELECT id, title FROM session_v2`,
-  `CREATE TABLE \`kv\` (\`key\` text PRIMARY KEY, \`value\` text)`,
 ];
 const FIRST = [
   `CREATE TABLE \`session\` (
@@ -813,7 +818,6 @@ function putSecond(put: Put, story: Story, copied: ReadonlyArray<Row>): void {
 /** Puts a session of version 1 into its tables. */
 function putFirst(put: Put, story: Story): void {
   const all = firstRows(story);
-  const last = all.at(-1)?.at ?? Date.parse(story.start);
   put("session", {
     id: story.id,
     project_id: "global",
@@ -825,16 +829,17 @@ function putFirst(put: Put, story: Story): void {
     time_created: Date.parse(story.start),
     time_updated: Date.parse(story.start),
   });
-  for (const [i, row] of all.entries()) {
+  // An index has the order, or the time and the ID have. The rows themselves can be in any.
+  for (const [i, row] of [...all.entries()].toReversed()) {
     const id = `msg_${story.id.slice(4)}${String(i).padStart(6, "0")}`;
-    const times = { time_created: row.at, time_updated: last };
+    const times = { time_created: row.at, time_updated: row.at };
     put("message", {
       id,
       session_id: story.id,
       ...times,
       data: asText(row.data),
     });
-    for (const [k, part] of (row.parts ?? []).entries())
+    for (const [k, part] of [...(row.parts ?? []).entries()].toReversed())
       put("part", {
         id: `prt_${story.id.slice(4)}${String(i).padStart(6, "0")}${String(k).padStart(3, "0")}`,
         message_id: id,
@@ -965,6 +970,7 @@ export function databasesOf(
           ? []
           : [...FIRST, ...(FIRST_INDEXES[own.length % 2] ?? [])]),
         ...(second.length === 0 && first.length > 0 ? [] : SECOND),
+        ...(second.some((story) => story.written === "apart") ? PARTS : []),
       ],
       (put) => {
         for (const story of first) putFirst(put, story);

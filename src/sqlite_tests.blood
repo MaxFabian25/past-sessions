@@ -7,12 +7,15 @@ test "the columns of a table, in the order of a row" {
     assert columns(rules) == ["a", "primary_name"]
     assert columns("CREATE TABLE t") == []
     assert columns("") == []
+    assert columns("CREATE TABLE t ()") == []
+    assert columns("a ) b (c)") == ["c"]
 }
 
 test "comments in a table's definition name no column" {
     assert columns("CREATE TABLE t ( -- the (first, one\n a text, /* b, */ c text, d DEFAULT '-- no', e -- the end\n)") == ["a", "c", "d", "e"]
     assert columns("CREATE TABLE t (a, /* never closed, b)") == ["a"]
     assert columns("CREATE TABLE t (a, b -- never closed") == ["a"]
+    assert columns("CREATE TABLE t (a DEFAULT 'x -- (no', `b--c` text, \"d/*e\" text, [f--g] text, h)") == ["a", "b--c", "d/*e", "f--g", "h"]
 }
 
 test "a column that no row has isn't counted" {
@@ -20,7 +23,7 @@ test "a column that no row has isn't counted" {
 }
 
 test "the columns of an index" {
-    assert columns("CREATE UNIQUE INDEX `i` ON `t` (`a`,`b` DESC) WHERE `c` > 1") == ["a", "b"]
+    assert columns("CREATE UNIQUE INDEX `i` ON `t` (`a`,`b` DESC) WHERE (`c`) > 1") == ["a", "b"]
 }
 
 fn number_in(bytes: Vec<u8>, at: u64) -> (u64, u64) { (try varint(bytes, at)).ok() ?? (0, 0) }
@@ -36,23 +39,217 @@ test "numbers with a variable length" {
     assert (try varint([], 0)).is_err()
 }
 
-test "the start of a log counts only with its sums" {
-    let head: Vec<u8> = [0x37, 0x7f, 0x06, 0x82, 0, 0x2d, 0xe2, 0x18, 0, 0, 0x10, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]
-    let sums = Sums { a: 0, b: 0, big: false }
-    sums.add(head)
-    let whole = std.bytes.Bytes.new()
-    whole.push_bytes(head)
-    whole.push_u32_be(sums.a)
-    whole.push_u32_be(sums.b)
-    let bytes = whole.into_vec()
-    assert as_head(bytes.clone()) == bytes
-    let other = bytes.clone()
-    other[20] = 9
-    assert as_head(other).is_empty()
-    let short = bytes.clone()
+/// Rows have whole numbers in as few bytes as possible.
+test "whole numbers of every length" {
+    let db = Database.new()
+    let all: Vec<(u64, Vec<u8>, i64)> = [
+        (1, [5], 5), (1, [0x80], -128), (1, [0xff], -1), (2, [1, 0], 256), (3, [1, 0, 0], 65536), (4, [0xff, 0, 0, 0], -16777216)
+        (5, [1, 0, 0, 0, 0, 0], 1099511627776), (6, [0x40, 0, 0, 0, 0, 0, 0, 1], 4611686018427387905), (8, [], 0), (9, [], 1), (0, [], 0)
+        // A number with a point, and a text.
+        (7, [64, 9, 33, 251, 84, 68, 45, 24], 0), (15, [49], 0),
+    ]
+    for (kind, bytes, wanted) in all {
+        db.row.clear()
+        db.row.push_bytes(bytes)
+        db.values = [Value { kind, from: 0, to: bytes.len() }]
+        assert db.whole(0) == wanted
+        // A row can be older than the last columns of its table.
+        assert db.whole(1) == 0 && db.text(1).is_empty() && db.word(1) == ""
+    }
+    db.row.clear()
+    db.row.push_str("ab")
+    db.values = [Value { kind: 15, from: 0, to: 1 }, Value { kind: 13, from: 1, to: 1 }, Value { kind: 14, from: 1, to: 2 }]
+    assert db.word(0) == "a" && db.word(1) == "" && db.word(2) == ""
+}
+
+/// A database without tables, in one page.
+fn page_one() -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("SQLite format 3\0")
+    while out.len() < 512 { out.push_byte(0) }
+    let head: [(u64, u8); 9] = [(16, 2), (18, 2), (19, 2), (21, 64), (22, 32), (23, 32), (59, 1), (100, 13), (105, 2)]
+    for (at, b) in head { out.set(at, b) }
+    out
+}
+
+/// A log with these pages, of which those with `true` end a change. All of its sums are right.
+fn log_of(magic: u8, salt: u8, pages: Vec<(u8, bool)>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let start: [u8; 16] = [0x37, 0x7f, 0x06, magic, 0, 0x2d, 0xe2, 0x18, 0, 0, 2, 0, 0, 0, 0, 0]
+    out.push_bytes(start)
+    for _ in 0..8 { out.push_byte(salt) }
+    let sums = Sums { a: 0, b: 0, big: magic == 0x83 }
+    sums.add(out.view_of())
+    out.push_u32_be(sums.a)
+    out.push_u32_be(sums.b)
+    for (page, ends) in pages {
+        let head: [u8; 8] = [0, 0, 0, page, 0, 0, 0, if ends { 9 } else { 0 }]
+        let content = if page == 1 { page_one() } else { std.bytes.Bytes.new() }
+        while content.len() < 512 { content.push_byte(page) }
+        sums.add(head)
+        sums.add(content.view_of())
+        out.push_bytes(head)
+        for _ in 0..8 { out.push_byte(salt) }
+        out.push_u32_be(sums.a)
+        out.push_u32_be(sums.b)
+        out.push_bytes(content.view_of())
+    }
+    out
+}
+
+/// The memory that apps share. `done` frames of the log are being copied into the database, or have been.
+fn shared(salt: u8, done: u8) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for at in 0..200 { out.push_byte(if at >= 32 && at < 40 { salt } else if at == 128 { done } else { 0 }) }
+    out
+}
+
+/// Writes a file that is old enough for a later change to show.
+fn put(end: str, bytes: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("/d.db$end", bytes.view_of().to_vec())?
+    std.sys.Fs.set_times("/d.db$end", .Omit, .At(std.time.Timestamp { ns: -TICK }))?
+}
+
+fn zeros(count: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for _ in 0..count { out.push_byte(0) }
+    out
+}
+
+const TWO: [(u8, bool); 2] = [(1, false), (2, true)]
+const THREE: [(u8, bool); 3] = [(1, false), (2, true), (2, true)]
+
+/// What an app does to its database while it is read.
+fn change(what: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    match what {
+        "adds to the log" => put("-wal", log_of(0x82, 1, THREE.to_vec()))?,
+        "adds to the log and copies all of it" => {
+            put("-wal", log_of(0x82, 1, THREE.to_vec()))?
+            put("-shm", shared(1, 3))?
+        }
+        "copies the old part of the log" => put("-shm", shared(1, 2))?,
+        "is about to start the log again" => put("-shm", shared(2, 0))?,
+        "has started the log again" => {
+            put("-shm", shared(2, 0))?
+            put("-wal", log_of(0x82, 2, TWO.to_vec()))?
+        }
+        "leaves, and takes the log with it" => {
+            std.sys.Fs.remove("/d.db-wal")?
+            std.sys.Fs.remove("/d.db-shm")?
+        }
+        "empties the log" => put("-wal", zeros(0))?,
+        "comes back" => put("-shm", shared(1, 0))?,
+        "comes back and starts the log again" => put("-shm", shared(2, 0))?,
+        "writes to the database" => {
+            let fd = std.sys.Fs.open("/d.db", std.sys.OpenHow.Append)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, "more")?
+        }
+        "writes as many bytes" => std.sys.Fs.set_times("/d.db", .Omit, .At(std.time.Timestamp { ns: -TICK - 1 }))?,
+        "starts a change" => {
+            let journal = zeros(512)
+            for k in 0..8 { journal.set(k, JOURNAL[k]) }
+            put("-journal", journal)?
+        }
+        "has ended a change" => put("-journal", zeros(512))?,
+        _ => (),
+    }
+}
+
+/// How often `ask` asks when the app does this during the first time. 0 when it gives up.
+fn asked(what: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let db = Database.new()
+    let n: u64 = 0
+    let out: Result<(), past.reader.Problem> = try ask("/d.db", mut db) { _, _ =>
+        n += 1
+        if n == 1 { (try change(what)).ok() ?? () }
+        .Ok(())
+    }
+    match out { .Ok(_) => n, .Err(.Changing) => 0, .Err(_) => 99 }
+}
+
+test "with a log, an answer counts as long as its part of the log isn't used again" {
+    let all: Vec<(str, u64)> = [
+        ("reads", 1), ("adds to the log", 1), ("copies the old part of the log", 1), ("has ended a change", 1), ("adds to the log and copies all of it", 2)
+        ("is about to start the log again", 2), ("has started the log again", 2), ("leaves, and takes the log with it", 2), ("empties the log", 2), ("starts a change", 0),
+    ]
+    for (what, wanted) in all {
+        provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+            put("", page_one())?
+            put("-wal", log_of(0x82, 1, TWO.to_vec()))?
+            put("-shm", shared(1, 0))?
+            assert "$what: ${asked(what)?}" == "$what: $wanted"
+        }
+    }
+}
+
+test "without the shared memory, the database has to stay as it is" {
+    let all: Vec<(str, u64)> = [
+        ("reads", 1), ("adds to the log", 1), ("comes back", 1), ("comes back and starts the log again", 2), ("writes to the database", 2), ("writes as many bytes", 2),
+    ]
+    for (what, wanted) in all {
+        provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+            put("", page_one())?
+            put("-wal", log_of(0x82, 1, TWO.to_vec()))?
+            assert "$what: ${asked(what)?}" == "$what: $wanted"
+        }
+    }
+}
+
+test "without a log, the database has to stay as it is" {
+    let all: Vec<(str, u64)> = [("reads", 1), ("writes to the database", 2), ("writes as many bytes", 2), ("starts a change", 0), ("has started the log again", 2)]
+    for (what, wanted) in all {
+        provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+            put("", page_one())?
+            assert "$what: ${asked(what)?}" == "$what: $wanted"
+        }
+    }
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        // Another change within the same tick of the clock wouldn't show.
+        put("", page_one())?
+        std.sys.Fs.set_times("/d.db", .Omit, .At(std.time.Timestamp { ns: -TICK + 1 }))?
+        assert asked("reads")? == 0
+    }
+}
+
+/// The last frame that counts, and the frame that has page 2.
+fn followed(log: std.bytes.Bytes) -> (u64, u64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, past.reader.Problem } {
+    put("", page_one())?
+    put("-wal", log)?
+    let db = Database.new()
+    ask("/d.db", mut db) { d, _ => .Ok((d.last, d.frames.lookup(2) ?? 0)) }?
+}
+
+test "only whole changes in the log count" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        assert followed(log_of(0x82, 1, TWO.to_vec()))? == (2, 2)
+        assert followed(log_of(0x83, 1, THREE.to_vec()))? == (3, 3)
+        // The app is still writing the last change.
+        assert followed(log_of(0x82, 1, [(1, false), (2, true), (2, false)]))? == (2, 2)
+        assert followed(log_of(0x82, 1, [(1, false), (2, false)]))? == (0, 0)
+        // A frame that isn't all there, one with a wrong byte, and one from before the log was started again.
+        let cut = log_of(0x82, 1, THREE.to_vec())
+        cut.truncate(cut.len() - 1)
+        assert followed(cut)? == (2, 2)
+        let damaged = log_of(0x82, 1, THREE.to_vec())
+        damaged.set(damaged.len() - 9, 77)
+        assert followed(damaged)? == (2, 2)
+        let old = log_of(0x82, 1, THREE.to_vec())
+        old.set(32 + 2 * 536 + 8, 9)
+        assert followed(old)? == (2, 2)
+    }
+}
+
+test "the start of a log counts only when it is whole and SQLite would read it" {
+    let whole = log_of(0x82, 7, [])
+    assert as_head(log_of(0x82, 7, []).into_vec()) == whole.view_of().to_vec()
+    // With right sums, but another kind of file or a page of another size.
+    assert as_head(log_of(0x84, 7, []).into_vec()).is_empty()
+    assert !is_size(511) && is_size(512) && !is_size(1000) && is_size(65536) && !is_size(131072)
+    let other = log_of(0x82, 7, [])
+    other.set(20, 9)
+    assert as_head(other.into_vec()).is_empty()
+    let short = log_of(0x82, 7, [])
     short.truncate(31)
-    assert as_head(short).is_empty()
-    let size = bytes.clone()
-    size[10] = 0x11
-    assert as_head(size).is_empty()
+    assert as_head(short.into_vec()).is_empty()
 }

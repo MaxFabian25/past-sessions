@@ -33,7 +33,6 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
             m.said(m.role, past.json.text_in(data, "text")?, mut log)
         }
         "assistant" => {
-            m.role = .Agent
             if past.json.field(top, "parts")? is .Some(parts) { past.json.each(parts) { p => m.part(p, mut log)? }? }
             if past.json.field(data, "content")? is .Some(parts) { past.json.each(parts) { p => m.part(p, mut log)? }? }
         }
@@ -42,7 +41,6 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
         // `past.database.FIRST`
         "message" => {
             let agent = past.json.text_in(data, "role")? == "assistant"
-            if agent { m.role = .Agent }
             let parts = past.json.field(top, "parts")? ?? return
             if agent {
                 past.json.each(parts) { p => m.part(p, mut log)? }?

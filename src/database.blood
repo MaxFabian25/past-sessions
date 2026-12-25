@@ -86,9 +86,15 @@ fn message_table(first: bool) -> (str, str) { if first { ("message", "time_creat
 fn last_change(mut d: past.sqlite.Database, files: past.sqlite.Files, id: str, first: bool) -> i64 needs { std.sys.Fs } fails { past.reader.Problem } {
     let (name, order) = message_table(first)
     let t = table(d, name, ["time_updated"])?
-    let all = d.entries(files, index(d, name, ["session_id"], order)?.0, [id.clone()])?
-    if all.is_empty() || !(d.find(files, t.root, all[all.len() - 1].row)? is .Yes) { return 0 }
-    d.whole(places(t, ["time_updated"])[0])
+    let (root, ordered) = index(d, name, ["session_id"], order)?
+    let all = d.entries(files, root, [id.clone()])?
+    let at = places(t, ["time_updated"])[0]
+    let out: i64 = 0
+    // Without an index in their order, any of them can be the last.
+    for k in if ordered { all.len().saturating_sub(1) } else { 0 }..all.len() {
+        if d.find(files, t.root, all[k].row)? is .Yes { out = std.num.max(out, d.whole(at)) }
+    }
+    out
 }
 
 /// A message in its place in the session.

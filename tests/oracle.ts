@@ -897,15 +897,16 @@ function laterEnd(
     from < 0
       ? ""
       : text.slice(from + head.length).replace(/(^|\n)<\/[^\n]*$/, "");
-  const blocks = inside.split("\n\n");
+  // The last paragraph can be the app's.
+  const gap = inside.lastIndexOf("\n\n");
+  const [before, rest] =
+    gap < 0 ? ["", inside] : [inside.slice(0, gap), inside.slice(gap + 2)];
   const isApps =
     /^(Exit code: |Command (timed out |exited with code |cancelled|was killed))/.test(
-      blocks.at(-1) ?? "",
+      rest,
     );
   const output = printedBy(
-    isApps && (blocks.length > 1 || !inside.includes("\n"))
-      ? blocks.slice(0, -1).join("\n\n")
-      : inside,
+    isApps && (gap >= 0 || !rest.includes("\n")) ? before : inside,
   );
   if (state === "error" || state === "cancelled")
     return { result: state === "error" ? "failed" : "ended", output };

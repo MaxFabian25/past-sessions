@@ -118,6 +118,19 @@ describe("OpenCode", () => {
     },
   );
 
+  test("what the app puts beside your text in version 1 is no trouble", () => {
+    const steps = [{ you: ["the pool", "in a picture"] }, { agent: "pool" }];
+    const home = homeOf(own(steps, { written: "first" }));
+    const { stdout, stderr } = run(home, ["said", "pool"]);
+    expect([last(stdout), stderr]).toEqual([
+      "2 matches in 1 of 1 session.",
+      "",
+    ]);
+    expect(run(home, ["said", "image/png"]).stderr).toBe("");
+    // The texts that the app adds are marked.
+    expect(run(home, ["said", "deploy the pool"]).exitCode).toBe(1);
+  });
+
   const start = { type: "tool", time: { created: 1, ran: 2, completed: 3 } };
   const shell = (
     command: string,
@@ -168,13 +181,33 @@ describe("OpenCode", () => {
         message: "The user declined this tool call",
       }),
       stopped("k", { type: "permission.rejected", message: "No" }),
+      // The app's words don't come last here, so they stay.
+      stopped("m", { type, message: "x" }, { interrupted: true, notice }),
+      // The agent is still writing this one.
+      {
+        ...start,
+        name: "shell",
+        state: { status: "streaming", input: '{"command":"n' },
+      },
+      // Without a command or a path there is nothing to show.
+      shell("", { exit: 0 }, "x"),
+      {
+        ...start,
+        name: "read",
+        state: { status: "completed", input: {}, metadata: {} },
+      },
       {
         ...start,
         name: "shell",
         state: { status: "running", input: { command: "l" } },
       },
     ];
-    const home = homeOf(own([raw({ type: "assistant", content: parts })]));
+    const home = homeOf(
+      own([
+        raw({ type: "assistant", content: parts }),
+        raw({ type: "shell", status: "exited", output: { output: "x" } }),
+      ]),
+    );
     expect(commands(home)).toEqual([
       ["a", "ok", 0],
       ["b", "failed"],
@@ -187,7 +220,62 @@ describe("OpenCode", () => {
       ["i", "ended", "Tool execution interrupted"],
       ["j", "refused", "The user declined this tool call"],
       ["k", "refused", "No"],
+      ["m", "ended", "x"],
       ["l", "unknown"],
+    ]);
+  });
+
+  test("what the app of version 1 adds to an output is left out", () => {
+    const ran = (
+      command: string,
+      output: string,
+      exit: number | null = null,
+    ) => ({
+      type: "tool",
+      tool: "bash",
+      state: {
+        status: "completed",
+        input: { command },
+        output,
+        metadata: { exit },
+        time: { start: 1 },
+      },
+    });
+    const late = (tool: string) =>
+      `${tool} tool terminated command after exceeding timeout 120000 ms`;
+    const note = (name: string, why: string) => `<${name}>\n${why}\n</${name}>`;
+    const parts = [
+      ran("a", `x\n\n${note("shell_metadata", late("shell"))}`),
+      ran("b", `x\n\n${note("bash_metadata", late("bash"))}`),
+      ran("c", `x\n\n${note("metadata", "User aborted the command")}`),
+      // The command itself printed this one.
+      ran("d", `${note("metadata", "a")}\n\n${note("metadata", "b")}\nend`, 0),
+      ran("e", "(no output)", 0),
+    ];
+    const home = homeKept({}, own([], { written: "first" }));
+    const db = new Database(path.join(home, FILE));
+    db.query("INSERT INTO message VALUES ('msg_1', ?, 1, 1, ?)").run(
+      ses(1),
+      '{"role":"assistant"}',
+    );
+    for (const [i, part] of parts.entries())
+      db.query("INSERT INTO part VALUES (?, 'msg_1', ?, 1, 1, ?)").run(
+        `prt_${String(i)}`,
+        ses(1),
+        JSON.stringify(part),
+      );
+    db.close();
+    expect(commands(home)).toEqual([
+      ["a", "failed", "x"],
+      ["b", "failed", "x"],
+      ["c", "ended", "x"],
+      [
+        "d",
+        "ok",
+        0,
+        "<metadata>\na\n</metadata>\n\n<metadata>\nb\n</metadata>\nend",
+      ],
+      ["e", "ok", 0],
     ]);
   });
 
@@ -209,7 +297,7 @@ describe("OpenCode", () => {
           ...metadata,
         },
       });
-    const names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    const names = ["a", "b", "c", "d", "e", "f", "g", "h", "i\n</"];
     const home = homeOf(
       own([
         raw({ type: "assistant", content: names.map((n) => goes(`bun ${n}`)) }),
@@ -242,6 +330,12 @@ describe("OpenCode", () => {
           state: "completed",
           killed: true,
         }),
+        // Its last line is missing, and the command has one like it.
+        raw({
+          type: "synthetic",
+          text: '<shell command="bun i\n</">\nx',
+          metadata: { source: "shell", shellID: "sh_bun i\n</", exit: 0 },
+        }),
         // The report of a subagent is about no command.
         raw({
           type: "synthetic",
@@ -258,6 +352,7 @@ describe("OpenCode", () => {
       ["bun e", "ended"],
       ["bun f", "failed", "Couldn't start"],
       ["bun g", "failed", "x"],
+      ["bun i\n</", "ok", 0],
       ["bun h", "background"],
     ]);
     expect(run(home, ["ran", "--failed", "bun", "a"]).stdout).toContain(
@@ -383,6 +478,13 @@ describe("OpenCode", () => {
     },
   );
 
+  test("a title with line breaks and terminal codes stays on its line", () => {
+    const home = homeOf(own([{ you: "a" }], { title: "The\n\u001b[31mpool" }));
+    const { stdout } = run(home, ["sessions"]);
+    expect(stdout).toMatch(/^web · OpenCode · The .*pool\n/);
+    expect(stdout).not.toContain("\u001b");
+  });
+
   test("the first message is the title until the app has one", () => {
     const { title: _, ...untitled } = own([{ you: "The pool" }]);
     for (const written of ["first", "inside"] as const)
@@ -444,6 +546,48 @@ describe("OpenCode", () => {
     expect(stderr).toBe(
       `past: left out line 3 of session ${ses(1)} in ${home}/${FILE}, because it is longer than 16 MiB\n`,
     );
+  });
+
+  test("a message whose part is over the limit is named", () => {
+    const steps = [{ you: "a needle" }, { agent: "x".repeat(17 << 20) }];
+    const home = homeOf(
+      own([...steps, { you: "b needle" }], { written: "apart" }),
+    );
+    const { stdout, stderr } = run(home, ["said", "needle"]);
+    expect(last(stdout)).toBe("2 matches in 1 of 1 session.");
+    expect(stderr).toContain("left out line 2 of ");
+  });
+
+  test("texts of every length, however the database splits them", () => {
+    // With pages this small, most rows go on in other pages.
+    const lengths = Array.from({ length: 900 }, (_, i) => 330 + i);
+    const steps = lengths.map((n) => ({ you: `${"x".repeat(n)}end` }));
+    for (const pageSize of [512, 1024]) {
+      const home = homeKept({ pageSize }, own(steps, { pace: 1 }));
+      const { stdout } = run(home, [
+        "said",
+        "xend",
+        "--json",
+        "--limit",
+        "1000",
+      ]);
+      const found = [...stdout.matchAll(/"text":"(x+)end"/g)].map(
+        ([, text = ""]) => text.length,
+      );
+      expect(found.toSorted((a, b) => a - b)).toEqual(lengths);
+    }
+  });
+
+  test("no session yet, and a database that isn't there, are no trouble", () => {
+    const home = homeOf(own([{ you: "pool" }]));
+    const db = new Database(path.join(home, FILE));
+    db.run("DELETE FROM session_v2");
+    db.close();
+    for (const env of [{}, { OPENCODE_DB: "none.db" }]) {
+      const { exitCode, stderr } = run(home, ["said", "pool"], env);
+      expect(exitCode).toBe(1);
+      expect(stderr).toStartWith("past: there are no logs in ");
+    }
   });
 
   test("where the databases can be", () => {
@@ -571,6 +715,73 @@ describe("the databases that apps write to", () => {
     expect(run(home, ["said", "nothing like it"]).exitCode).toBe(2);
   });
 
+  test("pages that lead round in a circle don't hold it up", () => {
+    const long = Array.from({ length: 40 }, () => ({
+      you: "pool ".repeat(80),
+    }));
+    for (const wanted of [
+      "session_message",
+      "session_message_session_seq_idx",
+    ]) {
+      const home = homeKept({ pageSize: 512 }, own(long));
+      const file = path.join(home, FILE);
+      const db = new Database(file);
+      const { root } = db
+        .query<{ root: number }, string>(
+          "SELECT rootpage root FROM sqlite_schema WHERE name = ?",
+        )
+        .get(wanted) ?? { root: 0 };
+      db.close();
+      const bytes = fs.readFileSync(file);
+      const page = (root - 1) * 512;
+      // Each page below the first one is that one again.
+      expect([2, 5]).toContain(bytes[page] ?? 0);
+      const cells = bytes.readUInt16BE(page + 3);
+      for (let i = 0; i < cells; i++)
+        bytes.writeUInt32BE(root, page + bytes.readUInt16BE(page + 12 + 2 * i));
+      bytes.writeUInt32BE(root, page + 8);
+      fs.writeFileSync(file, bytes);
+      const { exitCode, stderr } = run(home, ["said", "pool"]);
+      expect([wanted, exitCode]).toEqual([wanted, 2]);
+      expect(stderr).toContain("the database is damaged");
+    }
+  });
+
+  test("a session of Antigravity whose folder can't be told is found without one", () => {
+    const home = homeOf(
+      story([{ you: "pool" }], {
+        app: "antigravity",
+        id: "3d1f8a11-4b0e-4c55-9d0a-2f6f7c1e52d0",
+      }),
+    );
+    const file = path.join(
+      home,
+      ".gemini/antigravity/conversation_summaries.db",
+    );
+    for (const list of [
+      "",
+      "null",
+      "[]",
+      "[7]",
+      "{",
+      '["vscode-remote://a/web"]',
+    ]) {
+      const db = new Database(file);
+      db.query("UPDATE conversation_summaries SET workspace_uris = ?").run(
+        list,
+      );
+      db.close();
+      const { stdout, stderr } = run(home, ["said", "pool"]);
+      expect([list, stdout.split("\n")[0], stderr]).toEqual([
+        list,
+        "(unknown folder) · Antigravity · Pool",
+        "",
+      ]);
+    }
+    fs.writeFileSync(file, "");
+    expect(run(home, ["said", "pool"]).stderr).toBe("");
+  });
+
   test("one of another program is named, and one that is still empty isn't", () => {
     const home = homeOf();
     fs.mkdirSync(path.join(home, OPENCODE), { recursive: true });
@@ -617,6 +828,50 @@ describe("the databases that apps write to", () => {
         codes.add(run(home, args).exitCode);
     }
     expect([...codes].every((c) => c === 0 || c === 1 || c === 2)).toBe(true);
+  }, 60_000);
+
+  test("a long session that grows while it is read has each message once", async () => {
+    const home = homeOf(own([{ you: "0 pool" }], { id: "ses_1" }));
+    const db = new Database(path.join(home, FILE));
+    db.run("PRAGMA journal_mode = WAL");
+    const add = db.query(
+      "INSERT INTO session_message VALUES (?, 'ses_1', 'user', ?, 1, 1, ?)",
+    );
+    let n = 0;
+    const more = (count: number) => {
+      db.transaction(() => {
+        for (let i = 0; i < count; i++) {
+          n += 1;
+          const text = `${String(n)} pool ${"x".repeat(9000)}`;
+          add.run(`msg_${String(n)}`, n + 1, JSON.stringify({ text }));
+        }
+      })();
+    };
+    more(300);
+    let least = 0;
+    const until = Date.now() + 3000;
+    while (Date.now() < until) {
+      const child = Bun.spawn(
+        [PROGRAM, "said", "--json", "--limit", "1000", "pool"],
+        { env: { HOME: home }, stdout: "pipe", stderr: "pipe" },
+      );
+      const out = new Response(child.stdout).text();
+      const err = new Response(child.stderr).text();
+      while (child.exitCode === null && n < 900) {
+        more(1);
+        await Bun.sleep(1);
+      }
+      expect(await err).toBe("");
+      const lines = [
+        ...(await out).matchAll(/"line":(\d+),.*?"text":"(\d+) pool/g),
+      ].map(([, line, text]) => [Number(line), Number(text)] as const);
+      const numbers = lines.map(([, text]) => text).toSorted((a, b) => a - b);
+      expect(numbers).toEqual(numbers.map((_, i) => i));
+      expect(lines.every(([line, text]) => line === text + 1)).toBe(true);
+      expect(numbers.length).toBeGreaterThanOrEqual(Math.max(least, 301));
+      least = numbers.length;
+    }
+    db.close();
   }, 60_000);
 
   test.each(["wal", "delete"])(

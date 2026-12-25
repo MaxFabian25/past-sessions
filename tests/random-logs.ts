@@ -374,7 +374,15 @@ export function randomLogs(seed: number): Array<LogFile> {
         id: `ses_${hex(random, 25 + (i % 2))}`,
         written: picker(random)(["first", "inside", "apart"] as const, "apart"),
         ...(open !== undefined && random() < 0.25 ? { parent: open.id } : {}),
-        ...(isCopy ? { from: open?.id ?? "" } : {}),
+        // It starts a day after the one that it goes on from.
+        ...(isCopy && open !== undefined
+          ? {
+              from: open.id,
+              start: new Date(
+                Date.parse(open.start) + 86_400_000,
+              ).toISOString(),
+            }
+          : {}),
         deleted: random() < 0.15,
       };
       open = own;
