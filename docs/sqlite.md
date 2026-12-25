@@ -23,7 +23,7 @@ Blood's `bsqlite` was tried first, with Blood 0.0.22 on a Mac and a made-up data
 
 The library isn't wrong in this. SQLite's own rules for reading beside a writer need a mark in the file `-shm`, and that is a change. SQLite can also open a database as `immutable`, without any mark. Then it ignores the log, and it can't notice a change.
 
-Reading alone needs a small part of SQLite: pages, trees, and rows. The [file format](https://www.sqlite.org/fileformat.html) is documented and has been the same since 2004. `src/sqlite.blood` has about 580 lines.
+Reading alone needs a small part of SQLite: pages, trees, and rows. The [file format](https://www.sqlite.org/fileformat.html) is documented. Databases have had it since 2004, and logs since 2010. `src/sqlite.blood` has about 600 lines.
 
 ## How it reads
 
@@ -47,7 +47,9 @@ A page that `past` reads can change in three ways only:
 
 Without a log, or without `-shm`, `past` compares the size and the time of the database. A time can be the same after two quick changes, so it only counts when it is more than 0.1 seconds old. A database without a log also has a journal, `-journal`, while a change isn't finished. As long as one is there, `past` doesn't trust the database.
 
-`tests/databases.test.ts` checks this with a second program that writes to the database all the time. Every change adds two messages that belong together, so half a change would show.
+`tests/databases.test.ts` checks this with a second program that writes to the database all the time. Every change adds two messages that belong together, so half a change would show. `src/sqlite_tests.blood` makes each of the changes above at an exact moment: after the first page was read, and before `past` looks at the state again.
+
+With step 5 taken out of the program, the second program found wrong answers within two minutes. [measurements.md](measurements.md#with-opencode) has the numbers.
 
 ## What it can't read
 

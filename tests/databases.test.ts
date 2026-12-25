@@ -627,21 +627,17 @@ describe("OpenCode", () => {
         id: `ses_${String(i).padStart(3, "0")}${"x".repeat(i)}`,
       }),
     );
-    const { stdout, stderr } = run(homeKept({ pageSize: 512 }, ...stories), [
-      "said",
-      "pool",
-    ]);
-    expect([last(stdout), stderr]).toEqual([
-      "700 matches in 700 of 700 sessions.",
-      "",
-    ]);
+    const home = homeKept({ pageSize: 512 }, ...stories);
+    const { stdout, stderr } = run(home, ["said", "pool"]);
+    expect(last(stdout)).toStartWith("700 matches in 700 of 700 sessions. ");
+    expect(stderr).toBe("");
   });
 
   test("messages of no session, and columns of any kind, are in nobody's way", () => {
     const home = homeOf(own([{ you: "the pool" }, { agent: "a pool" }]));
     const db = new Database(path.join(home, FILE));
     db.run(
-      `CREATE TABLE copy AS SELECT *, x'' AS nothing FROM session_message`,
+      `CREATE TABLE copy AS SELECT *, x'' AS no_bytes FROM session_message`,
     );
     db.run("DROP TABLE session_message");
     db.run("ALTER TABLE copy RENAME TO session_message");
@@ -649,7 +645,7 @@ describe("OpenCode", () => {
     for (const id of ["NULL", "7", "x'ff'"])
       for (let i = 0; i < 9; i++)
         db.run(
-          `INSERT INTO session_message SELECT id, ${id}, type, ${String(i)}, 1, 1, data, nothing FROM session_message LIMIT 1`,
+          `INSERT INTO session_message SELECT id, ${id}, type, ${String(i)}, 1, 1, data, no_bytes FROM session_message LIMIT 1`,
         );
     db.run("CREATE INDEX of_session ON session_message (session_id, seq)");
     db.close();
