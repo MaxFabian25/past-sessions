@@ -21,6 +21,8 @@ pub struct File {
     pub title: str = ""
     pub origin: str = ""
     pub since: i64 = 0
+    /// OpenCode: someone deleted the session in version 2, and version 1 went on with it.
+    pub deleted: bool = false
     /// When it last changed, in nanoseconds since 1970.
     pub modified: i64 = 0
     pub size: u64 = 0
@@ -142,7 +144,7 @@ fn opencode_sessions(path: str, mut db: past.sqlite.Database, mut out: Vec<File>
             let untitled = s.title.starts_with("New session - ") || s.title.starts_with("Child session - ")
             out.push(File {
                 app: .OpenCode, id: s.id.clone(), parent: s.parent.clone(), path: path.clone(), folder: s.folder.clone(), origin: s.origin.clone()
-                title: if untitled { "" } else { s.title.clone() }, since: s.since, modified, size
+                title: if untitled { "" } else { s.title.clone() }, since: s.since, deleted: s.deleted, modified, size
             })
         }
     } catch { problem => troubles.push(Trouble { path: path.clone(), why: problem.message() }) }

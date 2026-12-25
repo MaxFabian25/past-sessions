@@ -671,6 +671,13 @@ describe("OpenCode", () => {
     expect(shown(again, ses(1)).map(({ text }) => text)).toEqual([
       "A new pool",
     ]);
+    // It looked empty in version 2 when its messages were from 2025. They are gone with it all the same.
+    const old = homeOf(own(steps, { late: [], deleted: true, early: 9 }), kept);
+    expect(last(run(old, ["said", "pool"]).stdout)).toBe(
+      "1 match in 1 of 1 session.",
+    );
+    const later = homeOf({ ...more, early: 9 }, kept);
+    expect(shown(later, ses(1))).toEqual(shown(again, ses(1)));
   });
 
   test("messages of 2025, which version 2 can't read and skipped", () => {

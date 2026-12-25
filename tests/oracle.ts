@@ -998,12 +998,13 @@ function laterEnd(
  * The rows of a session's messages in their order: those of version 2, and those that only version 1 has. When version 2
  * has a message from version 1, its old row says what it was. Of the older ones that it lacks, those without an `agent`
  * were never in it, and neither was any that comes before one that it has. From the first other one on, someone took
- * them back.
+ * them back. When someone deleted the session, only the new ones are left of it.
  */
 function messagesOf(
   db: Database,
   id: string,
   since: number,
+  isDeleted: boolean,
 ): Array<{ readonly row: Any; readonly isFirst: boolean }> {
   const [hasSeq] = select(
     db,
@@ -1033,8 +1034,8 @@ function messagesOf(
       parsed(row.get("data").text).get("agent").text !== "",
   );
   for (const [i, row] of olds.entries()) {
-    if (isKnown(row) || (time(row) < since && taken >= 0 && i >= taken))
-      continue;
+    const isGone = isDeleted || (taken >= 0 && i >= taken);
+    if (isKnown(row) || (time(row) < since && isGone)) continue;
     // It comes before the first one of version 2 that is newer.
     const next = out.findIndex((m) => !m.isFirst && time(m.row) > time(row));
     out.splice(next < 0 ? out.length : next, 0, { row, isFirst: true });
@@ -1051,6 +1052,7 @@ function opencode(
   db: Database,
   about: Any,
   since: number,
+  isDeleted: boolean,
   others: ReadonlySet<string>,
 ): Session & { readonly changed: number } {
   const id = about.get("id").text;
@@ -1059,7 +1061,7 @@ function opencode(
   const commands: Array<Command> = [];
   const touches: Array<Touch> = [];
   const isApart = hasTable(db, "session_part");
-  const own = messagesOf(db, id, since);
+  const own = messagesOf(db, id, since, isDeleted);
   const all = own
     .map(({ row, isFirst }, i) => {
       const message = row.get("id").text;
@@ -1366,23 +1368,22 @@ function opencodeIn(db: Database): Array<Kept> {
     .map((row) => ({
       row,
       // Someone deleted it in version 2, and version 1 can have gone on with it.
-      from:
+      isDeleted:
         (row.get("time_created").number ?? 0) < since &&
-        isTaken(row.get("id").text)
-          ? since
-          : 0,
+        isTaken(row.get("id").text),
     }))
     .filter(
-      ({ row, from }) =>
-        from === 0 || messagesOf(db, row.get("id").text, from).length > 0,
+      ({ row, isDeleted }) =>
+        !isDeleted ||
+        messagesOf(db, row.get("id").text, since, true).length > 0,
     );
   for (const { row } of olds) ids.add(row.get("id").text);
   return [
-    ...news.map((row) => ({ ...opencode(db, row, since, ids), since })),
-    ...olds.map(({ row, from }) => ({
-      ...opencode(db, row, from, ids),
-      since: from,
-    })),
+    ...news.map((row) => ({ ...opencode(db, row, since, false, ids), since })),
+    ...olds.map(({ row, isDeleted }) => {
+      const from = isDeleted ? since : 0;
+      return { ...opencode(db, row, from, isDeleted, ids), since: from };
+    }),
   ];
 }
 

@@ -15,6 +15,8 @@ pub struct Session {
     pub changed: i64
     /// Messages that only the table of version 1 has count from this time on. See `Takeover`.
     pub since: i64
+    /// Someone deleted it in version 2, so only what version 1 added after that is left of it.
+    pub deleted: bool
 }
 
 /// The columns of a table, each as its place in a row. A column that isn't there has no value in any row.
@@ -63,22 +65,21 @@ fn sessions_in(mut d: past.sqlite.Database, files: past.sqlite.Files) -> Vec<Ses
         if !d.tables.contains(name) { continue }
         let t = table(d, name, ["id", "directory", "time_updated"])?
         let at = places(t, ["id", "parent_id", "fork_session_id", "directory", "title", "time_updated", "time_created"])
-        let all: Vec<(Session, bool)> = []
+        let all: Vec<Session> = []
         d.walk(files, t.root) { r =>
             let id = r.word(at[0])
             // Version 2 had it, so someone deleted it there.
-            let gone = name == "session" && r.whole(at[6]) < taken.since && taken.has(id)
-            all.push((Session {
+            let deleted = name == "session" && r.whole(at[6]) < taken.since && taken.has(id)
+            all.push(Session {
                 id, parent: r.word(at[1]), origin: r.word(at[2]), folder: r.word(at[3]), title: r.word(at[4])
-                changed: r.whole(at[5]), since: if gone || name == "session_v2" { taken.since } else { std.i64.MIN }
-            }, gone))
+                changed: r.whole(at[5]), since: if deleted || name == "session_v2" { taken.since } else { std.i64.MIN }, deleted
+            })
         }?
-        for (s, gone) in move all {
+        for s in move all {
             if known.contains(s.id) { continue }
             known.insert(s.id.clone())
             let last = last_change(mut d, files, s.id, s.since)?
-            // Version 1 can have gone on with it after that.
-            if gone && last == 0 { continue }
+            if s.deleted && last == 0 { continue }
             // The app doesn't note every change of a session there.
             s.changed = std.num.max(s.changed, last)
             out.push(s)
@@ -197,6 +198,10 @@ fn messages(mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.lo
     let all: Vec<Vec<Place>> = []
     for first in versions(d)? { all.push(of_version(mut d, files, file, first)?) }
     let late = all.try_pop() ?? []
+    if file.deleted {
+        late.retain { p => p.order >= file.since }
+        return late
+    }
     let own = all.try_pop() ?? return late
     if late.is_empty() { return own }
     // Version 2 keeps the IDs of the messages that it takes over. It writes them in its own form, and that lacks a part of
