@@ -125,6 +125,8 @@ fn one(
     let sift = past.threads.Sift { want: q.want, mark: if s.every { "" } else { mark.clone() }, output: q.output }
     let read = try file.read(sift, mut room) { bytes, line =>
         piece(bytes, line, index, file, q, mark, known, limit, mut s)
+        // The next piece can go on with the last line of this one.
+        if file.app is .Claude && q.want.said() { s.look_back(bytes, bytes.len(), 0) }
         !s.elsewhere
     }
     match read {
@@ -167,6 +169,7 @@ fn piece(
         let end = std.bytes.find_byte(bytes, place, n, '\n')
         // The end of a command is in a line that needs none of the words.
         if every || s.next_end(n) < end || q.may_be_in(bytes[start..end]) {
+            if file.app is .Claude && q.want.said() && s.log.thought.line + 1 != line && has_thinking(bytes[start..end]) { s.look_back(bytes, start, line) }
             row(bytes[start..end], line, end == n, index, file, q, known, mut s)
             take(index, q, limit, mut s)
         }
@@ -177,6 +180,18 @@ fn piece(
             look_for_ends(file.app, bytes, at, mut s)
         }
     }
+}
+
+fn has_thinking(line: [u8]) -> bool { std.bytes.find(line, 0, line.len(), "\"thinking\"") < line.len() }
+
+/// Claude Code: notes for the line at `at`, which has the number `line`, whether the one before it ends with thinking.
+fn State.look_back(mut s: State, bytes: [u8], at: u64, line: u64) {
+    if at > 0 {
+        let end = at - 1
+        let from = match bytes[0..end].rfind_byte('\n') { .Some(k) => k + 1, .None => 0 }
+        s.log.thought = if has_thinking(bytes[from..end]) { past.claude.thought(bytes[from..end], line) } else { past.entry.Thought {} }
+    }
+    s.log.thought.line = if line > 0 { line - 1 } else { 0 }
 }
 
 /// Whether the parts of one match stand in several lines of this log. The output of a command is beside the command only

@@ -262,7 +262,9 @@ function steps(random: () => number, folder: string): Array<Step> {
     const kind = random();
     if (kind < 0.03) return { you: [phrase(5), phrase(5)] };
     if (kind < 0.12) return { you: phrase(12), queued: random() < 0.2 };
-    if (kind < 0.27) return { agent: phrase(30) };
+    if (kind < 0.24) return { agent: phrase(30) };
+    if (kind < 0.27)
+      return { agent: phrase(20), thinks: random() < 0.5 ? "" : phrase(5) };
     if (kind < 0.3) return { thinks: phrase(5) };
     if (kind < 0.45) return odd();
     if (kind < 0.67) return run();

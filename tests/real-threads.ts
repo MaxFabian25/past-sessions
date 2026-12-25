@@ -10,7 +10,7 @@
 import * as fs from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import * as path from "node:path";
-import { Console, Effect } from "effect";
+import { Clock, Console, DateTime, Effect, Random } from "effect";
 import { argumentsOf, foundIn, run } from "./compare.ts";
 import { answer, keyOf, readThreads } from "./oracle.ts";
 import type { Question, Thread } from "./oracle.ts";
@@ -139,7 +139,7 @@ function alone(from: string): string {
 const program = Effect.gen(function* () {
   const [from = homedir(), seconds = "60", how = ""] = process.argv.slice(2);
   const home = how === "alone" ? alone(from) : from;
-  const end = Date.now() + Number(seconds) * 1000;
+  const end = (yield* Clock.currentTimeMillis) + Number(seconds) * 1000;
   const compared = new Set<string>();
   const seen = new Set<string>();
   const all: Array<Thread> = [];
@@ -154,22 +154,25 @@ const program = Effect.gen(function* () {
   yield* Console.log(
     `${String(all.length)} threads that no log has, in ${String(new Set(all.map((t) => t.folder)).size)} folders`,
   );
-  while (Date.now() < end) {
+  while ((yield* Clock.currentTimeMillis) < end) {
     // Folders with many threads come up more often.
     const folders = new Set<string>();
     for (let i = 0; i < FOLDERS; i++) {
       const left = all.filter(({ folder }) => !seen.has(folder));
-      const name = left[Math.floor(Math.random() * left.length)]?.folder;
+      const k = Math.floor((yield* Random.next) * left.length);
+      const name = left[k]?.folder;
       if (name === undefined) break;
       folders.add(name);
       seen.add(name);
     }
     if (folders.size === 0) break;
-    const before = new Date(Date.now() - 600_000).toISOString();
+    const before = DateTime.formatIso(
+      DateTime.subtract(yield* DateTime.now, { minutes: 10 }),
+    );
     const left = read(home, [...folders], before);
     for (const [f, project] of [...folders].entries())
       for (const [k, question] of QUESTIONS.entries()) {
-        if (Date.now() > end + 60_000) break;
+        if ((yield* Clock.currentTimeMillis) > end + 60_000) break;
         const q = { ...question, project };
         const { settled, threads } = left;
         const mine = left.found[f]?.[k] ?? [];

@@ -11,7 +11,8 @@ export type Step =
       readonly you: string | ReadonlyArray<string>;
       readonly queued?: boolean;
     }
-  | { readonly agent: string }
+  /** With `thinks`, Claude thinks that, and says the rest as its next thought. */
+  | { readonly agent: string; readonly thinks?: string }
   | { readonly thinks: string }
   | { readonly slash: string; readonly args?: string }
   | {
@@ -223,11 +224,11 @@ function claudeLines(story: Story): Array<string> {
     });
     parentUuid = id;
   };
-  const assistant = (block: Json, timestamp: string) => {
+  const assistant = (block: Json, timestamp: string, id = count) => {
     envelope({
       message: {
         model: "claude-opus-5-6",
-        id: `msg_${String(count)}`,
+        id: `msg_${String(id)}`,
         type: "message",
         role: "assistant",
         content: [block],
@@ -393,6 +394,10 @@ function claudeLines(story: Story): Array<string> {
         { taskId: "m1", timeoutMs: 300_000, persistent: false },
         next(),
       );
+    } else if ("agent" in step && step.thinks !== undefined) {
+      const id = count;
+      for (const thinking of [step.thinks, step.agent])
+        assistant({ type: "thinking", thinking, signature: "x" }, now, id);
     } else if ("agent" in step)
       assistant({ type: "text", text: step.agent }, now);
     else if ("thinks" in step)

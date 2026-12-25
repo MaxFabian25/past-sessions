@@ -564,6 +564,35 @@ describe("logs that aren't whole", () => {
     60_000,
   );
 
+  test("what Claude says as a second thought, also where a piece ends", () => {
+    const thinks = (id: number, thinking: string) =>
+      JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-12-01T10:00:00.000Z",
+        message: {
+          id: `msg_${String(id)}`,
+          model: "claude-opus-5-6",
+          content: [{ type: "thinking", thinking }],
+        },
+      });
+    const count = 4000;
+    const text = Array.from({ length: count }, (_, i) =>
+      [
+        thinks(i, `A pool ${"x".repeat(i % 97)}`),
+        thinks(i, `Now the pool ${"y".repeat(i % 89)}`),
+      ].join("\n"),
+    ).join("\n");
+    const home = homeWith([log(`${typed("Go")}\n${text}\n`)]);
+    for (const [word, found] of [
+      ["pool", count],
+      ["now", count],
+      ["a pool", 0],
+    ] as const)
+      expect(last(run(home, ["said", word]).stdout) ?? "").toMatch(
+        found === 0 ? /^$/ : new RegExp(`^${String(found)} matches in 1 of 1`),
+      );
+  });
+
   test("a log that grows while it is read", async () => {
     const home = homeWith([log(`${typed("pool")}\n`.repeat(20_000))]);
     const file = path.join(home, log("").path);

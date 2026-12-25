@@ -176,6 +176,31 @@ test "Claude Code: unknown parts of a message" {
     }
 }
 
+/// A line of Claude Code with one thought in the message `id`.
+fn thinks(id: str, text: str) -> str {
+    "{\"type\":\"assistant\",\"message\":{\"id\":\"$id\",\"model\":\"claude-opus-5-6\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"$text\"}]}}"
+}
+
+/// What these lines say, each with its number.
+fn said(lines: Vec<(u64, str)>) -> Vec<str> fails { std.json.Bad } {
+    let log = past.entry.Log.new(false)
+    for (number, text) in lines { past.claude.read(text, number, .Said, mut log)? }
+    told(log)
+}
+
+test "Claude Code: what the agent says as a second thought" {
+    assert said([(1, thinks("a", "")), (2, thinks("a", "Now the pool")), (3, thinks("a", "And the rest"))])? == ["Agent Now the pool", "Agent And the rest"]
+    // Another message, one without an ID, and another line between them.
+    assert said([(1, thinks("a", "x")), (2, thinks("b", "y")), (3, thinks("", "z")), (4, thinks("", "z"))])?.is_empty()
+    assert said([(1, thinks("a", "x")), (3, thinks("a", "y"))])?.is_empty()
+    assert said([(1, thinks("a", "x")), (2, "{\"type\":\"user\"}"), (3, thinks("a", "y"))])?.is_empty()
+    // What another model has there is thinking.
+    assert said([(1, thinks("a", "x")), (2, thinks("a", "y").replace("claude-opus-5-6", "gpt-6"))])?.is_empty()
+    let block = "{\"type\":\"thinking\",\"thinking\":\"x\"}"
+    let both = thinks("a", "x").replace(block, "$block,${block.replace("x", "y")},{\"type\":\"text\",\"text\":\"z\"},$block")
+    assert said([(1, both)])? == ["Agent y", "Agent z"]
+}
+
 test "Claude Code: the exit status at the start of a text" {
     assert past.claude.leading_number("1") == .Some(1)
     assert past.claude.leading_number("-1") == .Some(-1)

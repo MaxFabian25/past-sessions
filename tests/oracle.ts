@@ -280,6 +280,15 @@ function claude(
           const call = block.get("tool_use_id").text;
           if (!ends.has(call)) ends.set(call, { row, block });
         }
+  /** The IDs of the messages that end with thinking, by the number of the line. */
+  const thought = new Map<number, string>();
+  for (const { line, json } of all)
+    if (
+      json.get("type").text === "assistant" &&
+      json.get("message").get("content").list.at(-1)?.get("type").text ===
+        "thinking"
+    )
+      thought.set(line, json.get("message").get("id").text);
   for (const row of own) {
     const { json } = row;
     const time = json.get("timestamp").text;
@@ -340,7 +349,20 @@ function claude(
     }
     if (type !== "assistant") continue;
     if (typeof content.value === "string") say(row, "agent", content.value);
-    for (const block of content.list) {
+    const id = json.get("message").get("id").text;
+    const isClaude = json.get("message").get("model").text.startsWith("claude");
+    for (const [n, block] of content.list.entries()) {
+      const isAgain =
+        n === 0
+          ? thought.get(row.line - 1) === id
+          : content.list[n - 1]?.get("type").text === "thinking";
+      if (
+        block.get("type").text === "thinking" &&
+        isAgain &&
+        isClaude &&
+        id !== ""
+      )
+        say(row, "agent", block.get("thinking").text);
       if (block.get("type").text === "text")
         say(row, "agent", block.get("text").text);
       if (block.get("type").text !== "tool_use") continue;

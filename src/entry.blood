@@ -109,9 +109,14 @@ pub struct Log {
     pub own_from: u64 = 0
     /// Types of records, and of parts of them, that this program doesn't know, in the lines it was given.
     pub strange: Vec<str>
+    /// Claude Code: whether the last part of the last line was thinking.
+    pub thought: Thought = Thought {}
     /// OpenCode: how many commands printed something that the app has thrown away since.
     pub cleared: u64 = 0
 }
+
+/// The message that had thinking last, or an empty ID, and the number of that line.
+pub struct Thought { pub line: u64 = 0, pub id: str = "" }
 
 pub fn Log.new(subagent: bool) -> Log {
     Log { folder: "", subagent, pending: [], found: [], strange: [] }

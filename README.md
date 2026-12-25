@@ -164,7 +164,7 @@ An older Codex log can also say `refused` about a command that had started, and 
 ## Limits
 
 - **Deleted sessions are gone.** Claude Code deletes its logs after 30 days, unless you set [`cleanupPeriodDays`](https://docs.claude.com/en/docs/claude-code/settings) to more.
-- **Thinking is left out.** `past` skips Claude's, Antigravity's, and OpenCode's, and Codex encrypts its own.
+- **Thinking is left out.** `past` skips Claude's, Antigravity's, and OpenCode's, and Codex encrypts its own. What newer models of Claude tell you before they use a tool is a second block of thinking in the same message. That counts as said, because the app shows it to you.
 - **The middle of a long output can be missing.** Claude Code, Antigravity, and OpenCode shorten it in the log, and keep the whole of it in another file, which `past` doesn't search.
 - **Some changed files are missing.** When a command changes a file without naming it, only the app can have noted that.
 - **Codex's logs from before version 0.62 weren't tried.** That is November 2025. [docs/codex-logs.md](docs/codex-logs.md) lists the forms since then, and what the older ones can't tell. The oldest logs of Antigravity that were tried are from November 2026: see [docs/antigravity-logs.md](docs/antigravity-logs.md).

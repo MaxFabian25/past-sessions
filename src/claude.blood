@@ -58,6 +58,8 @@ pub fn copied_from(line: [u8]) -> str fails { std.json.Bad } {
 pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.Log) fails { std.json.Bad } {
     let top = std.json.Cursor.new(line)
     let r = record(top, mut log.folder)?
+    if r.kind != "assistant" || log.thought.line + 1 != number { log.thought.id = "" }
+    log.thought.line = number
     if r.kind == "assistant" {
         let .Some(message) = past.json.field(top, "message")? else { return }
         let .Some(content) = past.json.field(message, "content")? else { return }
@@ -65,7 +67,7 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
             if want.said() { said(.Agent, content.as_str()?, number, r.time, mut log) }
             return
         }
-        past.json.each(content) { block => from_agent(block, number, r.time, want, mut log)? }?
+        past.json.each(content) { block => from_agent(block, message, number, r.time, want, mut log)? }?
     } else if r.kind == "user" {
         let .Some(message) = past.json.field(top, "message")? else { return }
         let .Some(content) = past.json.field(message, "content")? else { return }
@@ -91,6 +93,13 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
     } else if !r.kind.is_empty() && !past.entry.is_among(r.kind, SILENT) {
         log.strange.push(r.kind.clone())
     }
+}
+
+/// Which message has thinking last in `line`, for the line after it.
+pub fn thought(line: [u8], number: u64) -> past.entry.Thought {
+    let log = past.entry.Log.new(false)
+    let _ = try read(line, number, .Said, mut log)
+    log.thought
 }
 
 /// What the person typed, or empty when the app wrote the text. The app keeps `/review the pool` as tags.
@@ -146,9 +155,20 @@ fn said(role: past.entry.Role, move text: str, number: u64, time: str, mut log: 
     log.found.push(past.entry.Entry { line: number, time: time.clone(), what: .Said { role, text } })
 }
 
-/// One part of an agent's message: a text, or a tool that it called.
-fn from_agent(block: std.json.Cursor, number: u64, time: str, want: past.entry.Want, mut log: past.entry.Log) fails { std.json.Bad } {
+/// One part of an agent's `message`: a text, or a tool that it called.
+fn from_agent(
+    block: std.json.Cursor, message: std.json.Cursor, number: u64, time: str, want: past.entry.Want, mut log: past.entry.Log,
+) fails { std.json.Bad } {
     let kind = sort_of(block, "assistant", mut log)?
+    let before = std.mem.replace(mut log.thought.id, "")
+    if kind == "thinking" {
+        log.thought.id = past.json.text_in(message, "id")?
+        // Newer models write as a second block of thinking what they tell the person before they use a tool.
+        if want.said() && !before.is_empty() && before == log.thought.id && past.json.text_in(message, "model")?.starts_with("claude") {
+            said(.Agent, past.json.text_in(block, "thinking")?, number, time, mut log)
+        }
+        return
+    }
     if kind == "text" {
         if want.said() { said(.Agent, past.json.text_in(block, "text")?, number, time, mut log) }
         return
