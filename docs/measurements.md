@@ -125,27 +125,29 @@ The version before lost matches in 12 of 128 searches while the large folder was
 
 ## With Antigravity
 
-Measured on 24 December 2026, with the program that also reads Antigravity's logs. The second reader got a part for them, written from [antigravity-logs.md](antigravity-logs.md).
+Measured on 24 and 25 December 2026, with the program that becomes version 0.2.0. The second reader got a part for Antigravity's logs, written from [antigravity-logs.md](antigravity-logs.md). A review then found faults, and everything but the table of times was measured again after they were mended.
 
 | Logs                                                          | Of Antigravity | Questions | Matches | Differences |
 | ------------------------------------------------------------- | -------------- | --------- | ------- | ----------- |
-| Made-up logs with random content, 203 sets with 2,350 logs    | 518            | 39,611    | 349,301 | 0           |
-| Real logs on the PC, Antigravity's: 2,037 logs, 1,419 MB      | 2,037          | 13        | 215,845 | 0           |
-| Real logs on the PC, Claude Code's: 485 logs, 3,191 MB        | 0              | 13        | 130,003 | 0           |
-| Real logs on the Mac, all three apps: 2,483 logs, 9,409 MB    | up to 426      | 13        | 528,708 | 0           |
-| Real logs on the laptop, all three apps: 2,025 logs, 2,848 MB | up to 752      | 13        | 146,280 | 0           |
+| Made-up logs with random content, 236 sets with 2,732 logs    | 593            | 46,090    | 411,529 | 0           |
+| Real logs on the PC, Antigravity's: 2,037 logs, 1,419 MB      | 2,037          | 13        | 216,303 | 0           |
+| Real logs on the PC, Claude Code's: 475 logs, 3,235 MB        | 0              | 13        | 133,417 | 0           |
+| Real logs on the Mac, all three apps: 2,497 logs, 9,471 MB    | up to 426      | 13        | 531,784 | 0           |
+| Real logs on the laptop, all three apps: 1,951 logs, 2,409 MB | up to 752      | 13        | 131,625 | 0           |
 
-The first random sets found a fault that is now mended: a message about command 1 of another session ended command 1 of this one. A first run on the Mac took 17 minutes, and three logs changed meanwhile, so 6 questions differed by up to 5 matches. The run in the table left out every log that had changed in the last 12 hours. A script that only counts words found the same number of Antigravity's commands on the PC as `past` did, 73,826.
+On the Mac and the laptop, logs that had changed in the last 12 hours were left out. Before that, one run on each of them differed, by up to 5 and 466 matches, and 3 and 13 logs had changed or gone away while it ran. A script that only counts words found the same number of Antigravity's commands on the PC as `past` did, 73,826.
+
+The comparison only finds what the two readers do differently. Both left out what agents write to each other, because the description of the logs did, and the review noticed that. The random logs found two more faults: a message about command 1 of another session ended command 1 of this one, and a search didn't see that a later message had taken the number of a command.
 
 | Check                              | Size                                | Result                                          |
 | ---------------------------------- | ----------------------------------- | ----------------------------------------------- |
-| Damaged logs                       | 13,134 runs                         | each ended with one of the three exit statuses  |
-| Damaged logs with AddressSanitizer | 2,354 runs                          | no memory error                                 |
-| Planted mistakes                   | all 188 places in the changed lines | 134 noticed, 37 refused by the compiler, 17 not |
+| Damaged logs                       | 8,195 runs                          | each ended with one of the three exit statuses  |
+| Damaged logs with AddressSanitizer | 2,420 runs                          | no memory error                                 |
+| Planted mistakes                   | all 205 places in the changed lines | 151 noticed, 39 refused by the compiler, 15 not |
 
-Of the 17, 10 change how much of a log is read, in two lines that decide about that, and one more only looks twice at a line. No test shows a wrong answer from them. Five change nothing at all, and one matters only for a session whose ID has an underscore, which none of Antigravity's and Claude Code's on the PC has. Two of the 134 got past the full run, and were noticed after two more tests. The first run, before other tests were added, let 27 of 188 pass, but tried some places twice and others not at all.
+Those 15 were read one by one. Eight change only how much of a log is read, six change nothing, and one matters only for a session whose ID has an underscore, which none of Antigravity's and Claude Code's on the PC has.
 
-**Times:** on the PC, `bun scripts/measure.ts 9 deploy` searched 5,269 MB. Its load was 92 on 22 threads, more than in the table above, so the times say little about an idle computer.
+**Times:** on the PC, `bun scripts/measure.ts 9 deploy` searched 5,269 MB. Its load was 92 on 22 threads, more than in the table above, so the times say little about an idle computer. This was before the review.
 
 | Command                     | Median | Shortest to longest | Memory |
 | --------------------------- | ------ | ------------------- | ------ |
@@ -156,4 +158,4 @@ Of the 17, 10 change how much of a log is read, in two lines that decide about t
 | `rg -c -z -uu -F deploy`    | 0.94 s | 0.58 s to 11.74 s   | 46 MB  |
 | `rg -c -z -uu -F -i deploy` | 1.07 s | 0.60 s to 12.15 s   | 43 MB  |
 
-On the Mac, `past said`, `past ran`, and `past touched` took 3.6 s to 4.4 s and 44 MB to 62 MB. On the PC's Claude Code logs alone, they took as much processor time as version 0.1.0, 2.5 s to 2.9 s, and found the same number of matches. The check for races between threads wasn't repeated.
+On the Mac, `past said`, `past ran`, and `past touched` took 3.6 s to 4.4 s and 44 MB to 62 MB before the review, and 3.6 s to 4.8 s and 53 MB to 56 MB after it. On the PC's Claude Code logs alone, they took, before the review, as much processor time as version 0.1.0, 2.5 s to 2.9 s, and found the same number of matches. The check for races between threads wasn't repeated.
