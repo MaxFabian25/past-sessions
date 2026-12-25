@@ -48,7 +48,7 @@ const STEPS: ReadonlyArray<Step> = [
     answer: "Fine",
   },
   { plans: "1. Make it bigger" },
-  { sends: "Look at the queue" },
+  { sends: "Look at the queue", receiver: "It is short" },
   { agent: "Done" },
 ];
 
@@ -114,6 +114,7 @@ describe("a thread whose app has no log of it", () => {
         { role: "you", text: "Fine" },
         { role: "agent", text: "1. Make it bigger" },
         { role: "agent", text: "Look at the queue" },
+        { role: "agent", text: "It is short" },
         { role: "agent", text: "Done" },
       ].map((entry) => ({ project: W, title: "Mend the pool", ...entry })),
     );
@@ -515,6 +516,24 @@ describe("threads that agents started", () => {
     expect(run(both, ["said", "fine", "--json"]).stdout).toContain(
       '"session":"agent-a51c0f3e9b7d24680"',
     );
+    // SQLite makes an index without a statement for each rule of a table, and only the first one is about the ID.
+    const db = new Database(path.join(both, ".t3/userdata/statev2.sqlite"));
+    const [made] = db
+      .query(
+        `SELECT replace(sql, '${P}subagents', 'other') FROM sqlite_master WHERE name = ?`,
+      )
+      .values(`${P}subagents`)
+      .flat();
+    const at = String(made).lastIndexOf(")");
+    db.run(`${String(made).slice(0, at)}, UNIQUE (payload_json))`);
+    db.run(`INSERT INTO other SELECT * FROM ${P}subagents`);
+    db.run(`DROP TABLE ${P}subagents`);
+    db.run(`ALTER TABLE other RENAME TO ${P}subagents`);
+    db.run(`CREATE INDEX child ON ${P}subagents (child_thread_id)`);
+    db.close();
+    expect(run(both, ["said", "fine", "--json"]).stdout).toContain(
+      '"session":"agent-a51c0f3e9b7d24680"',
+    );
     expect(shown(both, "thread:subagent:77")).toHaveLength(2);
     const one = homeOf(inT3([{ you: "Fix the pool" }]), sub(true));
     expect(last(run(one, ["said", "pool"]).stdout)).toBe(
@@ -558,7 +577,8 @@ describe("threads that agents started", () => {
 
   test("one whose app never started is found, though the thread above it has a log", () => {
     const home = homeOf(
-      inT3([{ you: "Fix the pool" }]),
+      // Claude Code would say which log a subagent has.
+      inT3([{ you: "Fix the pool" }], {}, { app: "codex" }),
       child({ unsent: [{ hears: "Mind the queue", sender: "someone" }] }),
     );
     const id = "'thread:delegated-task:9b2e7f10a4'";
