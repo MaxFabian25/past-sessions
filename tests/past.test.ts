@@ -1767,6 +1767,34 @@ describe("the folder that a session started in", () => {
     expect([found("web"), found("other")]).toEqual([0, 1]);
   });
 
+  test("completes the short path of a file", () => {
+    const home = homeOf(
+      story([{ you: "Go" }, { edits: "src/pool.ts" }], {
+        app: "codex",
+        id: "01a19c3e-77aa-7d10-8f52-6b1d0c9e4f20",
+      }),
+    );
+    const { stdout } = run(home, ["touched", "/home/ada/web/"]);
+    expect(stdout).toMatch(/ changed +src\/pool\.ts\n/);
+  });
+
+  test("can be far above the first message, which is the title when there is no other", () => {
+    const start = '{"type":"system","cwd":"/home/ada/web"}';
+    const long = JSON.stringify({
+      type: "file-history-snapshot",
+      snapshot: "x".repeat(60_000),
+    });
+    const lines = [
+      start,
+      ...Array.from({ length: 10 }, () => long),
+      typed("the pool"),
+    ];
+    const home = homeWith([log(`${lines.join("\n")}\n`)]);
+    expect(run(home, ["sessions"]).stdout).toContain(
+      "web · Claude Code · the pool\n",
+    );
+  });
+
   test("is found below a long start that doesn't name it", () => {
     const long = JSON.stringify({
       type: "file-history-snapshot",
