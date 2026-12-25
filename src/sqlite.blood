@@ -15,6 +15,9 @@ const TICK: i64 = 100_000_000
 /// Pages that are kept, each in the place that its number gives.
 const SLOTS: u64 = 64
 
+/// How many pages or rows are asked for before they are needed. A disk gives many at once in about the time of one.
+pub const AHEAD: u64 = 32
+
 /// No tree of a database is this deep.
 const DEEPEST: u64 = 40
 
@@ -324,6 +327,13 @@ fn Database.page(mut db: Database, files: Files, wanted: u64) -> u64 needs { std
     slot
 }
 
+/// Asks the system for `count` pages from this one on, without waiting for them.
+fn Database.ask_for(db: Database, files: Files, wanted: u64, count: u64) needs { std.sys.Fs } {
+    if wanted == 0 || wanted > db.pages || db.held[wanted % SLOTS] == wanted || db.frames.contains(wanted) { return }
+    // Without this, the pages only come later.
+    let _ = try std.sys.advise_file(files.main.borrow(), (wanted - 1) * db.size, count * db.size, .WillNeed)
+}
+
 /// The number at `at` in SQLite's form with a variable length, and where it ends.
 fn varint(bytes: [u8], at: u64) -> (u64, u64) fails { past.reader.Problem } {
     let out: u64 = 0
@@ -492,6 +502,11 @@ pub fn Database.walk(
             continue
         }
         if s.kind != INNER_TABLE { fail .BadDatabase }
+        if k % AHEAD == 0 {
+            for i in if k == 0 { 0 } else { k + AHEAD }..std.num.min(k + 2 * AHEAD, s.cells + 1) {
+                db.ask_for(files, below(db.slots[db.page(files, wanted)?].view_of(), s, i)?, 1)
+            }
+        }
         way[top] = (wanted, k + 1)
         way.push((below(db.slots[db.page(files, wanted)?].view_of(), s, k)?, 0))
         seen += 1
@@ -502,31 +517,52 @@ pub fn Database.walk(
 
 /// Reads the row with this number of the table at `root`, a long one at least until it has `until`.
 pub fn Database.find(mut db: Database, files: Files, root: u64, row: u64, until: str) -> Found needs { std.sys.Fs } fails { past.reader.Problem } {
+    let (wanted, _) = db.leaf_of(files, root, row, DEEPEST)?
+    let page = db.slots[db.page(files, wanted)?].view_of()
+    let s = shape(page, wanted)?
+    let k = first_from(page, s, row)?
+    if k == s.cells { return .No }
+    let at = cell(page, s, k)?
+    if varint(page, varint(page, at)?.1)?.0 != row { return .No }
+    if db.take(files, wanted, at, true, until)? { .Yes } else { .TooLong }
+}
+
+/// The page of the table at `root` that has this row, and how many pages lead there. Of a page that is `most` steps down,
+/// only the number is needed.
+fn Database.leaf_of(mut db: Database, files: Files, root: u64, row: u64, most: u64) -> (u64, u64) needs { std.sys.Fs } fails { past.reader.Problem } {
     let wanted = root
-    for _ in 0..DEEPEST {
+    for level in 0..DEEPEST {
+        if level == most { return (wanted, level) }
         let page = db.slots[db.page(files, wanted)?].view_of()
         let s = shape(page, wanted)?
-        let inner = s.kind == INNER_TABLE
-        if !inner && s.kind != LEAF_TABLE { fail .BadDatabase }
-        // The first cell whose number isn't smaller.
-        let low: u64 = 0
-        let high = s.cells
-        while low < high {
-            let middle = (low + high) / 2
-            let at = cell(page, s, middle)?
-            let here = if inner { varint(page, at + 4)?.0 } else { varint(page, varint(page, at)?.1)?.0 }
-            if here < row { low = middle + 1 } else { high = middle }
-        }
-        if inner {
-            wanted = below(page, s, low)?
-            continue
-        }
-        if low == s.cells { return .No }
-        let at = cell(page, s, low)?
-        if varint(page, varint(page, at)?.1)?.0 != row { return .No }
-        return if db.take(files, wanted, at, true, until)? { .Yes } else { .TooLong }
+        if s.kind == LEAF_TABLE { return (wanted, level) }
+        if s.kind != INNER_TABLE { fail .BadDatabase }
+        wanted = below(page, s, first_from(page, s, row)?)?
     }
     fail .BadDatabase
+}
+
+/// The first cell of a page of a table whose number isn't smaller than `row`.
+fn first_from(page: [u8], s: Shape, row: u64) -> u64 fails { past.reader.Problem } {
+    let low: u64 = 0
+    let high = s.cells
+    while low < high {
+        let middle = (low + high) / 2
+        let at = cell(page, s, middle)?
+        let here = if s.kind == INNER_TABLE { varint(page, at + 4)?.0 } else { varint(page, varint(page, at)?.1)?.0 }
+        if here < row { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// Asks the system for the pages where these rows of the table at `root` start. `now` is the row that is read next.
+pub fn Database.expect(mut db: Database, files: Files, root: u64, now: u64, rows: Vec<u64>) needs { std.sys.Fs } fails { past.reader.Problem } {
+    let (_, levels) = db.leaf_of(files, root, now, DEEPEST)?
+    for row in rows {
+        let (wanted, _) = db.leaf_of(files, root, row, levels)?
+        // A long row mostly goes on right after it.
+        db.ask_for(files, wanted, 3)
+    }
 }
 
 /// How the start of the row, which is one of an index, compares with `key`. SQLite puts numbers before texts, and texts
