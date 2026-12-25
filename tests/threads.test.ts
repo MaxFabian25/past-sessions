@@ -813,6 +813,22 @@ describe("messages that T3 Code took over from elsewhere", () => {
       },
     );
 
+    test("the row of the thread isn't whole", () => {
+      const home = homeOf(inT3(NEW, { thread, imported }));
+      change(
+        home,
+        `UPDATE ${P}threads SET payload_json = replace(payload_json, 'historyOrigin', char(7))`,
+      );
+      expect(saidIn(home, "heron budget")).toEqual(old(thread, thread));
+    });
+
+    test("a thread without a message is the session that went on in it", () => {
+      const empty = { by, steps: [] };
+      const home = homeOf(inT3(NEW, { thread, imported: empty }));
+      expect(last(run(home, ["sessions"]).stdout)).toBe("1 session.");
+      expect(run(home, ["show", thread]).stdout).toContain("write it down");
+    });
+
     test("the log is gone, or nobody went on with the thread", () => {
       const gone = homeOf(inT3(NEW, { thread, imported, gone: true }));
       expect(saidIn(gone, "heron budget")).toEqual(old(thread, thread));

@@ -222,7 +222,7 @@ fn look_for_ends(app: past.entry.App, bytes: [u8], at: u64, mut s: State) {
         s.waits.clear()
         s.calls = .None
     }
-    if s.points && (at == 0 || s.pointer < at) { s.pointer = past.seek.find(bytes, at, past.t3.POINTS) }
+    if s.points && (at == 0 || s.pointer < at) { s.pointer = std.bytes.find(bytes, at, bytes.len(), past.t3.POINTER) }
     // A later message of Antigravity can take the number that stands for the ID.
     if !(app is .Antigravity) || !s.log.pending.any({ p => p.sender.is_empty() }) { s.calls = .None }
     else if (s.calls ?? 0) < at || s.calls is .None { s.calls = .Some(std.bytes.find(bytes, at, bytes.len(), past.antigravity.CALLS)) }

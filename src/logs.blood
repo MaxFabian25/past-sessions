@@ -210,7 +210,9 @@ fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { st
         let top = above[k]
         let agent = last_app(all[top], logs)
         let open = t.open_runs(logs)
-        let older: Option<bool> = match first.lookup(t.id) { .Some(id) => .Some(id.starts_with(past.threads.FROM_APP) && logs.contains(t.source())), .None => .None }
+        // Without its first entry, the thread is read, so that nothing is lost.
+        let one = first.lookup(t.id) ?? "?"
+        let older: Option<bool> = if !t.imported || one.is_empty() { .None } else { .Some(one.starts_with(past.threads.FROM_APP) && logs.contains(t.source())) }
         let is_whole = !(older is .Some(false)) && t.is_whole(logs)
         if made.lookup(t.id) is .Some(s) { agent = s.app.clone() }
         if t.is_inner() && agent == CLAUDE {

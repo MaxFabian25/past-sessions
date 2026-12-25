@@ -61,6 +61,8 @@ fn all_in(mut d: past.sqlite.Database, files: past.sqlite.Files, logs: Map<str, 
             let _ = r.find(files, t.root, r.number, "")?
             known = try made.origin(r.text(at[5]))
         }
+        // The first entry tells it then.
+        if known.is_err() { made.imported = true }
         if made.folder.is_empty() { made.folder = root }
         order.insert(made.id.clone(), out.len())
         out.push(made)
@@ -98,7 +100,8 @@ pub fn Thread.source(t: Thread) -> str {
     match (try t.id.find_from(":", IMPORTED.len())).ok() { .Some(at) => t.id[at + 1..].clone(), .None => "" }
 }
 
-/// The ID of the first entry of each of `threads`. It tells which importer wrote the messages before the first run.
+/// The ID of the first entry of each of `threads`, or an empty one when that is of a run. It tells which importer wrote the
+/// messages before the first run.
 pub fn first_entries(path: str, threads: Vec<str>, mut db: past.sqlite.Database) -> Map<str, str> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
     past.sqlite.ask(path, mut db) { d, files => try first_entries_in(mut d, files, threads) }?
 }
@@ -106,14 +109,16 @@ pub fn first_entries(path: str, threads: Vec<str>, mut db: past.sqlite.Database)
 fn first_entries_in(mut d: past.sqlite.Database, files: past.sqlite.Files, threads: Vec<str>) -> Map<str, str> needs { std.sys.Fs } fails { past.reader.Problem } {
     let out: Map<str, str> = Map.new()
     let name = "${TABLES}turn_items"
-    let t = past.database.table(d, name, ["turn_item_id"])?
-    let at = past.database.places(t, ["turn_item_id"])
+    let t = past.database.table(d, name, ["turn_item_id", "run_id"])?
+    let at = past.database.places(t, ["turn_item_id", "run_id"])
     let (root, ordered) = past.database.index(d, name, ["thread_id"], "ordinal")?
     if !ordered { fail .UnknownDatabase }
     for thread in threads {
         d.spent = 0
         let all = d.entries(files, root, [thread.clone()])?
-        if !all.is_empty() && d.named(files, t.root, all[0].row, AFTER_INPUT)? { out.insert(thread.clone(), d.word(at[0])) }
+        if !all.is_empty() && d.named(files, t.root, all[0].row, AFTER_INPUT)? {
+            out.insert(thread.clone(), if d.text(at[1]).is_empty() { d.word(at[0]) } else { "" })
+        }
     }
     out
 }

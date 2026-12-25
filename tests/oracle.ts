@@ -2080,10 +2080,11 @@ function threadsOf(
           ? []
           : select(
               db,
-              `SELECT turn_item_id id FROM ${T3}turn_items WHERE thread_id = ? ORDER BY ordinal LIMIT 1`,
+              `SELECT turn_item_id id, run_id run FROM ${T3}turn_items WHERE thread_id = ? ORDER BY ordinal LIMIT 1`,
               thread.id,
             );
-      const isAlone = first !== undefined && !isFromLog(first.get("id").text);
+      const isAlone =
+        first?.get("run").text === "" && !isFromLog(first.get("id").text);
       // Only Claude Code tells which log a subagent has.
       const isLogged =
         isInner && thread.above !== undefined && app === "claudeAgent"

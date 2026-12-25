@@ -217,10 +217,7 @@ const CONTINUE: str = "Continue where you left off."
 
 /// What Codex gets in place of a long message from the agent of another thread. After it come the IDs of that message, as
 /// JSON.
-const POINTER: str = "Read the message with t3_thread_read "
-
-/// The same in lower case, for the search in a log.
-pub const POINTS: str = "read the message with t3_thread_read "
+pub const POINTER: str = "Read the message with t3_thread_read "
 
 /// What the first line of its messages about a delegated task has after `Delegated task`.
 const ABOUT_TASK: [str; 8] = [
