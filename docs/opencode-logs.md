@@ -4,11 +4,11 @@
 
 Three files in `tests/` have rows that OpenCode itself wrote, in an empty home folder and with a stand-in for the model that calls each tool. The tests check what `past` finds in those rows, and that the made-up databases have the same forms.
 
-| File                   | What wrote the rows                                                                                                            | Script                       |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------- |
-| `opencode-rows.json`   | 1.19.6, then 2.6.7, which took the session over, and then 1.19.6 again                                                         | `scripts/record-opencode.ts` |
-| `takeover-1.2.0.json`  | 0.6.10, 1.0.50, 1.0.150, and then 1.2.0, with a session for each state that one can be in. The same after 2.6.7 took them over | `scripts/record-takeover.ts` |
-| `takeover-1.19.6.json` | The same from 1.19.6 and 2.6.7                                                                                                 | `scripts/record-takeover.ts` |
+| File                   | What wrote the rows                                                                                                                                            | Script                       |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| `opencode-rows.json`   | 1.19.6, then 2.6.7, which took the session over, and then 1.19.6 again                                                                                         | `scripts/record-opencode.ts` |
+| `takeover-1.2.0.json`  | 0.6.10, 1.0.50, 1.0.150, and then 1.2.0, with a session for each state that one can be in. The same after 2.6.7 took them over and 1.2.0 imported two sessions | `scripts/record-takeover.ts` |
+| `takeover-1.19.6.json` | The same from 1.19.6 and 2.6.7                                                                                                                                 | `scripts/record-takeover.ts` |
 
 ## Where they are
 
@@ -159,17 +159,20 @@ Version 2 goes through the sessions of version 1 when it starts, from the last I
 
 **A message that only version 1 has** counts when one of these is true. Otherwise someone took it back in version 2, which always deletes one message and all that come after it.
 
-- It is newer than the takeover. Then someone went on with version 1.
+- Version 1 wrote it after the takeover began. Then someone went on with version 1, or brought the session from another computer with `opencode import`. Such messages keep their old times, and `time_updated` has the time of the import.
 - Version 2 still has a message that comes after it.
 - It has no `agent`, and neither has any other one between it and the last message that version 2 still has.
 
-**A session that only version 1 has** counts when version 2 hasn't come to it yet, or when it is newer than the takeover. Otherwise someone deleted it in version 2, and only what version 1 added later is shown.
+**A session that only version 1 has** counts when version 2 hasn't come to it yet, or when it is newer than the takeover. The others are ones that someone deleted in version 2, or that version 1 imported later. Of these, `past` shows the messages that version 1 wrote after the takeover began. When there are none, the session was deleted, and is left out.
 
 **This isn't the same after the takeover:**
 
 - A command that version 1 was still running then has its end afterwards, because version 1 writes that into its own row.
 - What someone deletes or takes back in version 2 is gone, although the old rows still have it.
+- What someone deletes or takes back in version 1 after the takeover is still found, because version 2 still has it.
 - The last messages of a session are missing when they do have an `agent` and version 2 couldn't read them for another reason. The rows don't tell them from messages that someone took back. No version wrote such messages in the recordings.
 - Sessions from before version 0.6 never came into a database, and version 1.2.0 took the later files of 2025 over, but 1.19.6 doesn't do that any more.
+
+**Someone can make the database smaller by hand,** because it has everything twice after the takeover. When a message has no parts any more, or a tool in it that ended has neither an output nor anything in `metadata`, `past` reads version 2's row in place of the old one. [A public script](https://github.com/Dhurzo/Opencode-Database-Purge-Scripts) empties the results of tools in that way.
 
 **When the old rows are gone,** `past` has only what version 2 wrote. The messages without `agent` are lost then. Of a cleared result, `metadata.output` still has up to 30,000 letters, the first ones from 1.2.0 and the last ones from 1.19.6. When that is missing too, `past` says how many commands OpenCode has cleared. Version 2.6.7 never deletes the old rows itself.

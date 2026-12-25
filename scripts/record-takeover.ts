@@ -488,7 +488,7 @@ const open = (
     turns.length = 0;
   });
 
-/** What a person does with three of the sessions once version 2 has them. */
+/** What a person does with some of the sessions once version 2 has them. */
 const later = (call: Call, web: string, ids: ReadonlyMap<string, string>) =>
   Effect.gen(function* () {
     const { done } = person(call, web);
@@ -514,6 +514,53 @@ const later = (call: Call, web: string, ids: ReadonlyMap<string, string>) =>
     yield* done(idOf("Went on later"), "lambda three");
     yield* Effect.sleep("1 second");
   });
+
+/** Runs the program once, as a person does, and answers with what it prints. */
+const once = (program: string, home: string, ...args: ReadonlyArray<string>) =>
+  Effect.try({
+    try: () => {
+      const { exitCode, stdout, stderr } = Bun.spawnSync([program, ...args], {
+        cwd: path.join(home, "web"),
+        env: {
+          HOME: home,
+          PATH: "/usr/bin:/bin",
+          OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
+          // Version 1 stops at the settings of version 2, and needs none for this.
+          XDG_CONFIG_HOME: path.join(home, "none"),
+        },
+      });
+      if (exitCode !== 0) throw new Error(stderr.toString());
+      return stdout.toString();
+    },
+    catch: problem,
+  });
+
+/** What version 1 wrote on another computer, as the files that a person brings along: one session twice, and one more. */
+const elsewhere = (program: string, home: string) =>
+  Effect.scoped(
+    Effect.flatMap(app(program, home, true), ({ call }) =>
+      Effect.gen(function* () {
+        const { made, done } = first(call, path.join(home, "web"));
+        const save = (id: string, name: string) =>
+          Effect.map(once(program, home, "export", id), (text) => {
+            const file = path.join(home, name);
+            fs.writeFileSync(file, text.slice(text.indexOf("{")));
+            return file;
+          });
+        const id = yield* made("Brought twice");
+        yield* done(id, "rho one");
+        const early = yield* save(id, "early.json");
+        yield* done(id, "rho two");
+        const other = yield* made("Brought later");
+        yield* done(other, "rho elsewhere");
+        const late = [
+          yield* save(id, "late.json"),
+          yield* save(other, "other.json"),
+        ];
+        return { early, late };
+      }),
+    ),
+  );
 
 /** Whether version 2 has taken every session over. */
 const isTaken = (file: string) =>
@@ -597,6 +644,8 @@ const record = (paths: ReadonlyArray<string>) =>
           body,
         ),
       );
+    const files = yield* elsewhere(one, path.join(home, "far"));
+    yield* Console.error("wrote sessions elsewhere");
     const titles = new Map<string, string>();
     for (const program of paths.slice(0, -2)) {
       const { stdout } = Bun.spawnSync([program, "--version"]);
@@ -624,6 +673,7 @@ const record = (paths: ReadonlyArray<string>) =>
         yield* Console.error("cleared");
         yield* talk(it);
         yield* Console.error("talk");
+        yield* once(one, home, "import", files.early);
       }),
     );
     yield* during(one, true, ({ call }) =>
@@ -662,6 +712,8 @@ const record = (paths: ReadonlyArray<string>) =>
               ]),
             );
             yield* later(second.call, web, ids);
+            for (const one of files.late)
+              yield* once(paths.at(-2) ?? "", home, "import", one);
             return yield* rowsIn(file);
           }),
         );

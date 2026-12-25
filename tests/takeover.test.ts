@@ -22,28 +22,29 @@ const short = (text: string) =>
     (all, letter: string) => `«${letter}*${String(all.length)}»`,
   );
 
-/** The tables of version 1. */
-const ORIGINALS = ["session", "message", "part"];
+/** Leaves only what version 2 wrote itself, as when the tables of version 1 are gone one day. */
+const ALONE = ["session", "message", "part"].map(
+  (name) => `DROP TABLE ${name}`,
+);
 
 describe.each([
   ["1.2.0", cleared],
   ["1.19.6", whole],
 ] as const)("sessions of %s that version 2 took over", (version, rows) => {
   const { before: old, after: all } = bothOf(rows);
-  const homeOf = (one: Recorded, without: ReadonlyArray<string> = []) => {
+  const homeOf = (one: Recorded, ...changes: ReadonlyArray<string>) => {
     const home = homeWith([recorded(one)]);
     const db = new Database(path.join(home, FILE));
-    for (const name of without) db.run(`DROP TABLE ${name}`);
+    for (const sql of changes) db.run(sql);
     db.close();
     return home;
   };
   const before = homeOf(old);
   const after = homeOf(all);
-  /** What version 2 wrote itself, as when the tables of version 1 are gone one day. */
-  const copy = homeOf(all, ORIGINALS);
+  const copy = homeOf(all, ...ALONE);
 
   const idOf = (title: string) =>
-    String(old.rows["session"]?.find((row) => row["title"] === title)?.["id"]);
+    String(all.rows["session"]?.find((row) => row["title"] === title)?.["id"]);
   /** What the program shows of a session. */
   const show = (home: string, title: string) =>
     shown(home, idOf(title), "--output").map((entry) =>
@@ -285,7 +286,7 @@ describe.each([
     }
     if (NUMBERS.length === 0) return;
     const { stdout } = run(copy, ["said", "nu"]);
-    expect(last(stdout)).toBe("2 matches in 1 of 28 sessions.");
+    expect(last(stdout)).toBe("2 matches in 1 of 29 sessions.");
   });
 
   test.each(Object.keys(STORIES))("%s", (title) => {
@@ -319,11 +320,12 @@ describe.each([
         "Taken back later",
         "Went on later",
         "Command meanwhile",
+        "Brought twice",
       ].toSorted(),
     );
   });
 
-  /** The sessions before the takeover, without those of the two subagents. Someone deleted one later. */
+  /** The sessions before the takeover, without those of the two subagents. Then someone deleted one and brought another. */
   const count = (old.rows["session"]?.length ?? 0) - 2;
   const lambda = (word: string) => [you(`lambda ${word}`), agent("Done")];
 
@@ -334,7 +336,10 @@ describe.each([
     expect(last(run(before, ["said", "lambda"]).stdout)).toBe(
       `6 matches in 3 of ${String(count)} sessions.`,
     );
-    for (const home of [after, copy]) {
+    for (const [home, sessions] of [
+      [after, count],
+      [copy, count - 1],
+    ] as const) {
       expect(run(home, ["show", idOf("Deleted later")]).exitCode).toBe(1);
       expect(show(home, "Taken back later")).toEqual(lambda("one"));
       expect(show(home, "Went on later")).toEqual([
@@ -343,10 +348,34 @@ describe.each([
         ...lambda("three"),
       ]);
       expect(last(run(home, ["said", "lambda"]).stdout)).toBe(
-        `4 matches in 2 of ${String(count - 1)} sessions.`,
+        `4 matches in 2 of ${String(sessions)} sessions.`,
       );
     }
   });
+
+  test("what version 1 imported from another computer after that", () => {
+    const rho = (word: string) => [you(`rho ${word}`), agent("Done")];
+    const both = [...rho("one"), ...rho("two")];
+    expect(show(before, "Brought twice")).toEqual(rho("one"));
+    expect(show(after, "Brought twice")).toEqual(both);
+    expect(show(copy, "Brought twice")).toEqual(rho("one"));
+    expect(show(after, "Brought later")).toEqual(rho("elsewhere"));
+    expect(run(copy, ["show", idOf("Brought later")]).exitCode).toBe(1);
+  });
+
+  test("what someone emptied in the tables of version 1 is in version 2's", () => {
+    // The last one is what a public script does to make the database smaller.
+    for (const sql of [
+      "DELETE FROM part",
+      "DROP TABLE part",
+      "UPDATE part SET data = json_set(data, '$.state.output', '', '$.state.metadata', json('{}')) WHERE json_extract(data, '$.type') = 'tool'",
+    ]) {
+      const home = homeOf(all, sql);
+      for (const title of Object.keys(STORIES))
+        expect(show(home, title)).toEqual(show(copy, title));
+      expect(run(home, ["ran", "--failed"]).stderr).toBe("");
+    }
+  }, 60_000);
 
   test("a command that version 1 still ran meanwhile", () => {
     const command = "echo mu-on; sleep 25; echo mu-done";
@@ -368,7 +397,7 @@ describe.each([
     };
     for (const [home, all] of [
       [before, count],
-      [after, count - 1],
+      [after, count],
       [copy, count - 1],
     ] as const)
       expect(found(home)).toEqual([
@@ -376,7 +405,7 @@ describe.each([
         "",
       ]);
     // The same without the app's notes about the commands.
-    const gone = homeOf(all, ORIGINALS);
+    const gone = homeOf(all, ...ALONE);
     const db = new Database(path.join(gone, FILE));
     db.run(
       `UPDATE session_message SET data = json_set(data, '$.content', json((
