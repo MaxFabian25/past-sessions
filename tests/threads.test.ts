@@ -276,6 +276,13 @@ describe("a thread whose app has a log of it", () => {
   });
 });
 
+const P = "orchestration_v2_projection_";
+const change = (home: string, ...statements: ReadonlyArray<string>) => {
+  const db = new Database(path.join(home, ".t3/userdata/statev2.sqlite"));
+  for (const statement of statements) db.run(statement);
+  db.close();
+};
+
 describe("a thread of which some runs have a log", () => {
   const first = [{ you: "Fix the pool" }, { agent: "On it" }];
   const second = [{ you: "Now test the pool" }, { agent: "It holds" }];
@@ -349,6 +356,35 @@ describe("a thread of which some runs have a log", () => {
     const whole = homeOf(inT3(first, { unsent, gone: true }));
     expect(shown(whole, THREAD)).toHaveLength(4);
     expect(run(whole, ["show", THREAD]).stderr).toBe("");
+  });
+
+  test("an entry that belongs to no run and no session is in no log", () => {
+    const home = homeOf(
+      inT3(first, { gone: true }, { id: apart(1), app: "codex" }),
+      inT3(second, {}, { id: apart(2), start: "2026-12-02T10:00:00.000Z" }),
+    );
+    change(
+      home,
+      `UPDATE ${P}turn_items SET run_id = NULL, provider_thread_id = NULL WHERE payload_json LIKE '%Fix the pool%'`,
+    );
+    expect(threadsIn(home, "said", "pool")).toMatchObject([
+      { session: apart(2), text: "Now test the pool" },
+      { session: THREAD, text: "Fix the pool" },
+    ]);
+  });
+
+  test("a session that two threads name belongs to the one that has it now", () => {
+    const home = homeOf(
+      inT3(first, {}, { id: apart(1) }),
+      inT3(
+        second,
+        { thread: "thread:other", title: "Other", earlier: apart(1) },
+        { id: apart(2), start: "2026-12-02T10:00:00.000Z" },
+      ),
+    );
+    expect(threadsIn(home, "said", "fix")).toMatchObject([
+      { session: apart(1), thread: THREAD, title: "Mend the pool" },
+    ]);
   });
 
   test("it has the name of the app that ran last", () => {
@@ -491,6 +527,52 @@ describe("threads that agents started", () => {
     expect(last(run(none, ["said", "pool"]).stdout)).toBe(
       "4 matches in 1 of 1 session.",
     );
+    // Its link leads to its own thread, and not to the one above it.
+    for (const home of [both, one, none])
+      expect(run(home, ["said", "fine", "--json"]).stdout).toContain(
+        `"link":"${LINK}thread%3Asubagent%3A77"`,
+      );
+  });
+
+  test("the app of a subagent is known without a thread above it, and below one of two apps", () => {
+    const sub = child(
+      { thread: "thread:subagent:77", native: true },
+      { id: "call_77", app: "opencode" },
+    );
+    const app = (...above: ReadonlyArray<Story>) =>
+      run(homeOf(...above, sub), ["said", "fine", "--json"]).stdout;
+    expect(app()).toContain('"app":"opencode"');
+    const codex = inT3(
+      [{ agent: "Here too" }],
+      { gone: true },
+      { id: apart(2), app: "codex" },
+    );
+    expect(
+      app(
+        lead,
+        { ...codex, app: "opencode", id: `ses_${"4".repeat(26)}` },
+        codex,
+      ),
+    ).toContain('"app":"opencode"');
+  });
+
+  test("one whose app never started is found, though the thread above it has a log", () => {
+    const home = homeOf(
+      inT3([{ you: "Fix the pool" }]),
+      child({ unsent: [{ hears: "Mind the queue", sender: "someone" }] }),
+    );
+    const id = "'thread:delegated-task:9b2e7f10a4'";
+    change(
+      home,
+      `DELETE FROM ${P}provider_threads WHERE thread_id = ${id}`,
+      `DELETE FROM ${P}run_attempts WHERE thread_id = ${id}`,
+      `DELETE FROM ${P}turn_items WHERE thread_id = ${id} AND payload_json NOT LIKE '%queue%'`,
+    );
+    const { stdout } = run(home, ["said", "queue", "--json"]);
+    expect(JSON.parse(stdout)).toMatchObject({
+      session: "thread:delegated-task:9b2e7f10a4",
+      parent: THREAD,
+    });
   });
 });
 
@@ -629,13 +711,6 @@ describe("messages in the log of an app that T3 Code runs", () => {
 });
 
 describe("the database", () => {
-  const change = (home: string, ...statements: ReadonlyArray<string>) => {
-    const db = new Database(path.join(home, ".t3/userdata/statev2.sqlite"));
-    for (const statement of statements) db.run(statement);
-    db.close();
-  };
-  const P = "orchestration_v2_projection_";
-
   test("one of a new form is named, and the logs are searched", () => {
     const home = homeOf(inT3([{ you: "the pool" }]));
     change(home, `ALTER TABLE ${P}threads RENAME COLUMN title TO name`);
@@ -643,6 +718,33 @@ describe("the database", () => {
     expect(last(stdout)).toBe("1 match in 1 of 1 session.");
     expect(stderr).toStartWith("past: can't read ");
     expect(stderr).toContain("statev2.sqlite: ");
+  });
+
+  test("the fields of a thread and of a session can come in any order", () => {
+    const steps = [{ you: "the pool" }, { agent: "It is small" }];
+    const pools = [{ you: "Look at the pool" }];
+    const home = homeOf(
+      inT3(steps, {}, { folder: "/home/ada/queue" }),
+      inT3(
+        pools,
+        { thread: "thread:other", parent: THREAD, gone: true },
+        { id: apart(1) },
+      ),
+    );
+    const said = () =>
+      run(home, ["said", "pool", "--project", "a", "--json"]).stdout;
+    const before = said();
+    // This is what `past` reads up to, in a row that takes more than one page.
+    for (const [table, field] of [
+      ["threads", "createdAt"],
+      ["provider_threads", "nativeConversationHeadRef"],
+    ] as const)
+      change(
+        home,
+        `UPDATE ${P}${table} SET payload_json = json_set(json_object('${field}', NULL, 'long', '${"y".repeat(6000)}'), ${["id", "projectId", "worktreePath", "creationSource", "lineage", "driver", "nativeThreadRef"].map((name) => `'$.${name}', json_extract(payload_json, '$.${name}')`).join(", ")})`,
+      );
+    expect(said()).toBe(before);
+    expect(before.trim().split("\n").length).toBe(2);
   });
 
   test("one that is still empty is no trouble", () => {
