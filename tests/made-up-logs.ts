@@ -100,6 +100,8 @@ export interface InT3 {
   readonly agent?: string;
   /** The app's own log isn't there. */
   readonly gone?: boolean;
+  /** The app went on under another ID, and T3 Code has only that one. */
+  readonly renamed?: boolean;
 }
 
 export interface Story {

@@ -142,6 +142,29 @@ fn subagents_in(mut d: past.sqlite.Database, files: past.sqlite.Files, children:
     out
 }
 
+/// How T3 Code's own ID of a subagent of Claude Code starts. The app's ID of it comes after that.
+const BY_CLAUDE: str = "node:provider:claudeAgent:native-item:task%3A"
+
+/// Which of the subagents of Claude Code in `agents` each thread was made for, by the thread's ID.
+pub fn made_for(path: str, agents: Vec<str>, mut db: past.sqlite.Database) -> Map<str, str> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    db.spent = 0
+    past.sqlite.ask(path, mut db) { d, files => try made_for_in(mut d, files, agents) }?
+}
+
+fn made_for_in(mut d: past.sqlite.Database, files: past.sqlite.Files, agents: Vec<str>) -> Map<str, str> needs { std.sys.Fs } fails { past.reader.Problem } {
+    let out: Map<str, str> = Map.new()
+    let name = "${TABLES}subagents"
+    let t = past.database.table(d, name, ["subagent_id", "child_thread_id"])?
+    let at = past.database.places(t, ["child_thread_id"])
+    let (root, _) = past.database.index(d, name, ["subagent_id"], "")?
+    for agent in agents {
+        for e in d.entries(files, root, ["$BY_CLAUDE$agent"])? {
+            if d.find(files, t.root, e.row, AFTER_TASK)? is .Yes { out.insert(d.word(at[0]), agent.clone()) }
+        }
+    }
+    out
+}
+
 /// What a search needs from the entries of a thread, so that no more is read than that.
 pub struct Sift {
     pub want: past.entry.Want

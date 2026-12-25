@@ -475,10 +475,15 @@ function putThread(put: Put, story: Story, t3: InT3, end: string): void {
 function putSession(put: Put, story: Story, t3: InT3, run: number): void {
   const driver = driverOf(story, t3);
   const part = `provider-thread:${driver}:${story.id}`;
-  const agentId = story.id.replace(/^agent-/, "");
-  if (t3.native === true && driver !== "codex")
+  const isInner = t3.native === true && driver !== "codex";
+  const task =
+    driver === "claudeAgent"
+      ? story.id.replace(/^agent-/, "")
+      : `call_${story.id}`;
+  const node = `node:provider:${driver}:native-item:${driver === "claudeAgent" ? "task%3A" : ""}${task}`;
+  if (isInner)
     put(name("subagents"), {
-      subagent_id: `node:${t3.thread}`,
+      subagent_id: node,
       thread_id: t3.parent ?? "",
       parent_node_id: "node:root",
       provider: "mine",
@@ -487,7 +492,7 @@ function putSession(put: Put, story: Story, t3: InT3, run: number): void {
       status: "completed",
       updated_at: story.start,
       payload_json: JSON.stringify({
-        id: `node:${t3.thread}`,
+        id: node,
         threadId: t3.parent,
         origin: "provider_native",
         driver,
@@ -495,7 +500,7 @@ function putSession(put: Put, story: Story, t3: InT3, run: number): void {
         childThreadId: t3.thread,
         nativeTaskRef: {
           driver,
-          nativeId: driver === "claudeAgent" ? agentId : "call_1",
+          nativeId: task,
           strength: "strong",
         },
         prompt: "deploy the pool ".repeat(run * 300),
@@ -518,7 +523,11 @@ function putSession(put: Put, story: Story, t3: InT3, run: number): void {
         nativeThreadRef:
           story.id === ""
             ? null
-            : { driver, nativeId: story.id, strength: "strong" },
+            : {
+                driver,
+                nativeId: t3.renamed === true ? `${story.id}-2` : story.id,
+                strength: "strong",
+              },
         nativeConversationHeadRef: null,
         status: "idle",
       }),
@@ -550,9 +559,8 @@ function putSession(put: Put, story: Story, t3: InT3, run: number): void {
     put(name("turn_items"), {
       turn_item_id: id,
       thread_id: t3.thread,
-      run_id: `run:${String(run)}`,
-      provider_thread_id:
-        t3.native === true && driver !== "codex" ? null : part,
+      run_id: isInner ? null : `run:${String(run)}`,
+      provider_thread_id: isInner ? null : part,
       ordinal: number,
       type: item.type,
       status,
@@ -562,9 +570,9 @@ function putSession(put: Put, story: Story, t3: InT3, run: number): void {
         JSON.stringify({
           id,
           threadId: t3.thread,
-          runId: `run:${String(run)}`,
+          runId: isInner ? null : `run:${String(run)}`,
           nodeId: null,
-          providerThreadId: part,
+          providerThreadId: isInner ? null : part,
           providerTurnId: null,
           nativeItemRef: null,
           parentItemId: null,

@@ -174,9 +174,6 @@ fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { st
     // A subagent of an app has a thread without a session. The thread above it that has one says where its log would be.
     let above: Vec<u64> = []
     let children: Vec<str> = []
-    // The sessions of Claude Code that have logs of subagents. Its own log can be gone already.
-    let leads: Set<str> = Set.new()
-    for file in found.files { if file.app is .Claude && !file.parent.is_empty() { leads.insert(file.parent.clone()) } }
     for k in 0..all.len() {
         let top = k
         for _ in 0..16 {
@@ -185,10 +182,19 @@ fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { st
         }
         above.push(top)
         // To ask for each of them would take long. The app of the thread above says enough about most.
-        if all[k].is_inner() && (top == k || all[top].is_mixed() || all[top].sessions.any { s => leads.contains(s.id) }) { children.push(all[k].id.clone()) }
+        if all[k].is_inner() && (top == k || all[top].is_mixed()) { children.push(all[k].id.clone()) }
     }
     let made: Map<str, past.threads.Session> = if children.is_empty() { Map.new() } else {
         try { past.threads.subagents(path, children, mut db)? } catch { problem => {
+            found.troubles.push(Trouble { path: path.clone(), why: problem.message() })
+            Map.new()
+        } }
+    }
+    // Claude Code has a log for each of its subagents. The thread of the session above can have forgotten that session.
+    let agents: Vec<str> = []
+    for file in found.files { if file.app is .Claude && !file.parent.is_empty() && file.id.starts_with(AGENT) { agents.push(file.id[AGENT.len()..].clone()) } }
+    let made_for: Map<str, str> = if agents.is_empty() { Map.new() } else {
+        try { past.threads.made_for(path, agents, mut db)? } catch { problem => {
             found.troubles.push(Trouble { path: path.clone(), why: problem.message() })
             Map.new()
         } }
@@ -197,10 +203,9 @@ fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { st
         let t = all[k]
         let top = above[k]
         let agent = last_app(all[top], logged[top])
-        let as = made.lookup(t.id)
-        if as is .Some(s) { agent = s.app.clone() }
+        if made.lookup(t.id) is .Some(s) { agent = s.app.clone() }
         if t.is_inner() && agent == CLAUDE {
-            let some: Vec<u64> = match as { .Some(s) => logs.lookup("agent-${s.id}") ?? [], .None => [] }
+            let some: Vec<u64> = match made_for.lookup(t.id) { .Some(id) => logs.lookup("$AGENT$id") ?? [], .None => [] }
             for i in some { found.files[i].belong(t) }
             if !some.is_empty() { continue }
         // The others don't say which log a subagent has, so it counts as one that is there when those above it are.
@@ -231,6 +236,9 @@ fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { st
 
 /// What T3 Code calls Claude Code.
 const CLAUDE: str = "claudeAgent"
+
+/// How the name of a log starts that a subagent of Claude Code has.
+const AGENT: str = "agent-"
 
 /// Whether sessions of more than one app ran in this thread.
 fn past.threads.Thread.is_mixed(t: past.threads.Thread) -> bool { t.sessions.any { s => s.app != t.sessions[0].app } }
