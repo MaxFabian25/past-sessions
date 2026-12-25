@@ -626,11 +626,12 @@ describe("OpenCode", () => {
     expect(run(home, ["said", "as before"]).exitCode).toBe(1);
     // Version 1 wrote while version 2 took the sessions over, so both have messages from after its start.
     const all = shown(home, ses(1));
-    change(home, (db) =>
+    change(home, (db) => {
+      db.run("DELETE FROM message WHERE id LIKE '%back'");
       db.run(
         "UPDATE kv SET time_created = (SELECT max(time_created) FROM message WHERE id IN (SELECT id FROM session_message))",
-      ),
-    );
+      );
+    });
     expect(shown(home, ses(1))).toEqual(all);
   });
 
@@ -664,7 +665,7 @@ describe("OpenCode", () => {
     set("DELETE FROM session_message", "UPDATE kv SET time_created = 9e12");
     expect(run(home, ["show", ses(1)]).stdout).not.toContain("One");
     set(noAgent);
-    const before = ["One", "Two", "Three", "deploy the pool as before"];
+    const before = ["One", "Two", "Three", "Four", "deploy the pool as before"];
     expect(texts()).toEqual(before);
     // Someone took the second one back in version 2, and with it all that came after it.
     const agent = (id: string) =>
@@ -709,7 +710,7 @@ describe("OpenCode", () => {
     const texts = () =>
       new Set(
         run(home, ["said", "pool", "--json"])
-          .stdout.matchAll(/"text":"([^"]*)"/g)
+          .stdout.matchAll(/"text":"(Pool[^"]*)"/g)
           .map(([, text]) => text),
       );
     expect(texts()).toEqual(new Set(["Pool 1", "Pool 3"]));

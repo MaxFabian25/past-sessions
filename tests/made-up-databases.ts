@@ -1008,15 +1008,19 @@ function firstAgain(
     {
       type: "message",
       id: `${name}back`,
-      at: taken - 1000,
+      // Version 2 lost it with all that came after it.
+      at: taken - 400,
       data: { role: "user", agent: "build" },
       parts: [{ type: "text", text: "deploy the pool as before" }],
     },
-    ...firstRows({
-      ...story,
-      start: new Date(wentOn(all)).toISOString(),
-      steps: story.late ?? [],
-    }).map((row, i) => ({
+    ...(story.late?.length === 0
+      ? []
+      : firstRows({
+          ...story,
+          start: new Date(wentOn(all)).toISOString(),
+          steps: story.late ?? [],
+        })
+    ).map((row, i) => ({
       ...row,
       id: `${name}late${String(i).padStart(3, "0")}`,
     })),
