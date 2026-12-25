@@ -105,6 +105,8 @@ export interface InT3 {
   readonly renamed?: string;
   /** A run after this session's that the app never started for. Only T3 Code has that. */
   readonly unsent?: ReadonlyArray<Step>;
+  /** The app was started for the same run in this session before. */
+  readonly earlier?: string;
   /** T3 Code didn't note in which session the run was. */
   readonly unnamed?: boolean;
 }

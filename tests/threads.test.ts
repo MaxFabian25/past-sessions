@@ -372,6 +372,28 @@ describe("a thread of which some runs have a log", () => {
   });
 });
 
+test("a run counts from the log of an earlier start, and from no other place", () => {
+  const steps = [{ you: "Fix the pool" }, { agent: "On it" }];
+  const home = homeOf(
+    story(steps, { id: apart(1) }),
+    inT3(steps, { gone: true, earlier: apart(1) }, { id: apart(2) }),
+  );
+  const { stdout } = run(home, ["said", "on it", "--json"]);
+  expect(stdout.trim().split("\n").length).toBe(1);
+  expect(JSON.parse(stdout)).toMatchObject({
+    session: apart(1),
+    thread: THREAD,
+    title: "Mend the pool",
+  });
+});
+
+test("a log keeps its own title until its thread has one", () => {
+  for (const title of ["New thread", "Untitled thread"])
+    expect(run(homeOf(inT3(STEPS, { title })), ["sessions"]).stdout).toContain(
+      "web · Claude Code in T3 Code · Pool\n",
+    );
+});
+
 describe("threads that agents started", () => {
   const lead = inT3(
     [{ you: "Fix the pool" }, { agent: "The pool needs more hands" }],

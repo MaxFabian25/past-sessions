@@ -645,6 +645,8 @@ function putAttempts(
   // The first try failed before the app was there.
   const tries = story.id.length % 2 === 0 ? 2 : 1;
   if (tries === 2) attempt(id, 1, {});
+  if (t3.earlier !== undefined)
+    attempt(id, 3, { nativeThreadId: t3.earlier, startedAt: story.start });
   attempt(id, tries, {
     ...(isNamed ? { nativeThreadId: story.id } : {}),
     startedAt: story.start,

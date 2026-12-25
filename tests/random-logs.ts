@@ -390,6 +390,9 @@ export function randomLogs(seed: number): Array<LogFile> {
           ? {}
           : { unsent: steps(random, story.folder).slice(0, 6) }),
         unnamed: random() < 0.15,
+        ...(isNative || last === undefined || random() < 0.85
+          ? {}
+          : { earlier: last.id }),
       },
     };
     threads.push(own);
