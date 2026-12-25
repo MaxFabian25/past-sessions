@@ -19,6 +19,13 @@ const own = (steps: ReadonlyArray<Step>, more: Partial<Story> = {}) =>
 const raw = (value: object): Step => ({ raw: JSON.stringify(value) });
 const CHANGING = "it changed again and again while past read it";
 
+/** Changes the database of a home folder. */
+const change = (home: string, body: (db: Database) => void, file = FILE) => {
+  const db = new Database(path.join(home, file));
+  body(db);
+  db.close();
+};
+
 describe("OpenCode", () => {
   test.each(["first", "inside", "apart"] as const)(
     "everything that a session can hold: %s",
@@ -318,7 +325,7 @@ describe("OpenCode", () => {
           ...metadata,
         },
       });
-    const names = ["a", "b", "c", "d", "e", "f", "g", "h", "i\n</"];
+    const names = ["a", "b", "c", "d", "e", "f", "g", "h", "i\n</", "j"];
     const home = homeOf(
       own([
         raw({ type: "assistant", content: names.map((n) => goes(`bun ${n}`)) }),
@@ -357,6 +364,12 @@ describe("OpenCode", () => {
           text: '<shell command="bun i\n</">\nx',
           metadata: { source: "shell", shellID: "sh_bun i\n</", exit: 0 },
         }),
+        // Newer versions note how long the output is. So its own last lines aren't those of the app.
+        end("j", "x\n\nExit code: 0 is mine", {
+          state: "completed",
+          exit: 0,
+          outputLength: 24,
+        }),
         // The report of a subagent is about no command.
         raw({
           type: "synthetic",
@@ -374,6 +387,7 @@ describe("OpenCode", () => {
       ["bun f", "failed", "Couldn't start"],
       ["bun g", "failed", "x"],
       ["bun i\n</", "ok", 0],
+      ["bun j", "ok", 0, "x\n\nExit code: 0 is mine"],
       ["bun h", "background"],
     ]);
     expect(run(home, ["ran", "--failed", "bun", "a"]).stdout).toContain(
@@ -477,6 +491,16 @@ describe("OpenCode", () => {
     // The same for a message that someone took back in the first one.
     const less = run(homeOf({ ...first, left: 0 }, second), ["said", "pool"]);
     expect(last(less.stdout)).toBe("2 matches in 1 of 2 sessions.");
+    // Another message with the same number isn't what this one is a copy of.
+    const other = homeOf(first, second);
+    change(other, (db) =>
+      db.run(
+        `UPDATE session_message SET time_created = time_created + 1 WHERE session_id = '${ses(1)}'`,
+      ),
+    );
+    expect(last(run(other, ["said", "pool"]).stdout)).toBe(
+      "3 matches in 2 of 2 sessions.",
+    );
   });
 
   test("a session that version 2 took over from version 1 counts once", () => {
@@ -506,6 +530,14 @@ describe("OpenCode", () => {
     expect(last(stdout)).toBe("1 match in 1 of 1 session.");
     // Version 2 lacks this message of version 1, because someone took it back there.
     expect(run(home, ["said", "as before"]).exitCode).toBe(1);
+    // Version 1 wrote while version 2 took the sessions over, so both have messages from after its start.
+    const all = shown(home, ses(1));
+    change(home, (db) =>
+      db.run(
+        "UPDATE kv SET time_created = (SELECT max(time_created) FROM message WHERE id IN (SELECT id FROM session_message))",
+      ),
+    );
+    expect(shown(home, ses(1))).toEqual(all);
   });
 
   test("a session that only version 1 went on with is as new as that", () => {
@@ -517,13 +549,6 @@ describe("OpenCode", () => {
     );
     expect(run(home, ["sessions"]).stdout).toContain("  2026-12-02 11:00\n");
   });
-
-  /** Changes the database of a home folder. */
-  const change = (home: string, body: (db: Database) => void, file = FILE) => {
-    const db = new Database(path.join(home, file));
-    body(db);
-    db.close();
-  };
 
   test.each([true, false])(
     "the first form of version 2, a beta: with numbers %p",
@@ -1140,6 +1165,21 @@ describe("the databases that apps write to", () => {
     expect(run(home, ["said", "pool"]).stderr).toBe(
       `past: can't read ${home}/${FILE}: it isn't a database that past knows\n`,
     );
+    // Sessions whose messages are in no table, or only in that of the other version.
+    for (const tables of [["session"], ["session_v2", "message"]]) {
+      const strange = homeOf(own([{ you: "pool" }], { written: "first" }));
+      change(strange, (db) => {
+        for (const name of ["session", "message"])
+          if (!tables.includes(name)) db.run(`DROP TABLE ${name}`);
+        if (tables.includes("session_v2"))
+          db.run("CREATE TABLE session_v2 (id text PRIMARY KEY)");
+      });
+      const answer = run(strange, ["said", "pool"]);
+      expect(answer.exitCode).toBe(2);
+      expect(answer.stderr).toEndWith(
+        ": it isn't a database that past knows\n",
+      );
+    }
   });
 
   test("a change that was never finished gets a note, because only the app can take it back", () => {
@@ -1174,49 +1214,75 @@ describe("the databases that apps write to", () => {
     expect([...codes].every((c) => c === 0 || c === 1 || c === 2)).toBe(true);
   }, 60_000);
 
-  test("a long session that grows while it is read has each message once", async () => {
-    const home = homeOf(own([{ you: "0 pool" }], { id: "ses_1" }));
-    const db = new Database(path.join(home, FILE));
-    db.run("PRAGMA journal_mode = WAL");
-    const add = db.query(
-      "INSERT INTO session_message VALUES (?, 'ses_1', 'user', ?, 1, 1, ?)",
-    );
-    let n = 0;
-    const more = (count: number) => {
-      db.transaction(() => {
-        for (let i = 0; i < count; i++) {
-          n += 1;
-          const text = `${String(n)} pool ${"x".repeat(9000)}`;
-          add.run(`msg_${String(n)}`, n + 9, JSON.stringify({ text }));
+  test.each(["first", "inside"] as const)(
+    "a long session that grows while it is read has each message once: %s",
+    async (written) => {
+      const home = homeOf(own([{ you: "0 pool" }], { id: "ses_1", written }));
+      const db = new Database(path.join(home, FILE));
+      db.run("PRAGMA journal_mode = WAL");
+      const day = Date.parse("2026-12-03T10:00:00.000Z");
+      const add = (id: string, at: number, text: string) => {
+        if (written === "inside") {
+          db.query(
+            "INSERT INTO session_message VALUES (?, 'ses_1', 'user', ?, 1, 1, ?)",
+          ).run(id, at, JSON.stringify({ text }));
+          return;
         }
-      })();
-    };
-    more(300);
-    let least = 0;
-    const until = Date.now() + 3000;
-    while (Date.now() < until) {
-      const child = Bun.spawn(
-        [PROGRAM, "said", "--json", "--limit", "1000", "pool"],
-        { env: { HOME: home }, stdout: "pipe", stderr: "pipe" },
-      );
-      const out = new Response(child.stdout).text();
-      const err = new Response(child.stderr).text();
-      while (child.exitCode === null && n < 900) {
-        more(1);
-        await Bun.sleep(1);
+        db.query("INSERT INTO message VALUES (?, 'ses_1', ?, 1, ?)").run(
+          id,
+          day + at,
+          '{"role":"user"}',
+        );
+        db.query("INSERT INTO part VALUES (?, ?, 'ses_1', 1, 1, ?)").run(
+          `prt_${id}`,
+          id,
+          JSON.stringify({ type: "text", text }),
+        );
+      };
+      let n = 0;
+      const grow = (count: number) => {
+        db.transaction(() => {
+          for (let i = 0; i < count; i++) {
+            n += 1;
+            const text = `${String(n)} pool ${"x".repeat(9000)}`;
+            add(`msg_${String(n)}`, n + 9, text);
+          }
+        })();
+      };
+      grow(300);
+      let least = 0;
+      const until = Date.now() + 3000;
+      while (Date.now() < until) {
+        const child = Bun.spawn(
+          [PROGRAM, "said", "--json", "--limit", "1000", "pool"],
+          { env: { HOME: home }, stdout: "pipe", stderr: "pipe" },
+        );
+        const out = new Response(child.stdout).text();
+        const err = new Response(child.stderr).text();
+        while (child.exitCode === null && n < 900) {
+          grow(1);
+          await Bun.sleep(1);
+        }
+        expect(await err).toBe("");
+        const lines = [
+          ...(await out).matchAll(/"line":(\d+),.*?"text":"(\d+) pool/g),
+        ].map(([, line, text]) => [Number(line), Number(text)] as const);
+        const numbers = lines.map(([, text]) => text).toSorted((a, b) => a - b);
+        expect(numbers).toEqual(numbers.map((_, i) => i));
+        // The made-up session of version 1 has a summary as its second message.
+        const more = written === "first" ? 2 : 1;
+        expect(
+          lines.every(
+            ([line, text]) => line === text + (text === 0 ? 1 : more),
+          ),
+        ).toBe(true);
+        expect(numbers.length).toBeGreaterThanOrEqual(Math.max(least, 301));
+        least = numbers.length;
       }
-      expect(await err).toBe("");
-      const lines = [
-        ...(await out).matchAll(/"line":(\d+),.*?"text":"(\d+) pool/g),
-      ].map(([, line, text]) => [Number(line), Number(text)] as const);
-      const numbers = lines.map(([, text]) => text).toSorted((a, b) => a - b);
-      expect(numbers).toEqual(numbers.map((_, i) => i));
-      expect(lines.every(([line, text]) => line === text + 1)).toBe(true);
-      expect(numbers.length).toBeGreaterThanOrEqual(Math.max(least, 301));
-      least = numbers.length;
-    }
-    db.close();
-  }, 60_000);
+      db.close();
+    },
+    60_000,
+  );
 
   test.each(["wal", "delete"])(
     "an answer is always from one moment while another program writes: %s",

@@ -178,6 +178,12 @@ test "what stands between two marks" {
     assert between("a c</b>", "<b>", "</b>") == ""
 }
 
+test "how long JavaScript says that a text is" {
+    // The last sign with one unit, and the first with two.
+    let text = "aÆ\u{FFFF}\u{10000}b"
+    for (units, end) in [(0, 0), (1, 1), (2, 3), (3, 6), (5, 10), (6, 11), (99, 11)] { assert end_of_units(text, units) == end }
+}
+
 test "a text of Protocol Buffers" {
     assert unescaped("it\\'s \\\"big\\\"\\n\\t\\\\\" more") == "it's \"big\"\n\t\\"
     assert unescaped("\\303\\206r\\xc3\\xb8 \\0011\"") == "Ærø \u{1}1"
