@@ -551,15 +551,15 @@ fn uncommented(sql: str) -> str {
         else if b == '[' { quote = ']' }
         else if std.bytes.starts_with(rest, "--") || std.bytes.starts_with(rest, "/*") {
             let end: str = if b == '-' { "\n" } else { "*/" }
-            out.push_str(sql[from..at])
+            out.push(sql[from..at])
             from = std.num.min(std.bytes.find(bytes, at, bytes.len(), end) + end.len(), bytes.len())
-            out.push_str(" ")
+            out.push(" ")
             at = from
             continue
         }
         at += 1
     }
-    out.push_str(sql[from..])
+    out.push(sql[from..])
     out
 }
 

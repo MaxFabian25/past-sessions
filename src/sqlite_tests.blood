@@ -50,7 +50,7 @@ test "the start of a log counts only with its sums" {
     other[20] = 9
     assert as_head(other).is_empty()
     let short = bytes.clone()
-    let _ = short.pop()
+    short.truncate(31)
     assert as_head(short).is_empty()
     let size = bytes.clone()
     size[10] = 0x11
