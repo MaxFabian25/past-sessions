@@ -140,6 +140,8 @@ const program = Effect.gen(function* () {
           want.all.set(key, (want.all.get(key) ?? 0) + 1);
           want.count += 1;
         }
+      // Otherwise the parsed logs pile up to several times the size of the largest one.
+      Bun.gc(true);
     });
     let different = 0;
     for (const { q, all, count } of wanted) {

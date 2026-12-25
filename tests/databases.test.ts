@@ -641,9 +641,12 @@ describe("OpenCode", () => {
     );
     db.run("DROP TABLE session_message");
     db.run("ALTER TABLE copy RENAME TO session_message");
-    // An index has these before and after the texts.
-    for (const id of ["NULL", "7", "x'ff'"])
-      for (let i = 0; i < 9; i++)
+    // An index has the first of these before the texts, and the others after them. A search by halves meets both.
+    for (const [id, count] of [
+      ["NULL", 40],
+      ["x'ff'", 9],
+    ] as const)
+      for (let i = 0; i < count; i++)
         db.run(
           `INSERT INTO session_message SELECT id, ${id}, type, ${String(i)}, 1, 1, data, no_bytes FROM session_message LIMIT 1`,
         );
