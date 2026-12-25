@@ -304,10 +304,12 @@ fn Sift.may_count(sift: Sift, kind: str, start: [u8]) -> bool {
 
 /// Where the output of a tool begins in its data, or 0 when the start of the data doesn't tell. The input can have a field
 /// of that name, too.
-fn before_output(start: [u8]) -> u64 {
+fn before_output(start: [u8]) -> u64 { (try output_in(start)).ok() ?? 0 }
+
+fn output_in(start: [u8]) -> u64 fails { std.json.Bad } {
     let had_input = false
     let rest = std.json.Cursor.new(start)
-    while (try rest.next_field()).ok() is .Some(.Some(f)) {
+    while rest.next_field()? is .Some(f) {
         if f.key_eq("output") { return if had_input { f.value.offset() } else { 0 } }
         if f.key_eq("input") { had_input = true }
     }

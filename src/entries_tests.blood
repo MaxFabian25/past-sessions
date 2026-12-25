@@ -23,6 +23,12 @@ fn antigravity(lines: Vec<str>) -> Vec<str> fails { std.json.Bad } {
     told(log)
 }
 
+fn t3(line: str) -> Vec<str> fails { std.json.Bad } {
+    let log = past.entry.Log.new(false)
+    past.t3.read(line, 7, .All, mut log)?
+    told(log)
+}
+
 /// `You` of `Role.You`.
 fn last(name: str) -> str { name[(name.find(".") ?? 0) + 1..].clone() }
 
@@ -538,4 +544,93 @@ test "Antigravity: the task of a subagent comes from the session that started it
     past.antigravity.read("{\"step_index\":90,\"type\":\"SYSTEM_MESSAGE\",\"content\":\"Words\\n\\n<SYSTEM_MESSAGE>\\n[Message] timestamp=t sender=s priority=LOW content=Look at it\\n</SYSTEM_MESSAGE>\\nand go\\n</SYSTEM_MESSAGE>\"}", 1, .All, mut log)?
     past.antigravity.read("{\"step_index\":90,\"type\":\"SYSTEM_MESSAGE\",\"content\":\"Words\\n\\n<SYSTEM_MESSAGE>\\n[Message] timestamp=t sender=other priority=LOW content=Hello\\n</SYSTEM_MESSAGE>\"}", 2, .All, mut log)?
     assert told(log) == ["LeadAgent Look at it\n</SYSTEM_MESSAGE>\nand go"]
+}
+
+test "T3 Code: who wrote a message" {
+    let line = "{\"type\":\"user_message\",\"createdBy\":\"WHO\",\"creationSource\":\"HOW\",\"text\":\"Hello\"}"
+    assert t3(line.replace("WHO", "user").replace("HOW", "web"))? == ["You Hello"]
+    assert t3(line.replace("WHO", "user").replace("HOW", "server"))? == ["You Hello"]
+    assert t3(line.replace("WHO", "agent").replace("HOW", "mcp"))? == ["LeadAgent Hello"]
+    assert t3(line.replace("WHO", "agent").replace("HOW", "provider"))? == ["LeadAgent Hello"]
+    assert t3(line.replace("WHO", "agent").replace("HOW", "server"))?.is_empty()
+    let more = line.replace("WHO", "agent").replace("HOW", "server")
+    assert t3(more.replace("\"text\"", "\"scheduledTaskId\":\"s\",\"text\""))? == ["You Hello"]
+    assert t3(line.replace("WHO", "user").replace("HOW", "web").replace("\"text\"", "\"idleCompaction\":\"beforeCacheExpires\",\"text\""))?.is_empty()
+}
+
+test "T3 Code: answers, and who gave them" {
+    let line = "{\"type\":\"user_input_request\",\"questions\":[{\"question\":\"Which?\",\"options\":[{\"label\":\"A\",\"description\":\"\"}]}],\"questionAnswer\":{\"answers\":{\"q\":[\"A\",\"B\"],\"r\":\"C\",\"s\":[]}}}"
+    assert t3(line)? == ["Agent Which?\n- A", "You A\nB", "You C"]
+    assert t3(line.replace("\"questions\"", "\"answeredBy\":{\"kind\":\"agent\"},\"questions\""))? == ["Agent Which?\n- A", "LeadAgent A\nB", "LeadAgent C"]
+    assert t3("{\"type\":\"user_input_request\",\"questions\":[]}")?.is_empty()
+    assert t3("{\"type\":\"user_input_request\",\"questionAnswer\":{\"answers\":[\"A\"]}}")?.is_empty()
+}
+
+test "T3 Code: how a command ended" {
+    let line = "{\"type\":\"command_execution\",\"status\":\"STATUS\",\"input\":\"ls\"MORE}"
+    let ways: Vec<(str, str, str)> = [
+        ("completed", "", "Ok, -"), ("completed", ",\"exitCode\":0", "Ok, 0"), ("completed", ",\"exitCode\":3", "Failed, 3")
+        ("completed", ",\"outputIndicatesFailure\":true", "Failed, -"), ("completed", ",\"exitCode\":0,\"outputIndicatesFailure\":true", "Ok, 0")
+        ("failed", "", "Failed, -"), ("failed", ",\"exitCode\":3", "Failed, 3"), ("failed", ",\"exitCode\":0", "Failed, -")
+        ("failed", ",\"exitCode\":3,\"toolNonExecutionKind\":\"declined\"", "Refused, -"), ("completed", ",\"toolNonExecutionKind\":null", "Ok, -")
+        ("cancelled", "", "Ended, -"), ("interrupted", ",\"exitCode\":1", "Ended, -"), ("running", "", "Unknown, -"), ("brand-new", "", "Unknown, -"),
+    ]
+    for (status, more, wanted) in ways { assert t3(line.replace("STATUS", status).replace("MORE", more))? == ["InCommand ls", "ran ls, $wanted, "] }
+    assert t3(line.replace("\"ls\"", "\"Preparing workspace\"").replace("MORE", ""))?.is_empty()
+    assert t3(line.replace("\"ls\"", "\"\"").replace("MORE", ""))?.is_empty()
+}
+
+test "T3 Code: files" {
+    let line = "{\"type\":\"file_change\",\"status\":\"completed\",\"fileName\":\"/b\"MORE}"
+    assert t3(line.replace("MORE", ""))? == ["Changed /b"]
+    assert t3(line.replace("MORE", ",\"operation\":\"create\""))? == ["Created /b"]
+    assert t3(line.replace("MORE", ",\"operation\":\"delete\""))? == ["Deleted /b"]
+    assert t3(line.replace("MORE", ",\"changes\":[{\"path\":\"/c\",\"operation\":\"add\"},{\"path\":\"/d\",\"oldPath\":\"/a\",\"operation\":\"update\"}]"))? == ["Created /c", "Changed /a", "Changed /d"]
+    assert t3(line.replace("MORE", ",\"changes\":[{\"path\":\"/d\",\"oldPath\":\"/a\",\"operation\":\"move\"},{\"path\":\"/e\",\"oldPath\":\"/e\",\"operation\":\"move\"}]"))? == ["Changed /a", "Created /d", "Created /e"]
+    assert t3(line.replace("MORE", "").replace("completed", "failed"))?.is_empty()
+    let read = "{\"type\":\"dynamic_tool\",\"status\":\"completed\",\"toolName\":\"TOOL\",\"input\":{\"path\":\"/a\"},\"viewedImagePath\":\"/b.png\"}"
+    assert t3(read.replace("TOOL", "Read"))? == ["Read /a"]
+    assert t3(read.replace("TOOL", "ToolSearch"))? == ["Read /b.png"]
+    assert t3(read.replace("TOOL", "view_image").replace("\"path\"", "\"other\""))? == ["Read /b.png"]
+    assert t3(read.replace("TOOL", "Read").replace("completed", "failed"))?.is_empty()
+}
+
+test "T3 Code: the time of an entry" {
+    let line = "{\"type\":\"assistant_message\",\"startedAt\":STARTED,\"completedAt\":ENDED,\"updatedAt\":\"c\",\"text\":\"Hello\"}"
+    let ways: Vec<(str, str, str)> = [("\"a\"", "\"b\"", "a"), ("null", "\"b\"", "b"), ("null", "null", "c")]
+    for (started, ended, wanted) in ways {
+        let log = past.entry.Log.new(false)
+        past.t3.read(line.replace("STARTED", started).replace("ENDED", ended), 7, .Said, mut log)?
+        assert log.found[0].time == wanted && log.found[0].line == 7
+    }
+}
+
+fn passed(text: str) -> str {
+    let (writer, own) = past.t3.passed_on(text)
+    "${last(std.text.show(writer))}: $own"
+}
+
+test "T3 Code: what it puts around a message in the log of an app" {
+    assert passed("Hello") == "Person: Hello"
+    assert passed("[T3 Code: agent in thread a sent this message, not the user.]\n\nHello") == "Agent: Hello"
+    assert passed("[T3 Code: notice from a, not from the user typing in this chat.]\nHello") == "Agent: Hello"
+    assert passed("[T3 Code: schedule a sent this prompt, not the user typing in this chat.]\nHello") == "Person: Hello"
+    // Only its own words count, and only at the start.
+    assert passed("[T3 Code: is slow]\nHello") == "Person: [T3 Code: is slow]\nHello"
+    assert passed("See [T3 Code: agent in thread a sent this message, not the user.]\nHello") == "Person: See [T3 Code: agent in thread a sent this message, not the user.]\nHello"
+    assert passed("Note: the T3 server restarted, and your turn was cut.\n\nHello") == "Person: Hello"
+    assert passed("Note: the T3 server restarted, and a.\n\nNote: Stop on this thread also stopped b.\n\n[T3 Code: agent in thread a sent this message, not the user.]\nHello") == "Agent: Hello"
+    assert passed("Note: the T3 server restarted, and your turn was cut.") == "T3: "
+    assert passed("Note: buy milk\n\nHello") == "Person: Note: buy milk\n\nHello"
+    assert passed("<t3_code_instructions>\nUse <user_request>\n</t3_code_instructions>\n\n<user_request>\nHello\n</user_request>\n\n<runtime_info>In case you're asked: you are running in T3 Code</runtime_info>") == "Person: Hello"
+    assert passed("Hello\n\n<runtime_info>In case you're asked: you are running in T3 Code through X.</runtime_info>") == "Person: Hello"
+    assert passed("<t3_code_instructions>\nnever closed") == "Person: <t3_code_instructions>\nnever closed"
+}
+
+test "T3 Code: messages that it writes itself" {
+    for text in ["Delegated task \"a\" [completed] (b):\nDone", "Delegated task a reached a terminal state.", "Delegated task a asked a question and is still working",
+        "Delegated tasks finished. Call task_status once for both", "Continue where you left off. Your last turn was cut short by a restart",
+        "Handoff succeeded. You're in the new worktree.", "The thread you launched, a, has ended"] { assert passed(text) == "T3: " }
+    assert passed("Delegated tasks are slow") == "Person: Delegated tasks are slow"
+    assert passed("Delegated task a\nwas [completed]") == "Person: Delegated task a\nwas [completed]"
 }

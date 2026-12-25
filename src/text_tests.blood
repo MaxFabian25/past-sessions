@@ -188,3 +188,15 @@ test "a text of Protocol Buffers" {
     assert unescaped("\\71\\18\\x4 \\x4z\\xc3\\xaf\\xc3\\x9f") == "9\u{1}8\u{4} \u{4}zïß"
     assert unescaped("\"") == ""
 }
+
+test "the command that a shell was started for" {
+    assert script_in("/usr/bin/bash -lc 'bun test'") == "bun test"
+    assert script_in("bash -c ls") == "ls"
+    assert script_in("/bin/zsh -lc \"echo \\\"a\\\" \\$b \\n\"") == "echo \"a\" $b \\n"
+    assert script_in("/bin/sh -c 'echo '\"'\"'a'\"'\"") == "echo 'a'"
+    assert script_in("bash -lc 'a'\\''b'") == "a'b"
+    // All of these are more than that.
+    for line in ["bun test", "bash run.sh", "bash -lc 'a' b", "bash -lc 'a' && b", "bash -lc a;b", "bash -lc $a", "bash -lc 'a", "bash -lc a\\", "bash", "fish -c 'a'", "env bash -lc 'a'"] {
+        assert script_in(line) == line
+    }
+}

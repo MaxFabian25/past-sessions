@@ -339,7 +339,9 @@ fn show(of: Show) -> u8
         if number == 0 { fail cli.refuse("past: '${of.session}' isn't a SESSION:LINE, such as 7c1e52d0:28") }
         wanted = before
         line = number
-        (name, all) = fitting(found.files, wanted)
+        let again = fitting(found.files, wanted)
+        name = again.0
+        all = again.1
     }
     if all.is_empty() {
         past.out.note("no session starts with '$wanted'")

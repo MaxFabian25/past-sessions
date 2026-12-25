@@ -178,18 +178,21 @@ fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { st
         }
         above.push(top)
         // Claude Code can have deleted the log of the session and not yet those of its subagents.
-        if all[k].is_inner() && (alone || top == k || !logged[top].is_empty()) { children.push(all[k].id.clone()) }
+        if all[k].is_inner() && (alone || top == k || !logged[top].is_empty() || all[top].is_mixed()) { children.push(all[k].id.clone()) }
     }
     let made: Map<str, past.threads.Session> = if children.is_empty() { Map.new() } else {
-        try { past.threads.subagents(path, children, mut db)? } catch { _ => Map.new() }
+        try { past.threads.subagents(path, children, mut db)? } catch { problem => {
+            found.troubles.push(Trouble { path: path.clone(), why: problem.message() })
+            Map.new()
+        } }
     }
     for k in 0..all.len() {
         let t = all[k]
         let top = above[k]
         let agent = last_app(all[top], logged[top])
         let as = made.lookup(t.id)
+        if as is .Some(s) { agent = s.app.clone() }
         if as is .Some(s) && s.app == CLAUDE {
-            agent = s.app.clone()
             if logs.lookup("agent-${s.id}") is .Some(some) {
                 for i in some { found.files[i].belong(t) }
                 continue
@@ -202,16 +205,29 @@ fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { st
             title: if past.entry.is_among(t.title, UNTITLED) { "" } else { t.title.clone() }, delegated: t.delegated, agent, skip: logged[k].clone(), modified: changed.ns
         })
     }
-    // The logs of other subagents belong to the thread of the session that started them.
+    // The logs of other subagents belong to the thread of the session above them. Its own log can be gone.
+    let threads: Map<str, str> = Map.new()
+    for t in all { for s in t.sessions { if threads.lookup(s.id) is .None { threads.insert(s.id.clone(), t.id.clone()) } } }
     for k in 0..found.files.len() {
-        if found.files[k].parent.is_empty() || !found.files[k].thread.is_empty() { continue }
-        let some = logs.lookup(found.files[k].parent) ?? continue
-        found.files[k].thread = found.files[some[0]].thread.clone()
+        if !found.files[k].thread.is_empty() { continue }
+        let up = found.files[k].parent.clone()
+        for _ in 0..16 {
+            if up.is_empty() { break }
+            if threads.lookup(up) is .Some(id) {
+                found.files[k].thread = id
+                break
+            }
+            let some = logs.lookup(up) ?? break
+            up = found.files[some[0]].parent.clone()
+        }
     }
 }
 
 /// What T3 Code calls Claude Code.
 const CLAUDE: str = "claudeAgent"
+
+/// Whether sessions of more than one app ran in this thread.
+fn past.threads.Thread.is_mixed(t: past.threads.Thread) -> bool { t.sessions.any { s => s.app != t.sessions[0].app } }
 
 /// The app of the last session of `t` that has no log.
 fn last_app(t: past.threads.Thread, logged: Vec<str>) -> str {

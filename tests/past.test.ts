@@ -49,6 +49,10 @@ describe("the answers are those of a simple reader", () => {
     { ran: [], failed: true },
     { ran: [], since: "2026-11-25T00:00:00.000Z" },
     { touched: "pool.ts", since: "2026-11-25T00:00:00.000Z", project: "SRC" },
+    ...["t3", "claude", "cursor"].flatMap((app) => [
+      { said: ["pool"], app },
+      { ran: [], app },
+    ]),
   ];
   test.each([1, 2, 3, 4, 5, 6, 7, 8])(
     "random logs %i",
@@ -1485,7 +1489,9 @@ describe("Antigravity", () => {
         ["said", "pool"],
       );
       expect(stdout).toContain("  you  The pool\n");
-      expect(stdout).toContain("Antigravity · Pool\n");
+      expect(stdout).toContain(
+        `Antigravity${place === "t3" ? " in T3 Code" : ""} · Pool\n`,
+      );
       return /open again: (.*)\n/.exec(stdout)?.[1];
     };
     expect(opened("cli")).toBe(

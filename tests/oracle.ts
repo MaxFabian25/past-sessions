@@ -1225,10 +1225,7 @@ function opencode(
 }
 
 /** The sessions of a database of OpenCode. One that is in the tables of both versions counts once. */
-function opencodeIn(
-  db: Database,
-  f: (session: Session, parent?: string) => void,
-): void {
+function opencodeIn(db: Database, f: Each): void {
   const news = hasTable(db, "session_v2")
     ? select(db, "SELECT * FROM session_v2")
     : [];
@@ -1239,10 +1236,30 @@ function opencodeIn(
       )
     : [];
   for (const row of olds) ids.add(row.get("id").text);
-  for (const row of news)
-    f(opencode(db, row, false, ids), row.get("parent_id").text);
-  for (const row of olds)
-    f(opencode(db, row, true, ids), row.get("parent_id").text);
+  const parents = new Map(
+    [...olds, ...news].map((row) => [
+      row.get("id").text,
+      row.get("parent_id").text,
+    ]),
+  );
+  const give = (row: Any, isFirst: boolean) => {
+    f(opencode(db, row, isFirst, ids), linesOf(row.get("id").text, parents));
+  };
+  for (const row of news) give(row, false);
+  for (const row of olds) give(row, true);
+}
+
+/** What the sessions are given to, each with the IDs of those above it, the nearest first. */
+type Each = (session: Session, above: ReadonlyArray<string>) => void;
+
+/** The sessions above `id`. Damaged data can lead round in a circle. */
+function linesOf(id: string, parents: ReadonlyMap<string, string>) {
+  const out: Array<string> = [];
+  for (let up = parents.get(id) ?? ""; up !== "" && out.length < 16;) {
+    out.push(up);
+    up = parents.get(up) ?? "";
+  }
+  return out;
 }
 
 const STATUS = new Map([
@@ -1319,8 +1336,8 @@ interface Thread {
   readonly folder: string;
   /** The app made it for a subagent of its own, and this one is above it. */
   readonly above?: string | undefined;
-  /** The subagent of Claude Code that it is. */
-  readonly agent?: string | undefined;
+  /** The subagent that it is, and the app that made it. */
+  readonly agent?: { readonly id: string; readonly app: string } | undefined;
   readonly sessions: ReadonlyArray<{
     readonly part: string;
     readonly id: string;
@@ -1350,16 +1367,15 @@ function threadsIn(db: Database): Map<string, Thread> {
     select(
       db,
       `SELECT child_thread_id, payload_json FROM ${T3}subagents WHERE origin = 'provider_native'`,
-    ).flatMap((row) => {
+    ).map((row) => {
       const about = json(row);
-      return about.get("driver").text === "claudeAgent"
-        ? [
-            [
-              row.get("child_thread_id").text,
-              about.get("nativeTaskRef").get("nativeId").text,
-            ] as const,
-          ]
-        : [];
+      return [
+        row.get("child_thread_id").text,
+        {
+          id: about.get("nativeTaskRef").get("nativeId").text,
+          app: about.get("driver").text,
+        },
+      ];
     }),
   );
   return new Map(
@@ -1556,7 +1572,7 @@ function scriptIn(line: string): string {
   const rest = /^(?:[^ ]*\/)?(?:bash|zsh|sh) -l?c ([^]*)$/.exec(line)?.[1];
   if (rest === undefined) return line;
   const part =
-    /'([^']*)'|"((?:[^"\\]|\\[^])*)"|\\([^])|([^'"\\\s;|&<>()$`]+)/gy;
+    /'([^']*)'|"((?:[^"\\]|\\[^])*)"|\\([^])|([^'"\\ \t\n\v\f\r;|&<>()$`]+)/gy;
   let out = "";
   while (part.lastIndex < rest.length) {
     const found = part.exec(rest);
@@ -1576,7 +1592,9 @@ function scriptIn(line: string): string {
 function threadsOf(
   home: string,
   isThere: boolean,
-  read: (thread: (id: string, parent?: string) => string | undefined) => void,
+  read: (
+    thread: (id: string, above: ReadonlyArray<string>) => string | undefined,
+  ) => void,
   f: (session: Session) => void,
 ): void {
   const file = path.join(home, ".t3/userdata/statev2.sqlite");
@@ -1590,17 +1608,21 @@ function threadsOf(
     for (const { id, agent, sessions } of threads.values()) {
       for (const s of sessions)
         if (s.id !== "" && !byId.has(s.id)) byId.set(s.id, id);
-      if (agent !== undefined && sessions.length === 0)
-        byId.set(`agent-${agent}`, id);
+      if (agent?.app === "claudeAgent" && sessions.length === 0)
+        byId.set(`agent-${agent.id}`, id);
     }
     const known = new Set<string>();
-    read((id, parent = "") => {
+    read((id, above) => {
       known.add(id);
-      return byId.get(id) ?? (parent === "" ? undefined : byId.get(parent));
+      return [id, ...above]
+        .map((one) => byId.get(one))
+        .find((t) => t !== undefined);
     });
     for (const thread of threads.values()) {
-      const own = thread.sessions.length === 0 ? (thread.agent ?? "") : "";
-      if (own !== "" && known.has(`agent-${own}`)) continue;
+      const own = thread.sessions.length === 0 ? thread.agent : undefined;
+      // Only Claude Code tells which log a subagent has.
+      const isExact = own?.app === "claudeAgent";
+      if (isExact && known.has(`agent-${own.id}`)) continue;
       let top = thread;
       for (let i = 0; i < 16; i++) {
         const above = threads.get(top.above ?? "");
@@ -1608,12 +1630,9 @@ function threadsOf(
         top = above;
       }
       const missing = top.sessions.filter((s) => !known.has(s.id));
-      if (own === "" && top.sessions.length > 0 && missing.length === 0)
-        continue;
+      if (!isExact && top.sessions.length > 0 && missing.length === 0) continue;
       const app =
-        own === ""
-          ? (missing.at(-1)?.app ?? top.sessions.at(-1)?.app ?? "")
-          : "claudeAgent";
+        own?.app ?? missing.at(-1)?.app ?? top.sessions.at(-1)?.app ?? "";
       f(
         threadIn(db, thread, app === "" ? "t3" : appOf(app), (part) =>
           thread.sessions.some((s) => s.part === part && known.has(s.id)),
@@ -1650,21 +1669,18 @@ export function readEach(
     home,
     way === "in place",
     (threadOf) => {
-      readLogs(home, (session, parent) => {
+      readLogs(home, (session, above) => {
         // The log of a continued session of Codex has both IDs in its name.
         const own =
           session.app === "codex" ? session.id.replace(/_.*/, "") : session.id;
-        f({ ...session, thread: threadOf(own, parent) });
+        f({ ...session, thread: threadOf(own, above) });
       });
     },
     f,
   );
 }
 
-function readLogs(
-  home: string,
-  f: (session: Session, parent?: string) => void,
-): void {
+function readLogs(home: string, f: Each): void {
   const files = (folder: string): Array<string> => {
     const root = path.join(home, folder);
     if (!fs.existsSync(root)) return [];
@@ -1683,7 +1699,7 @@ function readLogs(
         rows(fs.readFileSync(file)),
         ids,
       ),
-      /([^/]+)\/subagents\//.exec(file)?.[1],
+      /([^/]+)\/subagents\//.exec(file)?.slice(1) ?? [],
     );
   }
   const codexes = [
@@ -1703,6 +1719,7 @@ function readLogs(
         name[1] ?? "",
         rows(name[2] === undefined ? bytes : zstdDecompressSync(bytes)),
       ),
+      [],
     );
   }
   for (const folder of antigravityFolders(home)) {
@@ -1734,7 +1751,7 @@ function readLogs(
             ),
             inT3: file.startsWith(path.join(home, ".t3/")),
           },
-          parents.get(id),
+          linesOf(id, parents),
         );
     }
   }

@@ -393,9 +393,15 @@ export function threadsOf(
           updated_at: "a",
         });
         const seen = new Map<string, number>();
+        // A thread changes with each entry, whatever session it is of.
+        const ends = new Map<string, string>();
+        for (const { story, t3 } of all) {
+          const end = endOf(story);
+          if (end > (ends.get(t3.thread) ?? "")) ends.set(t3.thread, end);
+        }
         for (const { story, t3 } of all) {
           const run = (seen.get(t3.thread) ?? 0) + 1;
-          if (run === 1) putThread(put, story, t3);
+          if (run === 1) putThread(put, story, t3, ends.get(t3.thread) ?? "");
           seen.set(t3.thread, run);
           putSession(put, story, t3, run);
         }
@@ -414,7 +420,7 @@ const endOf = (story: Story) =>
       60_000,
   ).toISOString();
 
-function putThread(put: Put, story: Story, t3: InT3): void {
+function putThread(put: Put, story: Story, t3: InT3, end: string): void {
   const title = t3.title ?? "New thread";
   // The folder of a thread is its worktree, or that of its project.
   const worktreePath = story.folder === "/home/ada/web" ? null : story.folder;
@@ -428,7 +434,7 @@ function putThread(put: Put, story: Story, t3: InT3): void {
     runtime_mode: "full-access",
     interaction_mode: "default",
     created_at: story.start,
-    updated_at: endOf(story),
+    updated_at: end,
     archived_at: t3.state === "archived" ? story.start : null,
     deleted_at: t3.state === "deleted" ? story.start : null,
     payload_json: JSON.stringify({
@@ -459,7 +465,7 @@ function putThread(put: Put, story: Story, t3: InT3): void {
       },
       forkedFrom: null,
       createdAt: story.start,
-      updatedAt: endOf(story),
+      updatedAt: end,
     }),
   });
 }
