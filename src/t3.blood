@@ -287,7 +287,7 @@ fn next_message(text: str) -> u64 {
     while (try text.find_from("\n\n", at)).ok() is .Some(k) {
         at = k + 1
         let next = text[k + 2..]
-        if next.starts_with(PERSON) || (next.starts_with(NOTE) && noted(next.clone()) is .Some(_)) { return k + 2 }
+        if next.starts_with(PERSON) || (next.starts_with(NOTE) && noted(next) is .Some(_)) { return k + 2 }
     }
     text.len()
 }

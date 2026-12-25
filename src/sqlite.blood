@@ -124,7 +124,7 @@ pub fn ask<T>(
 ) -> T needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
     // The log lies beside the file itself, and not beside a link to it.
     let real = try { std.sys.Fs.resolve(path)? } catch { e => fail .Unreadable(e.kind) }
-    // This doesn't open it, because that can wait for someone at the other end of a pipe.
+    // A folder or a pipe can be opened, too, and would look like a database that keeps changing.
     let about = try { std.sys.Fs.stat(real)? } catch { e => fail .Unreadable(e.kind) }
     if about.kind is .Dir { fail .Unreadable(.IsDir) }
     if !(about.kind is .File) { fail .UnknownDatabase }

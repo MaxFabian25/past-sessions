@@ -1278,7 +1278,6 @@ describe("the database", () => {
     const home = homeOf(story([{ you: "the pool" }]));
     const place = path.join(home, ".t3/userdata/statev2.sqlite");
     fs.mkdirSync(path.dirname(place), { recursive: true });
-    // To open this would wait for someone who writes to it.
     expect(Bun.spawnSync(["mkfifo", place]).exitCode).toBe(0);
     const { stdout, stderr } = run(home, ["said", "pool"]);
     expect(last(stdout)).toBe("1 match in 1 of 1 session.");
