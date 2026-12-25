@@ -56,11 +56,11 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
 }
 
 /// Whether someone has emptied this message of version 1: it has no parts, or a tool in it that ended has neither an output nor
-/// anything that the app always notes beside that.
+/// anything that the app always notes beside that. A failed one never has the field `output`, unless someone wrote it.
 pub fn is_emptied(line: [u8]) -> bool {
     if std.bytes.ends_with(line, "\"parts\":[]}") { return true }
-    // This is quick, and rules out most of them.
-    if std.bytes.find(line, 0, line.len(), "\"output\":\"\"") == line.len() { return false }
+    // This is quick, and rules out those without a tool.
+    if std.bytes.find(line, 0, line.len(), "\"completed\"") == line.len() && std.bytes.find(line, 0, line.len(), "\"output\"") == line.len() { return false }
     (try has_emptied(std.json.Cursor.new(line))).ok() ?? false
 }
 
@@ -68,9 +68,14 @@ fn has_emptied(top: std.json.Cursor) -> bool fails { std.json.Bad } {
     let out = false
     let parts = past.json.field(top, "parts")? ?? return false
     past.json.each(parts) { p =>
-        if past.json.field(p, "state")? is .Some(state) && past.json.field(state, "output")? is .Some(output) && past.json.text(output)?.is_empty() {
+        if past.json.field(p, "state")? is .Some(state) {
             let notes = past.json.field(state, "metadata")? ?? std.json.Cursor.new("{}")
-            if notes.kind()? == .Object && notes.next_field()? is .None { out = true }
+            if notes.kind()? == .Object && notes.next_field()? is .None {
+                match past.json.field(state, "output")? {
+                    .Some(output) => if past.json.text(output)?.is_empty() { out = true },
+                    .None => if past.json.text_in(state, "status")? == "completed" { out = true },
+                }
+            }
         }
     }?
     out

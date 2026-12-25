@@ -159,7 +159,7 @@ Version 2 goes through the sessions of version 1 when it starts, from the last I
 
 **A message that only version 1 has** counts when one of these is true. Otherwise someone took it back in version 2, which always deletes one message and all that come after it.
 
-- Version 1 wrote it after the takeover began. Then someone went on with version 1, or brought the session from another computer with `opencode import`. Such messages keep their old times, and `time_updated` has the time of the import.
+- Version 1 wrote it after the takeover began. Then someone went on with version 1, or brought the session from another computer with `opencode import`. Such messages keep their old times, and `time_updated` has the time of the import. That alone isn't enough, because an answer that was still going on at the takeover has a new `time_updated`, too. So the first part of the message has to be new as well.
 - Version 2 still has a message that comes after it.
 - It has no `agent`, and neither has any other one between it and the last message that version 2 still has.
 
@@ -173,6 +173,6 @@ Version 2 goes through the sessions of version 1 when it starts, from the last I
 - The last messages of a session are missing when they do have an `agent` and version 2 couldn't read them for another reason. The rows don't tell them from messages that someone took back. No version wrote such messages in the recordings.
 - Sessions from before version 0.6 never came into a database, and version 1.2.0 took the later files of 2025 over, but 1.19.6 doesn't do that any more.
 
-**Someone can make the database smaller by hand,** because it has everything twice after the takeover. When a message has no parts any more, or a tool in it that ended has neither an output nor anything in `metadata`, `past` reads version 2's row in place of the old one. [A public script](https://github.com/Dhurzo/Opencode-Database-Purge-Scripts) empties the results of tools in that way.
+**Someone can make the database smaller by hand,** because it has everything twice after the takeover. When a message has no parts any more, or a tool in it that ended has neither an output nor anything in `metadata`, whether these are empty or missing, `past` reads version 2's row in place of the old one. [A public script](https://github.com/Dhurzo/Opencode-Database-Purge-Scripts) empties the results of tools in that way.
 
 **When the old rows are gone,** `past` has only what version 2 wrote. The messages without `agent` are lost then. Of a cleared result, `metadata.output` still has up to 30,000 letters, the first ones from 1.2.0 and the last ones from 1.19.6. When that is missing too, `past` says how many commands OpenCode has cleared. Version 2.6.7 never deletes the old rows itself.

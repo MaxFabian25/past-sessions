@@ -144,15 +144,38 @@ fn last_change(mut d: past.sqlite.Database, files: past.sqlite.Files, id: str, s
         let t = table(d, name, ["time_updated"])?
         let (root, ordered) = index(d, name, ["session_id"], order_of(t))?
         let all = d.entries(files, root, [id.clone()])?
-        let at = places(t, ["time_updated", "time_created"])
+        let at = places(t, ["time_updated", "time_created", "id"])
         // Without an index in their order, any of them can be the last.
         for k in if ordered && !deleted { all.len().saturating_sub(1) } else { 0 }..all.len() {
             if !(d.find(files, t.root, all[k].row, "")? is .Yes) { continue }
             let changed = d.whole(at[0])
-            if !first || std.num.max(changed, d.whole(at[1])) >= since { out = std.num.max(out, changed) }
+            let (created, own) = (d.whole(at[1]), d.word(at[2]))
+            if !first || written(mut d, files, own, created, changed, since)? >= since { out = std.num.max(out, changed) }
         }
     }
     out
+}
+
+/// When version 1 wrote the message `id`, as far as that tells whether it is newer than `since`. Someone can import a
+/// message, and then only `updated` and its parts are new. When its answer was still going on at `since`, `updated` is new
+/// too, but the first part is older.
+fn written(mut d: past.sqlite.Database, files: past.sqlite.Files, id: str, created: i64, updated: i64, since: i64) -> i64 needs { std.sys.Fs } fails { past.reader.Problem } {
+    if created >= since || updated < since || !d.tables.contains("part") { return created }
+    let t = table(d, "part", ["id", "message_id", "time_created"])?
+    let at = places(t, ["id", "time_created"])
+    let (root, ordered) = index(d, "part", ["message_id"], "id")?
+    let all = d.entries(files, root, [id.clone()])?
+    let (first, made) = ("", created)
+    for k in 0..if ordered { std.num.min(all.len(), 1) } else { all.len() } {
+        // The data comes last in a row, and nothing of it is needed.
+        if !(d.find(files, t.root, all[k].row, "\"type\":")? is .Yes) { continue }
+        let part = d.word(at[0])
+        if first.is_empty() || part < first {
+            first = part
+            made = d.whole(at[1])
+        }
+    }
+    if made >= since { updated } else { created }
 }
 
 /// A message in its place in the session: the version of its table, and what orders it there.
@@ -283,7 +306,9 @@ fn of_version(mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.
         if (order != "seq" || !ordered) && d.find(files, t.root, e.row, "")? is .Yes {
             p.order = d.whole(at[1])
             p.id = d.word(at[0])
-            p.written = std.num.max(p.order, d.whole(at[2]))
+            p.written = p.order
+            let updated = d.whole(at[2])
+            if first { p.written = written(mut d, files, p.id, p.order, updated, file.since)? }
         }
         out.push(p)
     }

@@ -1089,9 +1089,10 @@ function laterEnd(
 /**
  * The rows of a session's messages in their order: those of version 2, and those that only version 1 has. When version 2
  * has a message from version 1, its old row says what it was, unless someone has emptied that. A message is new when it was
- * written there after the takeover, also when someone brought it from another computer. Of the older ones that it lacks, those without an `agent`
- * were never in it, and neither was any that comes before one that it has. From the first other one on, someone took
- * them back. When someone deleted the session, only the new ones are left of it.
+ * written there after the takeover, also when someone brought it from another computer. Then its first part is new, too,
+ * unlike that of an answer that was still going on. Of the older ones that it lacks, those without an `agent` were never in
+ * it, and neither was any that comes before one that it has. From the first other one on, someone took them back. When
+ * someone deleted the session, only the new ones are left of it.
  */
 function messagesOf(
   db: Database,
@@ -1113,8 +1114,18 @@ function messagesOf(
   if (!hasTable(db, "message")) return out;
   const known = new Set(out.map(({ row }) => row.get("id").text));
   const time = (row: Any) => row.get("time_created").number ?? 0;
-  const isNew = (row: Any) =>
-    time(row) >= since || (row.get("time_updated").number ?? 0) >= since;
+  const isNew = (row: Any) => {
+    if (time(row) >= since) return true;
+    if ((row.get("time_updated").number ?? 0) < since) return false;
+    const [first] = !hasTable(db, "part")
+      ? []
+      : select(
+          db,
+          "SELECT * FROM part WHERE message_id = ? ORDER BY id LIMIT 1",
+          row.get("id").text,
+        );
+    return first !== undefined && time(first) >= since;
+  };
   const olds = select(
     db,
     "SELECT * FROM message WHERE session_id = ? ORDER BY time_created, id",
@@ -1142,7 +1153,7 @@ function messagesOf(
   });
 }
 
-/** Whether someone has deleted the parts of this message of version 1, or what a tool in it printed and noted. */
+/** Whether someone has deleted the parts of this message of version 1, or what a finished tool in it printed and noted. */
 function isEmptied(db: Database, row: Any): boolean {
   const parts = partsOf(db, row.get("id").text).map((text) => parsed(text));
   return (
@@ -1150,7 +1161,9 @@ function isEmptied(db: Database, row: Any): boolean {
     parts.some((part) => {
       const state = part.get("state");
       return (
-        state.get("output").value === "" &&
+        (state.get("output").value === "" ||
+          (state.get("output").value === undefined &&
+            state.get("status").text === "completed")) &&
         Object.keys(state.get("metadata").value ?? {}).length === 0
       );
     })

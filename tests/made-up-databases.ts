@@ -157,6 +157,8 @@ interface Row {
   readonly parts?: ReadonlyArray<Json>;
   /** For version 1: when it was written there, if that was later. */
   readonly written?: number;
+  /** It was only ended then. Its parts are older, apart from the last one of several. */
+  readonly isEnded?: boolean;
 }
 
 const wrong = (error: Json, input: Json, metadata?: Json): Json => ({
@@ -957,7 +959,11 @@ function putFirst(
         id: `prt_${story.id.slice(4)}${String(i).padStart(6, "0")}${String(k).padStart(3, "0")}`,
         message_id: id,
         session_id: story.id,
-        ...times,
+        time_created:
+          row.isEnded === true && (k === 0 || k < (row.parts ?? []).length - 1)
+            ? row.at
+            : times.time_updated,
+        time_updated: times.time_updated,
         data: JSON.stringify(part),
       });
   }
@@ -982,9 +988,10 @@ const emptied = (
     ? []
     : parts.map((part) => {
         const { state } = part;
-        return how === "outputs" && typeof state === "object"
-          ? { ...part, state: { ...state, output: "", metadata: {} } }
-          : part;
+        if (how === undefined || typeof state !== "object") return part;
+        const none = how === "fields" ? undefined : "";
+        const notes = how === "fields" ? undefined : {};
+        return { ...part, state: { ...state, output: none, metadata: notes } };
       });
 
 /** What version 2 took over of a session at `taken`, and its own messages. */
@@ -1011,20 +1018,22 @@ function firstAgain(
 ): Array<Row & { readonly id: string }> {
   const name = `msg_${story.id.slice(4)}`;
   const originals = firstRows(story);
+  const ended =
+    story.running === true ? { written: taken + 900, isEnded: true } : {};
+  const olds = all.filter((row) => row.at < taken);
   return [
     // What version 1 wrote. Version 2 has the same in its own form.
-    ...all
-      .filter((row) => row.at < taken)
-      .flatMap(({ id, at }, i) => {
-        const row = originals[i];
-        if (row === undefined) return [];
-        const parts = emptied(row.parts, story.emptied);
-        if (!isSkipped(story, row, i) || typeof row.data === "string")
-          return [{ ...row, id, at, parts }];
-        // That is what it lacks.
-        const { agent: _, ...data } = row.data;
-        return [{ ...row, id, at, data, parts }];
-      }),
+    ...olds.flatMap(({ id, at }, i) => {
+      const old = originals[i];
+      if (old === undefined) return [];
+      const row = { ...old, ...(i >= olds.length - 2 ? ended : {}) };
+      const parts = emptied(row.parts, story.emptied);
+      if (!isSkipped(story, row, i) || typeof row.data === "string")
+        return [{ ...row, id, at, parts }];
+      // That is what it lacks.
+      const { agent: _, ...data } = row.data;
+      return [{ ...row, id, at, data, parts }];
+    }),
     {
       type: "message",
       id: `${name}back`,
@@ -1032,6 +1041,7 @@ function firstAgain(
       at: taken - 400,
       data: { role: "user", agent: "build" },
       parts: [{ type: "text", text: "deploy the pool as before" }],
+      ...ended,
     },
     ...(story.late?.length === 0
       ? []

@@ -703,6 +703,33 @@ describe("OpenCode", () => {
     expect(texts({ deleted: true })).toEqual(["Three pools"]);
   });
 
+  // The recordings have no such session, and don't say when a part was written. So these rows are made by hand, from what
+  // OpenCode 1.19.6 and 2.6.7 do. An odd number of sessions has the index that puts the messages in order.
+  test.each([[[2]], [[2, 3]]])(
+    "what version 1 was still answering when version 2 took it over isn't new, beside %j",
+    (others) => {
+      const steps = [{ you: "One pool" }, { you: "Two pools" }];
+      const more = others.map((n) =>
+        own([{ you: "Another pool" }], { id: ses(n), late: [] }),
+      );
+      const homeFor = (how: Partial<Story>) =>
+        homeOf(own(steps, { late: [], running: true, ...how }), ...more);
+      // Someone took a later message back in version 2, and it ended after the takeover, too.
+      const texts = shown(homeFor({}), ses(1)).map(({ text }) => text);
+      expect(texts).toEqual(["One pool", "Two pools"]);
+      const gone = homeFor({ deleted: true });
+      expect(run(gone, ["show", ses(1)]).stdout).toBe("");
+      expect(run(gone, ["sessions"]).stdout).not.toContain(ses(1).slice(0, 12));
+      // What someone brings into it later is new, and comes between the others.
+      const late = { late: [{ you: "Three pools" }], brought: true };
+      const brought = homeFor({ ...late, deleted: true });
+      expect(shown(brought, ses(1)).map(({ text }) => text)).toEqual([
+        "Three pools",
+      ]);
+      expect(run(brought, ["said", "three", "pools"]).exitCode).toBe(0);
+    },
+  );
+
   test("what someone throws away in the tables of version 1 is still in those of version 2", () => {
     const steps: ReadonlyArray<Step> = [
       { you: "Test the pool" },
@@ -714,8 +741,13 @@ describe("OpenCode", () => {
     const whole = shown(homeOf(own(steps, { late: [] })), ses(1), "--output");
     const failed = { result: "failed", exit: 1, output: "2 fail" };
     expect(whole).toMatchObject([{}, failed, { result: "ok" }, {}, {}]);
-    for (const emptied of ["parts", "outputs"] as const) {
+    for (const emptied of ["parts", "outputs", "fields"] as const) {
       const home = homeOf(own(steps, { late: [], emptied }));
+      expect(shown(home, ses(1), "--output")).toEqual(whole);
+      // Some programs write JSON with a space after each colon.
+      change(home, (db) => {
+        db.run(`UPDATE part SET data = replace(data, '":', '": ')`);
+      });
       expect(shown(home, ses(1), "--output")).toEqual(whole);
     }
     const home = homeOf(own(steps, { late: [] }));

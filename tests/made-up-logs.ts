@@ -139,7 +139,9 @@ export interface Story {
   /** For OpenCode: version 1 has that, or all of the session, from another computer, with its old times. */
   readonly brought?: boolean;
   /** For OpenCode: what someone threw away in the tables of version 1, once version 2 had the session. */
-  readonly emptied?: "parts" | "outputs";
+  readonly emptied?: "parts" | "outputs" | "fields";
+  /** For OpenCode: version 1 was still at the last answers when version 2 took the session over, and ended them after that. */
+  readonly running?: boolean;
   readonly id: string;
   readonly folder: string;
   readonly title?: string;

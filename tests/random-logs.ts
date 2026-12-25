@@ -454,8 +454,14 @@ export function randomLogs(seed: number): Array<LogFile> {
         ...(random() < 0.3 ? { late: steps(random, folder).slice(0, 9) } : {}),
         brought: random() < 0.3,
         ...(random() < 0.3
-          ? { emptied: random() < 0.5 ? "parts" : "outputs" }
+          ? {
+              emptied: picker(random)(
+                ["parts", "outputs", "fields"] as const,
+                "parts",
+              ),
+            }
           : {}),
+        running: random() < 0.3,
         ...(random() < 0.3 ? { early: 1 + Math.floor(random() * 30) } : {}),
       });
       open = own;

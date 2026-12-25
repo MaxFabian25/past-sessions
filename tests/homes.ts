@@ -126,6 +126,11 @@ export function recorded({ tables, rows }: Recorded): LogFile {
             .map(() => "?")
             .join(",")})`,
         ).run(...Object.values(row));
+    // The recordings don't say when version 1 wrote a part. In an import, that is right after its message.
+    if (tables.some((sql) => /^CREATE TABLE [`"]?part\b/.test(sql)))
+      db.run(
+        "UPDATE part SET time_created = (SELECT time_updated FROM message WHERE id = message_id)",
+      );
   })();
   const bytes = db.serialize();
   db.close();
