@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import { cpus, homedir, loadavg } from "node:os";
 import * as path from "node:path";
 import { Console, Effect, Schedule, Schema } from "effect";
-import { antigravityFolders } from "../tests/oracle.ts";
+import { antigravityFolders, OPENCODE } from "../tests/oracle.ts";
 
 const [rounds = "9", word = "deploy"] = process.argv.slice(2);
 const PROGRAM =
@@ -54,9 +54,21 @@ const logs = Effect.try({
       ),
       ...transcripts,
     ];
+    const databases = path.join(homedir(), OPENCODE);
+    const sizeOf = (all: ReadonlyArray<string>) =>
+      all.reduce((sum, file) => sum + fs.statSync(file).size, 0);
     return {
       places: [...roots, ...transcripts],
-      size: files.reduce((sum, file) => sum + fs.statSync(file).size, 0),
+      size: sizeOf(files),
+      // `rg` can't read the text in these.
+      more: sizeOf(
+        fs.existsSync(databases)
+          ? fs
+              .readdirSync(databases)
+              .filter((name) => /^opencode(-.*)?\.db$/.test(name))
+              .map((name) => path.join(databases, name))
+          : [],
+      ),
     };
   },
   catch: (cause) => new NoLogs({ cause }),
@@ -105,9 +117,9 @@ const load = () => (loadavg()[0] ?? 0).toFixed(1);
 
 await Effect.runPromise(
   Effect.gen(function* () {
-    const { places, size } = yield* logs;
+    const { places, size, more } = yield* logs;
     yield* Console.log(
-      `${(size / 1e6).toFixed(0)} MB of logs, ${String(cpus().length)} threads, load ${load()} at the start`,
+      `${(size / 1e6).toFixed(0)} MB of logs, ${(more / 1e6).toFixed(0)} MB of OpenCode's databases that only \`past\` reads, ${String(cpus().length)} threads, load ${load()} at the start`,
     );
     const got = new Map<string, Array<{ ms: number; mb: number }>>();
     // One after the other in each round, so that a busy moment meets all of them. The first round fills the cache.

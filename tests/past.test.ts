@@ -1141,7 +1141,7 @@ describe("what a person sees", () => {
     const { exitCode, stderr } = run(home, ["said", "pool"]);
     expect([exitCode, stderr]).toEqual([
       1,
-      `past: there are no logs in ${home}/.claude, ${home}/.codex, ${home}/.gemini, or ${home}/.t3\n`,
+      `past: there are no logs in ${home}/.claude, ${home}/.codex, ${home}/.gemini, ${home}/.local/share/opencode, or ${home}/.t3\n`,
     ]);
   });
 
@@ -1848,6 +1848,15 @@ test("the examples in the README are what the program prints", () => {
       `${call}\n${run(home, args).stdout.replaceAll(home, "/home/ada")}`,
     ).toBe(`${call}\n${printed}`);
   }
+});
+
+test("the program says the version of the package", () => {
+  const about = fs.readFileSync(
+    path.join(import.meta.dirname, "../package.blood"),
+    "utf8",
+  );
+  const version = /version: "(.+)"/.exec(about)?.[1] ?? "none";
+  expect(run(root, ["--version"]).stdout).toBe(`past ${version}\n`);
 });
 
 test("the second log of a continued Codex session opens by the ID of the first", () => {

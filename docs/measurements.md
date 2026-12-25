@@ -1,6 +1,6 @@
 # Measurements
 
-Every number here comes from a run on 23 or 24 December 2026. The program changed on 24 December, after a review, and the answers, damaged logs, and times were then measured again. Two more reviews led to small changes on the same day, and [the two sections about them](#after-the-second-review) say what was run again for them. Antigravity came after that and has [a section of its own](#with-antigravity). The logs are those of one person who uses these apps for daily work, on three computers. Only counts, times, and sizes were printed.
+Every number here comes from a run on 23, 24, or 25 December 2026. The program changed on 24 December, after a review, and the answers, damaged logs, and times were then measured again. Two more reviews led to small changes on the same day, and [the two sections about them](#after-the-second-review) say what was run again for them. Antigravity came after that, and then OpenCode. They have sections of their own: [with Antigravity](#with-antigravity), measured on 24 and 25 December, and [with OpenCode](#with-opencode), measured on 25 December. The logs are those of one person who uses these apps for daily work, on three computers. Only counts, times, and sizes were printed.
 
 ## Right answers
 

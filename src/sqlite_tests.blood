@@ -1,0 +1,58 @@
+namespace past.sqlite
+
+test "the columns of a table, in the order of a row" {
+    assert columns("CREATE TABLE t (id text PRIMARY KEY, a, b integer DEFAULT (1 + (2)) NOT NULL)") == ["id", "a", "b"]
+    assert columns("CREATE TABLE `t (x` (`a b` text, \"c,d\" numeric(1, 2), [e] text DEFAULT ',)', f)") == ["a b", "c,d", "e", "f"]
+    let rules = "CREATE TABLE t(a,constraint x PRIMARY KEY(a, b), UNIQUE (a), FOREIGN KEY (a) REFERENCES u(b), Check(a > 1), primary_name text)"
+    assert columns(rules) == ["a", "primary_name"]
+    assert columns("CREATE TABLE t") == []
+    assert columns("") == []
+}
+
+test "comments in a table's definition name no column" {
+    assert columns("CREATE TABLE t ( -- the (first, one\n a text, /* b, */ c text, d DEFAULT '-- no', e -- the end\n)") == ["a", "c", "d", "e"]
+    assert columns("CREATE TABLE t (a, /* never closed, b)") == ["a"]
+    assert columns("CREATE TABLE t (a, b -- never closed") == ["a"]
+}
+
+test "a column that no row has isn't counted" {
+    assert columns("CREATE TABLE t (a, b text GENERATED ALWAYS AS (a || 'x') VIRTUAL, c AS (1), d AS (2) STORED, as_e)") == ["a", "d", "as_e"]
+}
+
+test "the columns of an index" {
+    assert columns("CREATE UNIQUE INDEX `i` ON `t` (`a`,`b` DESC) WHERE `c` > 1") == ["a", "b"]
+}
+
+fn number_in(bytes: Vec<u8>, at: u64) -> (u64, u64) { (try varint(bytes, at)).ok() ?? (0, 0) }
+
+test "numbers with a variable length" {
+    assert number_in([0], 0) == (0, 1)
+    assert number_in([0x7f, 0x81, 0x00], 1) == (128, 3)
+    assert number_in([0x82, 0x80, 0x00], 0) == (32768, 3)
+    // The ninth byte counts in full.
+    assert number_in([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], 0) == (std.u64.MAX, 9)
+    // Cut off.
+    assert (try varint([0x81, 0x80], 0)).is_err()
+    assert (try varint([], 0)).is_err()
+}
+
+test "the start of a log counts only with its sums" {
+    let head: Vec<u8> = [0x37, 0x7f, 0x06, 0x82, 0, 0x2d, 0xe2, 0x18, 0, 0, 0x10, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]
+    let sums = Sums { a: 0, b: 0, big: false }
+    sums.add(head)
+    let whole = std.bytes.Bytes.new()
+    whole.push_bytes(head)
+    whole.push_u32_be(sums.a)
+    whole.push_u32_be(sums.b)
+    let bytes = whole.into_vec()
+    assert as_head(bytes.clone()) == bytes
+    let other = bytes.clone()
+    other[20] = 9
+    assert as_head(other).is_empty()
+    let short = bytes.clone()
+    let _ = short.pop()
+    assert as_head(short).is_empty()
+    let size = bytes.clone()
+    size[10] = 0x11
+    assert as_head(size).is_empty()
+}

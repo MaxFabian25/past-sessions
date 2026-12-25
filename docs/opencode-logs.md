@@ -21,12 +21,13 @@ Version 2 copies the sessions of version 1 into its own tables and keeps the old
 
 **The number of a message is its place in the session,** and `past` shows it where a log has the number of a line. When someone takes messages back, the ones after them move up.
 
-The other 40 tables are left out:
+The other 31 tables are left out:
 
 - **`session_inbox`** holds messages that wait until the agent is ready. They become rows of `session_message` then.
 - **`event`** and **`event_sequence`** note changes for other computers, and **`job`** and **`automation`** what the app still has to do. What comes of that is a message.
 - **`instruction_*`** hold what the app tells every agent, and **`blob*`** and **`session_asset`** pictures.
 - **`credential`**, **`env_secret`**, **`account*`**, and **`control_account`** hold keys. `past` never looks at them.
+- **`codemode_repl*`** keep what a program of `execute` had in memory, and **`artifact`** what agents published.
 - The rest are settings, projects, and lists that the app makes from the tables above.
 
 ## Messages
@@ -44,7 +45,7 @@ The other 40 tables are left out:
 
 **Another agent wrote it** when the message is in a session that has a parent, or when its `metadata` has a `sessionOrigin`. Then it is shown as `lead agent`. The first message of a subagent starts with the app's own line `You are a subagent spawned by another session.`, which `past` shows as it is.
 
-**An agent's report to the agent that started it** is found once, in the subagent's session. The parent has a copy in a `synthetic` message, which is left out. The same is true for a message that an agent sends to another session.
+**An agent's report to the agent that started it** is found once, in the subagent's session. The parent has a copy in a `synthetic` message, which is left out. The same is true for a message that an agent sends to another session. When someone has deleted the subagent's session, `past` doesn't find its report, although the copy is still there.
 
 **A session can go on from another one** as a copy of its messages. The ID of a copy ends with `_` and the message's `seq`. `past` leaves the copies out as long as the first session is there, as it does for Claude Code.
 
@@ -63,7 +64,7 @@ A message of version 1 has its `role` in the data, `user` or `assistant`, and ev
 
 ## Tools
 
-A tool and its result are in one place: `state.input`, `state.status`, and `state.metadata`. The name is in `name`, and in `tool` in version 1.
+A tool and its result are in one place: `state.input`, `state.status`, and `state.metadata`. The name is in `name`, and in `tool` in version 1. Its time is when it ran, `time.ran`, or else `time.created`, and in version 1 `state.time.start`.
 
 | Tool                                | Used on the three computers | Argument                         | What `past` makes of it                                                                |
 | ----------------------------------- | --------------------------- | -------------------------------- | -------------------------------------------------------------------------------------- |
@@ -98,6 +99,6 @@ A tool and its result are in one place: `state.input`, `state.status`, and `stat
 
 Any other error means `refused`, because a command that ran always has its exit status, its signal, or the time limit that stopped it. The errors that are left come from you, a rule, a hook, or the app, before the command started. Version 1 has the error as a text. There, `Tool execution aborted` means that the command was stopped, and one that ran too long has a note about that at the end of its output.
 
-**A command that takes longer than its time limit goes on in the background,** and so does one that the agent started that way. When it ends, the app writes a `synthetic` message whose `metadata` has the same `shellID`, with the `exit`, `signal`, or `timeout`, and `state` as `completed`, `error`, or `cancelled`. `past` shows that end beside the command. The output stands in its text, between a first line with the command and a last line with a closing tag. The app adds words of its own about the end, which `past` takes away, as it does with `(no output)`.
+**A command that takes longer than its time limit goes on in the background,** and so does one that the agent started that way. When it ends, the app writes a `synthetic` message whose `metadata` has the same `shellID`, with the `exit`, `signal`, or `timeout`, and `state` as `completed`, `error`, or `cancelled`. `past` shows that end beside the command. The output stands in its text, between a first line with the command and a last line with a closing tag. When the command failed, the last paragraph of that is the app's: it starts with `Exit code: `, `Command timed out `, `Command exited with code `, `Command cancelled`, or `Command was killed`. `past` takes it away, as it does with `(no output)`.
 
 A command of yours has `status` as `exited`, `running`, `timeout`, or `killed`.

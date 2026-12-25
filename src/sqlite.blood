@@ -536,8 +536,36 @@ fn Database.schema(mut db: Database, files: Files) needs { std.sys.Fs } fails { 
 /// Words that start a rule in a `CREATE TABLE`, and not a column.
 const RULES: [str; 5] = ["constraint", "primary", "unique", "check", "foreign"]
 
-/// The names of the columns between the outer parentheses of a `CREATE` statement.
-fn columns(sql: str) -> Vec<str> {
+/// `sql` without its comments, which SQLite keeps.
+fn uncommented(sql: str) -> str {
+    let bytes: [u8] = sql
+    let out = ""
+    let quote: u8 = 0
+    let (from, at): (u64, u64) = (0, 0)
+    while at < bytes.len() {
+        let b = bytes[at]
+        let rest = bytes[at..]
+        if quote != 0 {
+            if b == quote { quote = 0 }
+        } else if b == '\'' || b == '"' || b == '`' { quote = b }
+        else if b == '[' { quote = ']' }
+        else if std.bytes.starts_with(rest, "--") || std.bytes.starts_with(rest, "/*") {
+            let end: str = if b == '-' { "\n" } else { "*/" }
+            out.push_str(sql[from..at])
+            from = std.num.min(std.bytes.find(bytes, at, bytes.len(), end) + end.len(), bytes.len())
+            out.push_str(" ")
+            at = from
+            continue
+        }
+        at += 1
+    }
+    out.push_str(sql[from..])
+    out
+}
+
+/// The names of the columns between the outer parentheses of a `CREATE` statement, as far as a row has them.
+fn columns(statement: str) -> Vec<str> {
+    let sql = uncommented(statement)
     let bytes: [u8] = sql
     let out: Vec<str> = []
     let depth: u64 = 0
@@ -564,9 +592,12 @@ fn columns(sql: str) -> Vec<str> {
     out
 }
 
-/// The name at the start of a column's definition, or empty for a rule.
+/// The name at the start of a column's definition. Empty for a rule, and for a column that SQLite works out when it is
+/// asked for.
 fn name_of(part: str) -> str {
     if part.is_empty() { return "" }
+    let all = std.text.lower(part)
+    if (all.contains(" as (") || all.contains(" as(")) && !all.ends_with(" stored") { return "" }
     let bytes: [u8] = part
     let close: u8 = match bytes[0] { '"' => '"', '`' => '`', '[' => ']', _ => 0 }
     if close != 0 {

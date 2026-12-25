@@ -1,0 +1,58 @@
+# How `past` reads SQLite databases
+
+OpenCode keeps its sessions in a SQLite database, and Antigravity the folder of each session. `past` reads both with a reader of its own, `src/sqlite.blood`. This page says why, and why its answers can be trusted while the app writes to the same database.
+
+## What has to hold
+
+- **Not one byte changes,** also not in the files that SQLite puts beside a database.
+- **The app never waits for `past`.** So `past` takes no lock.
+- **Memory doesn't grow with the size of the database.** OpenCode's had 194 MB on one computer.
+- **What the app has just written is found.** It is in the log, `opencode.db-wal`, and not yet in the database itself.
+- **An answer is never put together from two states of the database.** When `past` can't get a whole one, it says so.
+
+## Why it doesn't use a library
+
+Blood's `bsqlite` was tried first, with Blood 0.0.22 on a Mac and a made-up database of 168 MB:
+
+| What was tried                                       | What happened                                                              |
+| ---------------------------------------------------- | -------------------------------------------------------------------------- |
+| Reading all rows while a log was beside the database | It wrote to the file `-shm`, which the app shares                          |
+| The same, by memory                                  | It stopped at 152 MB with `ResourceLimit`, and with sorted rows at 185 MB  |
+| Reading files that can't be written                  | It stopped with `Busy`                                                     |
+| Building a program with it                           | 72 seconds and 1.2 GB of memory. The program had 4.7 MB in place of 1.7 MB |
+
+The library isn't wrong in this. SQLite's own rules for reading beside a writer need a mark in the file `-shm`, and that is a change. SQLite can also open a database as `immutable`, without any mark. Then it ignores the log, and it can't notice a change.
+
+Reading alone needs a small part of SQLite: pages, trees, and rows. The [file format](https://www.sqlite.org/fileformat.html) is documented and has been the same since 2004. `src/sqlite.blood` has about 580 lines.
+
+## How it reads
+
+1. It opens the database and the log for reading only.
+2. It notes the state: the start of the log, the salts in `-shm`, and the size and time of the database.
+3. It goes through the log and checks the sums of each frame. It keeps a list of which page is where, up to the last commit. What comes after that belongs to a change that isn't finished, or to an older round of the log.
+4. It answers the question. A page comes from the log when it is in the list, and otherwise from the database.
+5. It looks at the state again. If it is no longer the same, the answer is thrown away, and everything starts again.
+
+It tries ten times, with pauses that add up to 0.45 seconds. After that, a note says that the database `changed again and again while past read it`.
+
+A session is read in steps of about 256 KB. Each step has a state of its own, so a long session can have a message that came while it was read. A log file that grows does the same.
+
+## Why the check is enough
+
+A page that `past` reads can change in three ways only:
+
+- **A commit adds frames to the log.** It doesn't change those that are there, so the noted state stays whole.
+- **A checkpoint copies pages from the log into the database.** Those up to the noted commit are in the list, so `past` reads them from the log and doesn't look at the changed place. For later ones, SQLite first writes into `-shm` how far it is going to copy (`nBackfillAttempted`), and only then copies. `past` looks at that number after it has read.
+- **The app starts the log again from its beginning.** Before that, the whole log was copied into the database. The start of the log then has other salts, which `past` compares.
+
+Without a log, or without `-shm`, `past` compares the size and the time of the database. A time can be the same after two quick changes, so it only counts when it is more than 0.1 seconds old. A database without a log also has a journal, `-journal`, while a change isn't finished. As long as one is there, `past` doesn't trust the database.
+
+`tests/databases.test.ts` checks this with a second program that writes to the database all the time. Every change adds two messages that belong together, so half a change would show.
+
+## What it can't read
+
+- **A database after a crash without a log.** When its journal is still there, only the app can take the unfinished change back, and until then `past` can't read it. OpenCode and Antigravity use a log.
+- **Text in UTF-16, tables made with `WITHOUT ROWID`, and rows with negative numbers.** Neither app has them where `past` looks, and there would be a note.
+- **A row of more than 16 MiB.** It gets a note, as a line of a log does.
+
+The list of pages in step 3 takes memory for each page in the log. Apps keep that log small: SQLite copies it into the database after about 1,000 pages.

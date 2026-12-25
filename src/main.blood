@@ -3,7 +3,7 @@ namespace past.main
 
 /// Finds what Claude Code, Codex, Antigravity, and OpenCode said, ran, and changed in your past sessions.
 @derive(cli.Command)
-@cli.Command(name: "past", version: "0.1.0", after_help: """
+@cli.Command(name: "past", version: "0.2.0-dev", after_help: """
 Examples:
   past said "connection pool" queue     both have to be in one message
   past ran deploy --since 7d            deploys of the last seven days
