@@ -179,7 +179,7 @@ fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { st
         }
         above.push(top)
         // To ask for each of them would take long. The app of the thread above says enough about most.
-        if all[k].is_inner() && (top == k || all[top].is_mixed()) { children.push(all[k].id.clone()) }
+        if all[k].is_inner() && (top == k || !all[top].has_one_app()) { children.push(all[k].id.clone()) }
     }
     let made: Map<str, past.threads.Session> = if children.is_empty() { Map.new() } else {
         try { past.threads.subagents(path, children, mut db)? } catch { problem => {
@@ -250,8 +250,8 @@ const CLAUDE: str = "claudeAgent"
 /// How the name of a log starts that a subagent of Claude Code has.
 const AGENT: str = "agent-"
 
-/// Whether sessions of more than one app ran in this thread.
-fn past.threads.Thread.is_mixed(t: past.threads.Thread) -> bool { t.sessions.any { s => s.app != t.sessions[0].app } }
+/// Whether T3 Code names sessions of just one app for this thread.
+fn past.threads.Thread.has_one_app(t: past.threads.Thread) -> bool { !t.sessions.is_empty() && !t.sessions.any { s => s.app != t.sessions[0].app } }
 
 /// Whether each session of this thread has a log, as T3 Code names it now.
 fn past.threads.Thread.is_whole(t: past.threads.Thread, logs: Map<str, Vec<u64>>) -> bool {

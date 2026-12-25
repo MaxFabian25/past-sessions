@@ -77,8 +77,9 @@ fn all_in(mut d: past.sqlite.Database, files: past.sqlite.Files, logs: Map<str, 
         if order.lookup(r.word(in_a[1])) is .Some(k) { out[k].ran(r.word(in_a[0]), r.word(in_a[2]), attempt(r.text(in_a[3]))?, logs) }
     }?
     for k in 0..out.len() {
+        if !out[k].imported { continue }
         let from = out[k].source()
-        if out[k].imported && !from.is_empty() && !out[k].sessions.any({ s => s.id == from }) && !out[k].older.contains(from) { out[k].older.push(from) }
+        out[k].older.push(from)
     }
     out
 }
@@ -125,7 +126,6 @@ pub fn entry(path: str, item: str, mut db: past.sqlite.Database) -> Option<Vec<u
 fn entry_in(mut d: past.sqlite.Database, files: past.sqlite.Files, item: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { past.reader.Problem } {
     let name = "${TABLES}turn_items"
     d.spent = 0
-    if d.tables.is_empty() { return .None }
     let t = past.database.table(d, name, ["turn_item_id", "payload_json"])?
     let at = past.database.places(t, ["payload_json"])
     let (root, _) = past.database.index(d, name, ["turn_item_id"], "")?
@@ -138,7 +138,7 @@ pub fn follow(path: str, mut log: past.entry.Log, mut db: past.sqlite.Database) 
     let out: Vec<past.entry.Pointer> = []
     let all = std.mem.replace(mut log.pointers, [])
     for p in move all {
-        let line: Option<Vec<u8>> = if path.is_empty() || p.item.is_empty() { .None } else { (try entry(path, p.item, mut db)).ok() ?? .None }
+        let line: Option<Vec<u8>> = (try entry(path, p.item, mut db)).ok() ?? .None
         let there = match line { .Some(bytes) => (try past.t3.pointed(bytes, p, mut log)).is_ok(), .None => false }
         if !there { out.push(p) }
     }
