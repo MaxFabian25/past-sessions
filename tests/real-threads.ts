@@ -14,7 +14,7 @@ import * as path from "node:path";
 import { Clock, Console, DateTime, Effect, Random } from "effect";
 import { argumentsOf, foundIn, run, typedOf } from "./compare.ts";
 import { answer, keyOf, readThreads } from "./oracle.ts";
-import type { Question, Thread } from "./oracle.ts";
+import type { Listed, Question, Thread } from "./oracle.ts";
 
 const QUESTIONS: ReadonlyArray<Question> = [
   { said: ["the"] },
@@ -52,7 +52,12 @@ function lacking(from: ReadonlyArray<Match>, other: ReadonlyArray<Match>) {
 }
 
 /** What the reader finds in the settled threads below each folder, for each question. */
-function read(home: string, folders: ReadonlyArray<string>, before: string) {
+function read(
+  home: string,
+  folders: ReadonlyArray<string>,
+  before: string,
+  listed: Listed,
+) {
   const found = folders.map(() => QUESTIONS.map((): Array<Match> => []));
   const settled = new Set<string>();
   /** The folders with a thread that changes just now. */
@@ -79,6 +84,7 @@ function read(home: string, folders: ReadonlyArray<string>, before: string) {
                 time: match.time,
               });
     },
+    listed,
   );
   return { found, settled, busy, threads };
 }
@@ -175,6 +181,7 @@ const program = Effect.gen(function* () {
   const compared = new Set<string>();
   const seen = new Set<string>();
   const all: Array<Thread> = [];
+  const listed: Listed = {};
   readThreads(
     home,
     (thread) => {
@@ -182,6 +189,7 @@ const program = Effect.gen(function* () {
       return false;
     },
     () => undefined,
+    listed,
   );
   yield* Console.log(
     `${String(all.length)} threads that no log has, in ${String(new Set(all.map((t) => t.folder)).size)} folders`,
@@ -201,7 +209,7 @@ const program = Effect.gen(function* () {
     const before = DateTime.formatIso(
       DateTime.subtract(yield* DateTime.now, { minutes: 10 }),
     );
-    const left = read(home, [...folders], before);
+    const left = read(home, [...folders], before, listed);
     for (const [f, project] of [...folders].entries())
       for (const [k, question] of QUESTIONS.entries()) {
         if ((yield* Clock.currentTimeMillis) > end + 60_000) break;
@@ -211,8 +219,8 @@ const program = Effect.gen(function* () {
         const without = left.busy.has(project) ? undefined : bare;
         if (differs(home, q, { mine, settled, threads, without }) === 0)
           continue;
-        // T3 Code can have written to one of them, or deleted old steps.
-        const again = read(home, [project], before);
+        // T3 Code can have written to one of them, or deleted old steps. So this lists the threads afresh.
+        const again = read(home, [project], before, {});
         const more = differs(home, q, {
           mine: again.found[0]?.[k] ?? [],
           settled: again.settled,

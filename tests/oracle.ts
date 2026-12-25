@@ -1906,6 +1906,11 @@ function scriptIn(line: string): string {
   return out;
 }
 
+/** The threads of a database, kept for the next time, because a real one takes long to list. */
+export interface Listed {
+  threads?: Map<string, Thread>;
+}
+
 /**
  * The database of T3 Code, and which threads of it no log has. The test homes have a small one, which is copied like the
  * others. A real one can have many gigabytes and is never copied: `isThere` lets SQLite read it where it is, as one more
@@ -1919,6 +1924,7 @@ function threadsOf(
   ) => void,
   f: (session: Session) => void,
   wanted: (thread: Thread) => boolean = () => true,
+  listed: Listed = {},
 ): void {
   const file = path.join(home, ".t3/userdata/statev2.sqlite");
   if (!fs.existsSync(file)) {
@@ -1926,7 +1932,7 @@ function threadsOf(
     return;
   }
   const work = (db: Database) => {
-    const threads = threadsIn(db);
+    const threads = (listed.threads ??= threadsIn(db));
     const byId = new Map<string, string>();
     for (const { id, agent, sessions } of threads.values()) {
       for (const s of sessions)
@@ -2018,6 +2024,7 @@ export function readThreads(
   home: string,
   wanted: (thread: Thread) => boolean,
   f: (session: Session) => void,
+  listed: Listed = {},
 ): Map<string, string> {
   const out = new Map<string, string>();
   const read = (
@@ -2052,7 +2059,7 @@ export function readThreads(
           for (const { id, above } of opencodeIn(db)) add(id, above);
         });
   };
-  threadsOf(home, true, read, f, wanted);
+  threadsOf(home, true, read, f, wanted, listed);
   return out;
 }
 
