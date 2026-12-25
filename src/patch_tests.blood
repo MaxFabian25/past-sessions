@@ -2,7 +2,7 @@ namespace past.patch
 
 fn told(patch: str) -> Vec<str> {
     let out: Vec<str> = []
-    for c in changes(patch) { out.push("${std.text.show(c.how)} ${c.file}") }
+    for (file, how) in by_file(changes(patch)) { out.push("${std.text.show(how)} $file") }
     out
 }
 
@@ -15,6 +15,14 @@ test "a patch that changes a patch" {
     // These are lines of the file, because each has a space, a plus or a minus before it.
     let lines = " *** Add File: no.ts\n-*** Delete File: no.ts\n+*** Update File: no.ts\n *** Move to: no.ts"
     assert told("*** Update File: notes.md\n@@\n$lines\n*** Add File: b.ts\n+x") == ["How.Changed notes.md", "How.Created b.ts"]
+}
+
+test "a name with more spaces before it, or with none" {
+    assert told("*** Update File:   a.ts\n*** Move to:b.ts\n*** Add File:c.ts\n+x\n*** Delete File:  d.ts") == ["How.Changed a.ts", "How.Created b.ts", "How.Created c.ts", "How.Deleted d.ts"]
+}
+
+test "a move to the same place in other words" {
+    assert told("*** Update File: a.ts\n*** Move to: ./a.ts\n*** Update File: ././b.ts\n*** Move to: b.ts\n*** Update File: c.ts\n*** Move to: ./src/c.ts") == ["How.Changed a.ts", "How.Changed ././b.ts", "How.Changed c.ts", "How.Created ./src/c.ts"]
 }
 
 test "spaces around a header, and the ends of lines from Windows" {

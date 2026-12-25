@@ -17,12 +17,15 @@ T3 Code starts Antigravity with `GEMINI_HOME` set to a folder of its own for eac
 | `brain/ID/.system_generated/logs/transcript_full.jsonl` | Everything that was said, ran, or changed      |
 | `annotations/ID.pbtxt`                                  | The title, as `title:"…"`                      |
 | `brain/ID/.system_generated/subagents/CHILD.json`       | That session `ID` started the subagent `CHILD` |
+| `conversation_summaries.db`                             | The folder of each session                     |
+
+That last file is a SQLite database, and [sqlite.md](sqlite.md) says how `past` reads it. Its table `conversation_summaries` has the folder in `workspace_uris`, as a list such as `["file:///home/ada/payments-api"]`. All but one of the 3,217 sessions on three computers were in it, and each of those had one folder. `--project` leaves out a session whose folder isn't known.
 
 These are left out:
 
 - **`transcript.jsonl`** has the same lines as `transcript_full.jsonl`, with long values cut and the arguments of tools as text.
 - **`steps/N/output.txt`** and **`tasks/task-N.log`** hold the whole of a long output, which the log shortens in the middle.
-- **The databases** `conversation_summaries.db` and `conversations/ID.db` are the only place that names the folder of a session. `past` doesn't read them yet.
+- **`conversations/ID.db`** is a database for each session. It has the same steps as the log, in a binary form that nothing describes, and the same folder as `conversation_summaries.db`.
 
 ## Records
 
@@ -50,6 +53,9 @@ T3 Code puts its own instructions for the agent into the person's first message,
 - One whose sender is `ID/task-7` tells about a command that was left running, as the next section says.
 
 **Agents write to each other with the tool `send_message`.** That is how a subagent reports what it found. `past` finds such a message in the log of the agent that sent it. The one that receives it has a copy in a `SYSTEM_MESSAGE`, which is left out, so a report is found once, in the subagent's log. Only what an agent sends to a subagent of its own is found in both logs: as `agent` in its own, and as `lead agent` in the subagent's.
+
+- **`past` shows a message that couldn't be sent like the others,** because the agent said it all the same. The log has the error in the result of `send_message`.
+- **When a subagent's log is gone, its report isn't found,** although the other agent still has the copy. None of the 177 subagents on the three computers had lost its log.
 
 ## Tools
 

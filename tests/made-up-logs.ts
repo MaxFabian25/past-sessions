@@ -1,6 +1,7 @@
 /**
  * Made-up agent logs in the formats of Claude Code, Codex and Antigravity. Nothing here comes from a real session: the shapes were
- * read from the apps' own files, and every word was written for these tests.
+ * read from the apps' own files, and every word was written for these tests. `made-up-databases.ts` has OpenCode, and
+ * `filesOf` there gives the files of any session.
  */
 import { zstdCompressSync } from "node:zlib";
 
@@ -49,7 +50,7 @@ export type Step =
       readonly renamed?: string;
       readonly fails?: boolean;
     }
-  /** `adds`: Antigravity adds to a file that is there. */
+  /** `adds`: Antigravity adds to a file that is there, and OpenCode replaces one. */
   | { readonly writes: string; readonly to?: string; readonly adds?: boolean }
   | { readonly deletes: string }
   | { readonly reads: string; readonly prints?: string }
@@ -57,7 +58,7 @@ export type Step =
   | { readonly views: string; readonly fails?: boolean }
   /** The next steps happen in this folder. */
   | { readonly goes: string }
-  /** Antigravity: a message to another agent, and one from another agent. The other apps leave these out here. */
+  /** Antigravity and OpenCode: a message to another agent, and one from another agent. The other apps leave these out here. */
   | { readonly sends: string; readonly receiver?: string }
   | { readonly hears: string; readonly sender: string }
   /** A line that is put in the file as it is. */
@@ -80,11 +81,29 @@ export const VERSIONS = [
 export type Version = (typeof VERSIONS)[number];
 
 export interface Story {
-  readonly app: "claude" | "codex" | "antigravity";
+  readonly app: "claude" | "codex" | "antigravity" | "opencode";
   /** For Codex. The newest one when it is absent. */
   readonly version?: Version;
   /** For Antigravity: where the session ran. In the app itself when it is absent. */
   readonly place?: "app" | "cli" | "t3";
+  /** For OpenCode: version 1 wrote it, or version 2 with the parts of a message inside it, or in a table of their own. */
+  readonly written?: "first" | "inside" | "apart";
+  /** For OpenCode: the session that this one goes on from, with copies of its messages. */
+  readonly from?: string;
+  /**
+   * For OpenCode: someone deleted the session, and only the copies of its messages are left. When version 2 had taken it
+   * over, version 1 still has it.
+   */
+  readonly deleted?: boolean;
+  /** For OpenCode: how many messages are left after someone took the others back. Another session can still have copies. */
+  readonly left?: number;
+  /**
+   * For OpenCode: how many messages are from a release of 2025. Version 2 can't read the agent's, nor the person's in the
+   * first half, and skipped them when it took the session over.
+   */
+  readonly early?: number;
+  /** For OpenCode: what version 1 added after version 2 had taken the session over. */
+  readonly late?: ReadonlyArray<Step>;
   readonly id: string;
   readonly folder: string;
   readonly title?: string;
@@ -147,7 +166,7 @@ function refusal(
 }
 
 /** What Codex and Claude Code show as one text. */
-const oneText = (texts: string | ReadonlyArray<string>) =>
+export const oneText = (texts: string | ReadonlyArray<string>) =>
   typeof texts === "string" ? texts : texts.join("\n");
 
 const below = (...texts: ReadonlyArray<string>) =>
@@ -1227,7 +1246,7 @@ function antigravityLines(story: Story): Array<string> {
 }
 
 /** Antigravity's folders for each place where it runs. T3 Code has one for each account. */
-const ANTIGRAVITY = {
+export const ANTIGRAVITY = {
   app: ".gemini/antigravity",
   cli: ".gemini/antigravity-cli",
   t3: `.t3/userdata/providers/antigravity/${"5e".repeat(32)}/antigravity-acp`,
@@ -1299,6 +1318,8 @@ export function pathOf(story: Story): string {
 }
 
 export function render(story: Story): LogFile {
+  if (story.app === "opencode")
+    throw new Error("OpenCode has all sessions in one database");
   const lines = {
     claude: claudeLines,
     codex: codexLines,

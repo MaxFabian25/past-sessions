@@ -2,7 +2,7 @@
 namespace past.reader
 
 /// How much is read or unpacked at a time.
-const STEP: u64 = 256 * 1024
+pub const STEP: u64 = 256 * 1024
 
 /// The longest line that is read. Both apps keep pictures and long outputs in one line. The longest line in 2.9 GB of
 /// real logs had 4.8 million bytes.
@@ -17,12 +17,21 @@ pub enum Problem {
     Unreadable { kind: std.sys.IoKind }
     /// The compressed data is damaged or cut off.
     Damaged
+    /// The database doesn't hold together.
+    BadDatabase
+    /// It isn't a database, or one in a form that this program doesn't know.
+    UnknownDatabase
+    /// The database had changed each time before it was read.
+    Changing
 }
 
 pub fn Problem.message(p: Problem) -> str {
     match p {
         .Unreadable { kind } => kind.message(),
         .Damaged => "its compressed data is damaged",
+        .BadDatabase => "the database is damaged",
+        .UnknownDatabase => "it isn't a database that past knows",
+        .Changing => "it changed again and again while past read it",
     }
 }
 
@@ -32,12 +41,13 @@ pub fn Problem.is_gone(p: Problem) -> bool { p is .Unreadable { kind } && kind i
 /// The memory of one worker. It is used again for each log. The room for the longest line is only claimed here, and
 /// the system hands it out when a line needs it.
 pub struct Room {
-    priv lines: std.bytes.Bytes
+    pub lines: std.bytes.Bytes
     priv packed: std.bytes.Bytes
+    pub database: past.sqlite.Database
 }
 
 pub fn Room.new() -> Room {
-    Room { lines: std.bytes.Bytes.with_capacity(LONGEST + STEP), packed: std.bytes.Bytes.with_capacity(STEP) }
+    Room { lines: std.bytes.Bytes.with_capacity(LONGEST + STEP), packed: std.bytes.Bytes.with_capacity(STEP), database: past.sqlite.Database.new() }
 }
 
 /// What is left of a log.

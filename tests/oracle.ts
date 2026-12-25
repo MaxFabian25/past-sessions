@@ -1,9 +1,12 @@
 /**
  * A second reader of the same logs, to check the program's answers against. It was written from the README, its part for
- * the older logs of Codex from Codex's source, and its part for Antigravity from `docs/antigravity-logs.md`. It is as simple as it can be: it reads whole files, parses every line
- * and looks through all entries.
+ * the older logs of Codex from Codex's source, and its parts for Antigravity and OpenCode from `docs/antigravity-logs.md`
+ * and `docs/opencode-logs.md`. It is as simple as it can be: it reads whole files, parses every line and looks through all
+ * entries. It lets SQLite itself read the databases, in a copy, because opening one can change its files.
  */
+import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { zstdDecompressSync } from "node:zlib";
@@ -70,7 +73,7 @@ const HOW = new Map([
 ]);
 
 /** Any JSON value, with every field allowed. A missing one is another `Any` that holds nothing. */
-class Any {
+export class Any {
   readonly value: unknown;
   constructor(value: unknown) {
     this.value = value;
@@ -116,15 +119,20 @@ interface Row {
 /** The lines that are whole. A line without its end counts too. */
 function rows(bytes: Uint8Array): Array<Row> {
   const out: Array<Row> = [];
-  for (const [i, line] of new TextDecoder()
-    .decode(bytes)
-    .split("\n")
-    .entries()) {
+  // One line at a time, because the text of a whole log can take up more than a gigabyte.
+  for (let line = 1, at = 0; at <= bytes.length; line += 1) {
+    const found = bytes.indexOf(10, at);
+    const end = found < 0 ? bytes.length : found;
+    const text = new TextDecoder("utf-8", { ignoreBOM: line > 1 });
     try {
-      out.push({ line: i + 1, json: new Any(JSON.parse(line)) });
+      out.push({
+        line,
+        json: new Any(JSON.parse(text.decode(bytes.subarray(at, end)))),
+      });
     } catch {
       // Cut off, or not JSON.
     }
+    at = end + 1;
   }
   return out;
 }
@@ -381,10 +389,12 @@ function patched(
   let last = "";
   for (const line of patch.split("\n")) {
     const header =
-      /^( *)\*\*\* (Add|Delete|Update|Move) (?:File|to): (.*)$/.exec(line);
+      /^( *)\*\*\* (Add|Delete|Update|Move) (?:File|to):(.*)$/.exec(line);
     if (header === null || (last === "Update" && header[1] !== "")) continue;
     const [, , kind = "", file = ""] = header;
     if (kind !== "Move") last = kind;
+    // It can be moved to where it is.
+    else if (isSame(file.trim(), out.at(-1)?.file ?? "")) continue;
     out.push({
       file: file.trim(),
       how: { Delete: "deleted", Update: "changed" }[kind] ?? "created",
@@ -661,6 +671,7 @@ function antigravityEnd(
 function antigravity(
   id: string,
   parent: string | undefined,
+  folder: string,
   all: ReadonlyArray<Row>,
 ): Session {
   const messages: Array<Message> = [];
@@ -764,7 +775,638 @@ function antigravity(
         });
     }
   }
-  return { id, folder: "", messages, commands, touches };
+  return { id, folder, messages, commands, touches };
+}
+
+/** Calls `f` with a copy of the database, which has what the app has put into its log, too. */
+function copied<A>(file: string, f: (db: Database) => A): A {
+  const work = fs.mkdtempSync(path.join(tmpdir(), "past-copy-"));
+  const copy = path.join(work, "a.db");
+  try {
+    for (const end of ["", "-wal"])
+      if (fs.existsSync(file + end)) fs.copyFileSync(file + end, copy + end);
+    const db = new Database(copy);
+    try {
+      return f(db);
+    } finally {
+      db.close();
+    }
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+const select = (db: Database, sql: string, ...values: Array<string | number>) =>
+  db
+    .query(sql)
+    .all(...values)
+    .map((row) => new Any(row));
+
+const hasTable = (db: Database, name: string) =>
+  select(db, "SELECT 1 FROM sqlite_schema WHERE name = ?", name).length > 0;
+
+/** The folder of each session of Antigravity, by the session's ID. */
+function foldersOf(list: string): Map<string, string> {
+  if (!fs.existsSync(list)) return new Map();
+  return copied(
+    list,
+    (db) =>
+      new Map(
+        select(db, "SELECT * FROM conversation_summaries").map((row) => {
+          const [first] = parsed(row.get("workspace_uris").text).list;
+          return [
+            row.get("conversation_id").text,
+            pathOf(first?.text ?? ""),
+          ] as const;
+        }),
+      ),
+  );
+}
+
+/** What a command printed, without what OpenCode says in its place or below it. */
+function printedBy(text: string): string {
+  const own = text.replace(
+    /\n\n<((?:shell_|bash_)?metadata)>\n(?:(?!\n\n<\1>\n)[^])*\n<\/\1>$/,
+    "",
+  );
+  return /^\(no output(, exit code 0)?\)$/.test(own) ? "" : own;
+}
+
+/** What a command printed that a release of 2025 ran, without the words that the app put below it then. */
+function printedBefore(about: Any, text: string): string {
+  if (about.get("truncated").value !== undefined) return text;
+  return text
+    .replace(/\n\n\(Command was aborted\)$/, "")
+    .replace(/\n\n\(Command timed out after [^\n]*\)$/, "")
+    .replace(/\n\n\(Output was truncated due to length limit\)$/, "");
+}
+
+/** What the app noted about a call. Before version 2.0 this had another name. */
+const notesOf = (state: Any) =>
+  state.get("metadata").value === undefined
+    ? state.get("structured")
+    : state.get("metadata");
+
+/** What a person wrote when they refused a call. */
+function wordsOf(error: Any): string {
+  const why = error.text || error.get("message").text;
+  const [, words] =
+    /^(?:Error: )?The user rejected permission to use this specific tool call with the following feedback: ([^]*)$/.exec(
+      why,
+    ) ?? [];
+  if (words !== undefined) return words;
+  const isApps =
+    /^Permission denied: | needs approval, and nobody is present to give it$/.test(
+      why,
+    );
+  return error.get("type").text === "permission.rejected" && !isApps ? why : "";
+}
+
+/** What version 2 says that a program did to a file. */
+const HOWS: Readonly<Record<string, string>> = {
+  added: "created",
+  deleted: "deleted",
+};
+
+/** Two names for one place, seen from the same folder. */
+const isSame = (one: string, other: string) =>
+  path.posix.normalize(one) === path.posix.normalize(other);
+
+/** The old name for each part of a patch that renames a file, and an empty text for each other part. */
+const renamed = (patch: string) =>
+  patch
+    .split(/^(?=\*\*\* (?:Add|Delete|Update) File:)/m)
+    .slice(1)
+    .map((part) => {
+      const [, from = "", to] =
+        /^\*\*\* Update File:(.*)\n\*\*\* Move to:(.*)/.exec(part) ?? [];
+      return to === undefined || isSame(from.trim(), to.trim())
+        ? ""
+        : from.trim();
+    });
+
+/** How a command ended that started. */
+function endedAs(
+  about: Any,
+  text: string,
+): Pick<Command, "result" | "exit"> & { readonly shell?: string } {
+  if (about.get("status").text === "running")
+    return { result: "background", shell: about.get("shellID").text };
+  const exit = about.get("exit").number;
+  if (exit !== undefined) return { result: exit === 0 ? "ok" : "failed", exit };
+  const isStopped =
+    about.get("timeout").value === true ||
+    about.get("killed").value === true ||
+    about.get("signal").text !== "" ||
+    /\n(shell|bash) tool terminated com{2,3}and after exceeding timeout|\n\n\(Command timed out after /.test(
+      text,
+    );
+  return { result: isStopped ? "failed" : "ended" };
+}
+
+function toolEnd(state: Any): ReturnType<typeof endedAs> & {
+  readonly output: string;
+} {
+  const about = notesOf(state);
+  const texts = state.get("content").list.map((c) => c.get("text").text);
+  const own = [state.get("output").text, ...texts].find((t) => t !== "") ?? "";
+  // The app's notes still have what it cleared, and what a command has printed that has no end.
+  const text = /^(\[Old tool result content cleared\])?$/.test(own)
+    ? about.get("output").text
+    : own;
+  const error = state.get("error");
+  switch (state.get("status").text) {
+    case "completed": {
+      const end = endedAs(about, text);
+      return {
+        ...end,
+        output:
+          end.shell === undefined ? printedBy(printedBefore(about, text)) : "",
+      };
+    }
+    case "interrupted":
+      return { result: "ended", output: printedBy(text) };
+    case "error": {
+      if (error.value === undefined)
+        return { result: "failed", output: printedBy(text) };
+      // Version 1 was still at it when version 2 took the session over.
+      if (error.get("type").text === "tool.interrupted")
+        return { result: "unknown", output: printedBy(text) };
+      const why = error.text === "" ? error.get("message").text : error.text;
+      if (about.get("interrupted").value === true) {
+        const said = text === "" ? why : text;
+        const notice = about.get("notice").text;
+        const isThere = notice !== "" && said.endsWith(notice);
+        return {
+          result: "ended",
+          output: isThere ? said.slice(0, -notice.length).trimEnd() : said,
+        };
+      }
+      const isStopped =
+        why !== "The user declined this tool call" &&
+        (error.get("type").text === "aborted" ||
+          why === "Tool execution aborted" ||
+          why === "Command cancelled");
+      return {
+        result: isStopped ? "ended" : "refused",
+        output: printedBy(text === "" ? why : text),
+      };
+    }
+    default:
+      return { result: "unknown", output: printedBy(text) };
+  }
+}
+
+/** The end of a command that went on in the background, from the app's message about it. */
+function laterEnd(
+  data: Any,
+  command: string,
+): Pick<Command, "result" | "exit" | "output"> {
+  const about = data.get("metadata");
+  const state = about.get("state").text;
+  const text = data.get("text").text;
+  const head = ` command="${command}">\n`;
+  const from = text.indexOf(head);
+  const inside =
+    from < 0
+      ? ""
+      : text.slice(from + head.length).replace(/(^|\n)<\/[^\n]*$/, "");
+  // The app says where the output ends, and older versions don't.
+  const length = about.get("outputLength").number;
+  // The last paragraph can be the app's.
+  const gap = inside.lastIndexOf("\n\n");
+  const [before, rest] =
+    gap < 0 ? ["", inside] : [inside.slice(0, gap), inside.slice(gap + 2)];
+  const isApps =
+    /^(Exit code: |Command (timed out |exited with code |cancelled|was killed))/.test(
+      rest,
+    );
+  const output = printedBy(
+    length !== undefined
+      ? inside.slice(0, length)
+      : isApps && (gap >= 0 || !rest.includes("\n"))
+        ? before
+        : inside,
+  );
+  if (state === "error" || state === "cancelled")
+    return { result: state === "error" ? "failed" : "ended", output };
+  const { result, exit } = endedAs(about, "");
+  return { result, ...(exit === undefined ? {} : { exit }), output };
+}
+
+/**
+ * The rows of a session's messages in their order: those of version 2, and those that only version 1 has. When version 2
+ * has a message from version 1, its old row says what it was. Of the older ones that it lacks, those without an `agent`
+ * were never in it, and neither was any that comes before one that it has. From the first other one on, someone took
+ * them back. When someone deleted the session, only the new ones are left of it.
+ */
+function messagesOf(
+  db: Database,
+  id: string,
+  since: number,
+  isDeleted: boolean,
+): Array<{ readonly row: Any; readonly isFirst: boolean }> {
+  const [hasSeq] = select(
+    db,
+    "SELECT 1 FROM pragma_table_info('session_message') WHERE name = 'seq'",
+  );
+  const out = !hasTable(db, "session_message")
+    ? []
+    : select(
+        db,
+        `SELECT * FROM session_message WHERE session_id = ? ORDER BY ${hasSeq === undefined ? "time_created, id" : "seq"}`,
+        id,
+      ).map((row) => ({ row, isFirst: false }));
+  if (!hasTable(db, "message")) return out;
+  const known = new Set(out.map(({ row }) => row.get("id").text));
+  const time = (row: Any) => row.get("time_created").number ?? 0;
+  const olds = select(
+    db,
+    "SELECT * FROM message WHERE session_id = ? ORDER BY time_created, id",
+    id,
+  );
+  const isKnown = (row: Any) => known.has(row.get("id").text);
+  const lastKnown = olds.findLastIndex(isKnown);
+  const taken = olds.findIndex(
+    (row, i) =>
+      i > lastKnown &&
+      time(row) < since &&
+      parsed(row.get("data").text).get("agent").text !== "",
+  );
+  for (const [i, row] of olds.entries()) {
+    const isGone = isDeleted || (taken >= 0 && i >= taken);
+    if (isKnown(row) || (time(row) < since && isGone)) continue;
+    // It comes before the first one of version 2 that is newer.
+    const next = out.findIndex((m) => !m.isFirst && time(m.row) > time(row));
+    out.splice(next < 0 ? out.length : next, 0, { row, isFirst: true });
+  }
+  const originals = new Map(olds.map((row) => [row.get("id").text, row]));
+  return out.map((m) => {
+    const row = originals.get(m.row.get("id").text);
+    return row === undefined ? m : { row, isFirst: true };
+  });
+}
+
+/** A session of OpenCode. The number of a message is its place in the session. Messages of version 1 count from `since` on. */
+function opencode(
+  db: Database,
+  about: Any,
+  since: number,
+  isDeleted: boolean,
+  others: ReadonlySet<string>,
+): Session & { readonly changed: number } {
+  const id = about.get("id").text;
+  const origin = about.get("fork_session_id").text;
+  const messages: Array<Message> = [];
+  const commands: Array<Command> = [];
+  const touches: Array<Touch> = [];
+  const isApart = hasTable(db, "session_part");
+  const own = messagesOf(db, id, since, isDeleted);
+  const all = own
+    .map(({ row, isFirst }, i) => {
+      const message = row.get("id").text;
+      const parts = isFirst
+        ? select(
+            db,
+            "SELECT data FROM part WHERE message_id = ? ORDER BY id",
+            message,
+          )
+        : isApart
+          ? select(
+              db,
+              "SELECT data FROM session_part WHERE session_id = ? AND message_id = ? ORDER BY ordinal",
+              id,
+              message,
+            )
+          : [];
+      return {
+        row,
+        isFirst,
+        line: i + 1,
+        parts: parts.map((p) => p.get("data").text),
+      };
+    })
+    // The copies are the first session's, as long as it has the message itself.
+    .filter(
+      ({ row, isFirst }) =>
+        isFirst ||
+        !others.has(origin) ||
+        !row.get("id").text.endsWith(`_${String(row.get("seq").number)}`) ||
+        select(
+          db,
+          "SELECT 1 FROM session_message WHERE session_id = ? AND seq = ? AND time_created = ?",
+          origin,
+          row.get("seq").number ?? 0,
+          row.get("time_created").number ?? 0,
+        ).length === 0,
+    )
+    .flatMap(({ row, isFirst, line, parts }) => {
+      try {
+        const data = new Any(JSON.parse(row.get("data").text || "null"));
+        const kind = isFirst ? data.get("role").text : row.get("type").text;
+        const inside =
+          isFirst || kind === "assistant"
+            ? parts.map((p) => new Any(JSON.parse(p)))
+            : [];
+        const time = new Date(
+          row.get("time_created").number ?? 0,
+        ).toISOString();
+        // A summary of what came before, by version 1.
+        if (isFirst && data.get("summary").value === true) return [];
+        return [{ line, isFirst, kind, data, parts: inside, time }];
+      } catch {
+        // Damaged.
+        return [];
+      }
+    });
+  for (const { line, isFirst, kind, data, parts, time } of all) {
+    const person =
+      about.get("parent_id").text !== "" ||
+      data.get("metadata").get("sessionOrigin").value !== undefined
+        ? "lead agent"
+        : "you";
+    const say = (role: string, text: string, at = time) => {
+      if (text.trim() !== "") messages.push({ line, time: at, role, text });
+    };
+    const run = (command: string, state: Any, at: string) => {
+      const { shell = "", ...end } = toolEnd(state);
+      const later =
+        shell === ""
+          ? undefined
+          : all.find(
+              (m) =>
+                m.line > line &&
+                m.kind === "synthetic" &&
+                m.data.get("metadata").get("shellID").text === shell,
+            );
+      commands.push({
+        line,
+        time: at,
+        command,
+        ...(later === undefined ? end : laterEnd(later.data, command)),
+      });
+    };
+    /** `inside` has what the program did to files, when the call comes from one: only its own list says so. */
+    const tool = (
+      name: string,
+      state: Any,
+      at: string,
+      inside?: Array<{ readonly file: string; readonly how: string }>,
+    ): void => {
+      const input = state.get("input");
+      const notes = notesOf(state);
+      const refusal = wordsOf(state.get("error"));
+      if (refusal !== "") say("you", refusal, at);
+      const touch = (file: string, how: string) => {
+        if (file !== "") touches.push({ line, time: at, file, how });
+      };
+      const command = input.get("command").text;
+      if ((name === "shell" || name === "bash") && command !== "")
+        run(command, state, at);
+      if (name === "question") {
+        for (const q of input.get("questions").list)
+          say(
+            "agent",
+            joined("\n- ", [
+              q.get("question").text,
+              ...q
+                .get("options")
+                .list.map((o) =>
+                  joined(": ", [
+                    o.get("label").text,
+                    o.get("description").text,
+                  ]),
+                ),
+            ]),
+            at,
+          );
+        for (const answer of notes.get("answers").list)
+          say(
+            "you",
+            joined(
+              "\n",
+              answer.list.map((a) => a.text),
+            ),
+            at,
+          );
+      }
+      if (name === "execute") {
+        const rest = notes.get("files").list.map((f) => ({
+          file: f.get("file").text,
+          how: HOWS[f.get("status").text] ?? "changed",
+        }));
+        for (const call of notes.get("toolCalls").list)
+          if (call.get("tool").text !== "execute")
+            tool(call.get("tool").text, call, at, rest);
+        for (const { file, how } of rest) touch(file, how);
+      }
+      if (state.get("status").text !== "completed") return;
+      const renames = renamed(input.get("patchText").text);
+      const files = notes.get("files").list.flatMap((f, i, { length }) => {
+        const [file = ""] = [f.get("file").text, f.get("filePath").text].filter(
+          (t) => t !== "",
+        );
+        const what = f.get("status").text || f.get("type").text;
+        const how = what.startsWith("add")
+          ? "created"
+          : what.startsWith("delete")
+            ? "deleted"
+            : "changed";
+        const before =
+          length === renames.length && f.get("movePath").text === ""
+            ? (renames[i] ?? "")
+            : "";
+        // Version 2 has the new name only. The old one is in the patch.
+        return [
+          { file: before, how: "changed" },
+          { file, how: before === "" ? how : "created" },
+          {
+            file: isSame(file, f.get("movePath").text)
+              ? ""
+              : f.get("movePath").text,
+            how: "created",
+          },
+        ].filter((c) => c.file !== "");
+      });
+      const file = input.get("path").text || input.get("filePath").text;
+      const [only] = files.length === 1 ? files : [];
+      /** What the program did to this file next, taken off its list. */
+      const next = (one: string) => {
+        const i = (inside ?? []).findIndex(
+          (c) =>
+            one.replace(/^\.\//, "") === c.file ||
+            (path.isAbsolute(one) && one.endsWith(`/${c.file}`)),
+        );
+        return i === -1 ? undefined : inside?.splice(i, 1)[0]?.how;
+      };
+      if (name === "read") touch(file, "read");
+      else if (inside !== undefined && (name === "edit" || name === "write"))
+        touch(file, next(file) ?? "changed");
+      else if (name === "edit") touch(file, only?.how ?? "changed");
+      else if (name === "write") {
+        const said = state
+          .get("content")
+          .list.map((c) => c.get("text").text)
+          .find((t) => t !== "");
+        const isThere = notes.get("exists").value ?? said?.startsWith("Wrote ");
+        touch(file, only?.how ?? (isThere === true ? "changed" : "created"));
+      }
+      if (name === "patch" || name === "apply_patch")
+        for (const c of files.length > 0
+          ? files
+          : patched(input.get("patchText").text)) {
+          next(c.file);
+          touch(c.file, c.how);
+        }
+    };
+    if (kind === "user" && isFirst)
+      say(
+        person,
+        joined(
+          "\n\n",
+          parts
+            .filter(
+              (p) =>
+                p.get("type").text === "text" &&
+                p.get("synthetic").value !== true &&
+                p.get("ignored").value !== true,
+            )
+            .map((p) => p.get("text").text),
+        ),
+      );
+    else if (kind === "user")
+      say(
+        person,
+        data
+          .get("text")
+          .text.split("\n\n")
+          // This stands in place of a file that version 1 had with the message.
+          .filter(
+            (p) =>
+              !/^\[Attachment unavailable after migration: .*\)\]$/s.test(p),
+          )
+          .join("\n\n"),
+      );
+    if (kind === "shell" && data.get("command").text !== "") {
+      const exit = data.get("exit").number;
+      const status = data.get("status").text;
+      commands.push({
+        line,
+        time,
+        command: data.get("command").text,
+        ...(exit === undefined
+          ? {
+              result:
+                { running: "unknown", timeout: "failed" }[status] ?? "ended",
+            }
+          : { result: exit === 0 ? "ok" : "failed", exit }),
+        output:
+          data.get("output").text || data.get("output").get("output").text,
+      });
+    }
+    if (kind !== "assistant") continue;
+    for (const part of [
+      ...parts,
+      ...(isFirst ? [] : data.get("content").list),
+    ]) {
+      if (
+        part.get("type").text === "text" &&
+        part.get("synthetic").value !== true &&
+        part.get("ignored").value !== true
+      )
+        say("agent", part.get("text").text);
+      if (part.get("type").text !== "tool") continue;
+      const state = part.get("state");
+      const ms =
+        state.get("time").get("start").number ??
+        part.get("time").get("ran").number ??
+        part.get("time").get("created").number;
+      if (state.get("input").fields.length > 0)
+        tool(
+          part.get("name").text || part.get("tool").text,
+          state,
+          ms === undefined ? time : new Date(ms).toISOString(),
+        );
+    }
+  }
+  return {
+    id,
+    folder: about.get("directory").text,
+    messages,
+    commands,
+    touches,
+    changed: Math.max(
+      ...[about, ...own.map(({ row }) => row)].map(
+        (row) => row.get("time_updated").number ?? 0,
+      ),
+    ),
+  };
+}
+
+type Kept = ReturnType<typeof opencode> & { readonly since: number };
+
+/** The sessions of a database of OpenCode. One that is in the tables of both versions counts once. */
+function opencodeIn(db: Database): Array<Kept> {
+  // When version 2 began to take the sessions of version 1 over.
+  const [start] = hasTable(db, "kv")
+    ? select(db, "SELECT * FROM kv WHERE key = 'migration.v1-v2'")
+    : [];
+  const since = start?.get("time_created").number ?? 0;
+  const state = parsed(start?.get("value").text ?? "");
+  /** Whether version 2 has taken this session over. It begins with the last ID. */
+  const isTaken = (id: string) =>
+    state.get("phase").text === "completed" ||
+    (state.get("cursor").text !== "" && id >= state.get("cursor").text);
+  const news = hasTable(db, "session_v2")
+    ? select(db, "SELECT * FROM session_v2")
+    : [];
+  const ids = new Set(news.map((row) => row.get("id").text));
+  const olds = (
+    hasTable(db, "session") ? select(db, "SELECT * FROM session") : []
+  )
+    .filter((row) => !ids.has(row.get("id").text))
+    .map((row) => ({
+      row,
+      // Someone deleted it in version 2, and version 1 can have gone on with it.
+      isDeleted:
+        (row.get("time_created").number ?? 0) < since &&
+        isTaken(row.get("id").text),
+    }))
+    .filter(
+      ({ row, isDeleted }) =>
+        !isDeleted ||
+        messagesOf(db, row.get("id").text, since, true).length > 0,
+    );
+  for (const { row } of olds) ids.add(row.get("id").text);
+  return [
+    ...news.map((row) => ({ ...opencode(db, row, since, false, ids), since })),
+    ...olds.map(({ row, isDeleted }) => {
+      const from = isDeleted ? since : 0;
+      return { ...opencode(db, row, from, isDeleted, ids), since: from };
+    }),
+  ];
+}
+
+/** The sessions of all databases. Version 2 took those of its beta over from another database, which is still there. */
+function opencodes(folder: string): Array<Kept> {
+  if (!fs.existsSync(folder)) return [];
+  const all = fs
+    .readdirSync(folder)
+    .filter((name) => /^opencode(-.*)?\.db$/.test(name))
+    .toSorted()
+    .toReversed()
+    .flatMap((name) => copied(path.join(folder, name), opencodeIn));
+  return all.filter((session, i) => {
+    const same = all.filter((other) => other.id === session.id);
+    const newest = Math.max(...same.map((other) => other.changed));
+    const first = same.find((other) => other.changed === newest);
+    if (first === undefined || all.indexOf(first) === i) return true;
+    // An older one only counts when it went on after that.
+    return (
+      session.changed !== newest &&
+      session.changed > Math.max(session.since, first.since)
+    );
+  });
 }
 
 const STATUS = new Map([
@@ -877,6 +1519,7 @@ export function readEach(home: string, f: (session: Session) => void): void {
     const brain = path.join(folder, "brain");
     if (!fs.existsSync(brain)) continue;
     const ids = fs.readdirSync(brain);
+    const places = foldersOf(path.join(folder, "conversation_summaries.db"));
     const inside = (id: string, name: string) =>
       path.join(brain, id, ".system_generated", name);
     const parents = new Map(
@@ -891,10 +1534,21 @@ export function readEach(home: string, f: (session: Session) => void): void {
     for (const id of ids) {
       const file = inside(id, "logs/transcript_full.jsonl");
       if (fs.existsSync(file))
-        f(antigravity(id, parents.get(id), rows(fs.readFileSync(file))));
+        f(
+          antigravity(
+            id,
+            parents.get(id),
+            places.get(id) ?? "",
+            rows(fs.readFileSync(file)),
+          ),
+        );
     }
   }
+  for (const session of opencodes(path.join(home, OPENCODE))) f(session);
 }
+
+/** Where OpenCode keeps its databases. */
+export const OPENCODE = ".local/share/opencode";
 
 /** Where Antigravity keeps its sessions: its own folders, and one for each account in T3 Code. */
 export function antigravityFolders(home: string): Array<string> {

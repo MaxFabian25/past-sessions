@@ -1,4 +1,5 @@
 /** Made-up logs with random content, to compare the program with the simple reader in `oracle.ts`. */
+import { databasesOf } from "./made-up-databases.ts";
 import { besides, render, VERSIONS } from "./made-up-logs.ts";
 import type { LogFile, Step, Story } from "./made-up-logs.ts";
 import type { Question, Session } from "./oracle.ts";
@@ -304,6 +305,15 @@ function steps(random: () => number, folder: string): Array<Step> {
           '{"step_index":"7","type":"GENERIC","status":"DONE","content":"A1: deploy\\nA2: pool"}',
           '{"step_index":9000,"type":"SYSTEM_MESSAGE","content":"\\n[Message] sender=x/task-1 priority=LOW content=Task id deploy"}',
           '{"step_index":9001,"type":"USER_INPUT","content":"<USER_REQUEST>\\ndeploy"}',
+          '{"type":"assistant","content":[{"type":"brand_new","text":"deploy"},{"type":"text","text":"pool"},7,null,{"type":"tool","name":"shell"},{"type":"tool","name":"shell","state":{"status":"completed","input":"deploy"}},{"type":"tool","name":"shell","state":{"input":{"command":"deploy"},"metadata":[1]}}]}',
+          '{"type":"assistant","content":{"type":"text","text":"deploy"}}',
+          '{"type":"assistant","content":[{"type":"tool","name":"execute","state":{"status":"completed","input":{"code":"a"},"metadata":{"toolCalls":[{"tool":"shell","input":{"command":"deploy"}},{"tool":"execute"},7,{"tool":"bash","status":"error","input":{"command":"pool"}}]}}}]}',
+          '{"type":"synthetic","text":"deploy","metadata":{"source":"shell","shellID":"sh_1","state":"completed","exit":4}}',
+          '{"type":"shell","command":"deploy","status":"killed","output":"pool"}',
+          '{"type":"shell","command":"deploy","status":"exited","exit":"3"}',
+          '{"type":"user","text":["deploy"],"metadata":{"sessionOrigin":null}}',
+          '{"role":"user","text":"deploy"}',
+          '{"role":"assistant","parts":[{"type":"text","text":"deploy"}]}',
         ],
         "",
       ),
@@ -318,12 +328,22 @@ export function randomLogs(seed: number): Array<LogFile> {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   let last = "";
-  /** The last session of Antigravity that no other one started. */
+  /** The last session of Antigravity that no other one started, and the last one of OpenCode. */
   let lead: Story | undefined;
+  let open: Story | undefined;
+  /** The sessions that databases know. */
+  const known: Array<Story> = [];
   const count = 4 + Math.floor(random() * 10);
   for (let i = 0; i < count; i++) {
     const kind = random();
-    const app = kind < 0.35 ? "claude" : kind < 0.7 ? "codex" : "antigravity";
+    const app =
+      kind < 0.25
+        ? "claude"
+        : kind < 0.5
+          ? "codex"
+          : kind < 0.75
+            ? "antigravity"
+            : "opencode";
     const version = picker(random)(VERSIONS, "0.180");
     const folder = FOLDERS[Math.floor(random() * FOLDERS.length)] ?? "/";
     const id = `${hex(random, 8)}-${hex(random, 4)}-4${hex(random, 3)}-8${hex(random, 3)}-${hex(random, 12)}`;
@@ -346,6 +366,34 @@ export function randomLogs(seed: number): Array<LogFile> {
       archived: random() < 0.2,
       steps: steps(random, folder),
     };
+    if (app === "opencode") {
+      const isCopy =
+        open !== undefined && open.written !== "first" && random() < 0.4;
+      const { parent: _, ...rest } = story;
+      const own: Story = {
+        ...rest,
+        id: `ses_${hex(random, 25 + (i % 2))}`,
+        written: picker(random)(["first", "inside", "apart"] as const, "apart"),
+        ...(open !== undefined && random() < 0.25 ? { parent: open.id } : {}),
+        // It starts a day after the one that it goes on from.
+        ...(isCopy && open !== undefined
+          ? {
+              from: open.id,
+              start: new Date(
+                Date.parse(open.start) + 86_400_000,
+              ).toISOString(),
+            }
+          : {}),
+        deleted: random() < 0.15,
+        ...(random() < 0.3 ? { left: 2 + Math.floor(random() * 8) } : {}),
+        ...(random() < 0.3 ? { late: steps(random, folder).slice(0, 9) } : {}),
+        ...(random() < 0.3 ? { early: 1 + Math.floor(random() * 30) } : {}),
+      };
+      open = own;
+      known.push(own);
+      continue;
+    }
+    if (app === "antigravity" && random() < 0.8) known.push(story);
     const plain = render(story);
     let lines = decoder
       .decode(plain.bytes)
@@ -377,7 +425,11 @@ export function randomLogs(seed: number): Array<LogFile> {
       if (random() < 0.3) out.push(continued(plain, id, random));
     }
   }
-  return out;
+  const kept = {
+    pageSize: picker(random)([512, 1024, 4096, 4096, 8192, 65_536], 4096),
+    log: picker(random)(["none", "beside", "shared"] as const, "none"),
+  };
+  return [...out, ...databasesOf(known, kept)];
 }
 
 /** What Claude Code writes when someone continues a session as a new one: a copy of its lines, and then new ones. */

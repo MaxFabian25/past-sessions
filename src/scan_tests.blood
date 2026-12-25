@@ -3,7 +3,7 @@ namespace past.scan
 const LINE: str = "{\"type\":\"event_msg\",\"timestamp\":\"t\",\"payload\":{\"type\":\"user_message\",\"message\":\"the pool\"}}\n"
 
 test "a log that Codex packs or unpacks during the search is read in its other form" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.tasks.PoolTasks } {
         std.sys.write_text("/log.jsonl", "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/w\"}}\n$LINE")?
         let q = past.query.Query { want: .Said, needles: [past.text.Needle.new("pool")], place: .None }
         let gone = past.logs.File { app: .Codex, id: "a", parent: "", path: "/log.jsonl.zst", compressed: true }

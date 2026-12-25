@@ -24,6 +24,8 @@ pub struct Outcome {
     pub shown: u64
     /// Lines that couldn't be read.
     pub skipped: u64
+    /// Commands whose output the app has thrown away.
+    pub cleared: u64
 }
 
 pub fn session(
@@ -31,7 +33,7 @@ pub fn session(
 ) -> Outcome
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { past.reader.Problem } {
     let p = Progress { log: past.entry.Log.new(card.about.subagent), before: [] }
-    if file.app is .Antigravity { p.log.parent = file.parent.clone() }
+    if !file.app.names_folder() { p.log.parent = file.parent.clone() }
     if !order.style.json { out.say("${past.print.header(order.style, file.app, card)}\n") }
     let long = file.read(mut room) { bytes, first =>
         let at: u64 = 0
@@ -49,7 +51,7 @@ pub fn session(
     flush(file, card, order, mut p, mut out)
     if order.line > 0 && p.shown < 2 * AROUND { rest(file, card, order, mut p, mut out) }
     if !order.style.json { out.say(past.print.open_line(order.style, card)) }
-    Outcome { shown: p.shown, skipped: long.len() + p.broken }
+    Outcome { shown: p.shown, skipped: long.len() + p.broken, cleared: p.log.cleared }
 }
 
 fn one(line: [u8], number: u64, last: bool, file: past.logs.File, mut p: Progress) {

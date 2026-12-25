@@ -7,5 +7,6 @@ pub fn read(app: past.entry.App, line: [u8], number: u64, want: past.entry.Want,
         .Claude => past.claude.read(line, number, want, mut log)?,
         .Codex => past.codex.read(line, number, want, mut log)?,
         .Antigravity => past.antigravity.read(line, number, want, mut log)?,
+        .OpenCode => past.opencode.read(line, number, want, mut log)?,
     }
 }

@@ -1,12 +1,11 @@
 /** Checks the built program from the outside. Blood's own tests are the `*_tests.blood` files in `src`. */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
-import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { Schema } from "effect";
 import { argumentsOf, compare, keysOf, PROGRAM, run } from "./compare.ts";
 import { example, writeFiles } from "./example.ts";
-import { besides, render, VERSIONS } from "./made-up-logs.ts";
+import { homes, ID, last, shown, story } from "./homes.ts";
+import { render, VERSIONS } from "./made-up-logs.ts";
 import type { LogFile, Step, Story, Version } from "./made-up-logs.ts";
 import { readAll } from "./oracle.ts";
 import type { Question } from "./oracle.ts";
@@ -18,42 +17,11 @@ import {
   TEXTS,
 } from "./random-logs.ts";
 
-let root = "";
-beforeAll(() => {
-  root = fs.mkdtempSync(path.join(tmpdir(), "past-test-"));
-});
-// The tests leave thousands of small files.
-afterAll(() => {
-  fs.rmSync(root, { recursive: true, force: true });
-}, 60_000);
+const { root, homeWith, homeOf } = homes();
 
 /** Those that this computer has. */
 const SHELLS = ["bash", "zsh"].filter((shell) => Bun.which(shell) !== null);
 
-let homes = 0;
-function homeWith(files: ReadonlyArray<LogFile>): string {
-  homes += 1;
-  const home = path.join(root, String(homes));
-  fs.mkdirSync(home);
-  writeFiles(home, files);
-  return home;
-}
-
-const ID = "7c1e52d0-4b0e-4c55-9d0a-2f6f3d1f8a11";
-const story = (
-  steps: ReadonlyArray<Step>,
-  more: Partial<Story> = {},
-): Story => ({
-  app: "claude",
-  id: ID,
-  folder: "/home/ada/web",
-  title: "Pool",
-  start: "2026-12-01T10:00:00.000Z",
-  steps,
-  ...more,
-});
-const homeOf = (...stories: ReadonlyArray<Story>) =>
-  homeWith(stories.flatMap((s) => [render(s), ...besides(s)]));
 const encoder = new TextEncoder();
 const typed = (text: string) =>
   JSON.stringify({
@@ -67,7 +35,6 @@ const log = (text: string, id = ID): LogFile => ({
   path: `.claude/projects/-home-ada-web/${id}.jsonl`,
   bytes: encoder.encode(text),
 });
-const last = (text: string) => text.trimEnd().split("\n").at(-1);
 
 describe("the answers are those of a simple reader", () => {
   const questions: ReadonlyArray<Question> = [
@@ -524,7 +491,7 @@ describe("logs that aren't whole", () => {
     fs.symlinkSync(at, at);
     const { exitCode, stderr } = run(home, ["said", "pool"]);
     expect(exitCode).toBe(2);
-    expect(stderr).toStartWith(`past: can't look at ${at}: `);
+    expect(stderr).toStartWith(`past: can't read ${at}: `);
   });
 
   test("a damaged packed log gives what comes before the damage, and a note", () => {
@@ -549,45 +516,49 @@ describe("logs that aren't whole", () => {
     expect(none.exitCode).toBe(2);
   });
 
-  test("random damage never stops it", () => {
-    const codes = new Set<number | null>();
-    for (let seed = 1; seed <= 40; seed++) {
-      const random = randomFrom(seed);
-      const home = homeWith(
-        randomLogs(seed).map((file) => {
-          let bytes = Buffer.from(file.bytes);
-          for (let i = 0; i < 6 && bytes.length > 0; i++) {
-            const at = Math.floor(random() * bytes.length);
-            const size = Math.floor(random() * 300);
-            const kind = random();
-            if (kind < 0.4) bytes[at] = Math.floor(random() * 256);
-            else if (kind < 0.7)
-              bytes = Buffer.concat([
-                bytes.subarray(0, at),
-                bytes.subarray(at + size),
-              ]);
-            else
-              bytes = Buffer.concat([
-                bytes.subarray(0, at),
-                Buffer.alloc(size, '[{"\\u'),
-                bytes.subarray(at),
-              ]);
-          }
-          return { path: file.path, bytes };
-        }),
-      );
-      for (const args of [
-        ["said", "a"],
-        ["ran", "--output", "deploy"],
-        ["touched", "src/"],
-        ["sessions"],
-      ])
-        codes.add(run(home, args).exitCode);
-    }
-    expect(
-      [...codes].every((code) => code === 0 || code === 1 || code === 2),
-    ).toBe(true);
-  }, 60_000);
+  test.each([1, 11, 21, 31])(
+    "random damage never stops it (%i)",
+    (first) => {
+      const codes = new Set<number | null>();
+      for (let seed = first; seed < first + 10; seed++) {
+        const random = randomFrom(seed);
+        const home = homeWith(
+          randomLogs(seed).map((file) => {
+            let bytes = Buffer.from(file.bytes);
+            for (let i = 0; i < 6 && bytes.length > 0; i++) {
+              const at = Math.floor(random() * bytes.length);
+              const size = Math.floor(random() * 300);
+              const kind = random();
+              if (kind < 0.4) bytes[at] = Math.floor(random() * 256);
+              else if (kind < 0.7)
+                bytes = Buffer.concat([
+                  bytes.subarray(0, at),
+                  bytes.subarray(at + size),
+                ]);
+              else
+                bytes = Buffer.concat([
+                  bytes.subarray(0, at),
+                  Buffer.alloc(size, '[{"\\u'),
+                  bytes.subarray(at),
+                ]);
+            }
+            return { path: file.path, bytes };
+          }),
+        );
+        for (const args of [
+          ["said", "a"],
+          ["ran", "--output", "deploy"],
+          ["touched", "src/"],
+          ["sessions"],
+        ])
+          codes.add(run(home, args).exitCode);
+      }
+      expect(
+        [...codes].every((code) => code === 0 || code === 1 || code === 2),
+      ).toBe(true);
+    },
+    60_000,
+  );
 
   test("a log that grows while it is read", async () => {
     const home = homeWith([log(`${typed("pool")}\n`.repeat(20_000))]);
@@ -1170,7 +1141,7 @@ describe("what a person sees", () => {
     const { exitCode, stderr } = run(home, ["said", "pool"]);
     expect([exitCode, stderr]).toEqual([
       1,
-      `past: there are no logs in ${home}/.claude, ${home}/.codex, ${home}/.gemini, or ${home}/.t3\n`,
+      `past: there are no logs in ${home}/.claude, ${home}/.codex, ${home}/.gemini, ${home}/.local/share/opencode, or ${home}/.t3\n`,
     ]);
   });
 
@@ -1406,24 +1377,6 @@ describe("Antigravity", () => {
     app: "antigravity",
     id: "3d1f8a11-4b0e-4c55-9d0a-2f6f7c1e52d0",
   } as const;
-  const Line = Schema.fromJsonString(
-    Schema.Record(Schema.String, Schema.Unknown),
-  );
-  const shown = (home: string, ...args: ReadonlyArray<string>) =>
-    run(home, ["show", ...args, "--json"])
-      .stdout.trim()
-      .split("\n")
-      .map((line) => {
-        const {
-          app,
-          session,
-          line: _,
-          time: __,
-          log,
-          ...rest
-        } = Schema.decodeSync(Line, { onExcessProperty: "error" })(line);
-        return { app, session, log, rest };
-      });
   /** The app's words in place of what a command printed that never ran. */
   const REFUSED: unknown = expect.stringContaining("Encountered error");
 
@@ -1455,8 +1408,7 @@ describe("Antigravity", () => {
         agy,
       ),
     );
-    const entries = shown(home, "3d1f");
-    expect(entries.map(({ rest }) => rest)).toEqual(
+    expect(shown(home, "3d1f")).toEqual(
       [
         { role: "you", text: "Fix the pool" },
         {
@@ -1481,10 +1433,7 @@ describe("Antigravity", () => {
         { role: "you", text: "Small\nor so" },
         { command: "sleep 9", result: "unknown" },
         { role: "agent", text: "Done" },
-      ].map((entry) => ({ title: "Pool", ...entry })),
-    );
-    expect(new Set(entries.map(({ app }) => app))).toEqual(
-      new Set(["antigravity"]),
+      ].map((entry) => ({ project: W, title: "Pool", ...entry })),
     );
     // The same through a search, which reads only some of the lines.
     expect(run(home, ["touched", "docs/pool.md"]).exitCode).toBe(0);
@@ -1507,9 +1456,7 @@ describe("Antigravity", () => {
         agy,
       ),
     );
-    const commands = shown(home, "3d1f").flatMap(({ rest }) =>
-      "command" in rest ? [rest] : [],
-    );
+    const commands = shown(home, "3d1f").filter((entry) => "command" in entry);
     expect(commands).toEqual(
       [
         { command: "bun a", result: "failed", exit: 3, output: "bad" },
@@ -1521,7 +1468,7 @@ describe("Antigravity", () => {
         },
         { command: "bun d", result: "ok", exit: 0 },
         { command: "bun e", result: "background", output: "so far" },
-      ].map((entry) => ({ title: "Pool", ...entry })),
+      ].map((entry) => ({ project: W, title: "Pool", ...entry })),
     );
     expect(run(home, ["ran", "--failed", "bun"]).stdout).toContain(
       "  exit 3  bun a\n",
@@ -1541,7 +1488,9 @@ describe("Antigravity", () => {
       expect(stdout).toContain("Antigravity · Pool\n");
       return /open again: (.*)\n/.exec(stdout)?.[1];
     };
-    expect(opened("cli")).toBe(`agy --conversation ${agy.id}`);
+    expect(opened("cli")).toBe(
+      `cd ${W} && agy --conversation ${agy.id}  (that folder is gone)`,
+    );
     expect(opened("app")).toBe("in the app");
     expect(opened("t3")).toBe("in T3 Code");
   });
@@ -1560,9 +1509,24 @@ describe("Antigravity", () => {
     const { stdout } = run(home, ["said", "pool"]);
     expect(stdout).toContain("Antigravity · Pool (subagent)\n");
     expect(stdout).toContain("lead agent  Look at the pool\n");
+    expect(shown(home, child).map(({ role, text }) => [role, text])).toEqual([
+      ["lead agent", "Look at the pool"],
+      // The person can write to a subagent, too.
+      ["you", "And the queue"],
+    ]);
     expect(last(run(home, ["sessions"]).stdout)).toBe("1 session.");
     expect(run(home, ["said", "pool", "--json"]).stdout).toContain(
       `"session":"${child}","line":1,"parent":"${agy.id}"`,
+    );
+  });
+
+  test("the task of a subagent is its title when nothing else gives one", () => {
+    const { title: _, ...untitled } = story([{ you: "Look at the pool" }], {
+      ...agy,
+      parent: "9b8c7d6e-4b0e-4c55-9d0a-2f6f7c1e52d1",
+    });
+    expect(run(homeOf(untitled), ["said", "pool"]).stdout).toStartWith(
+      "web · Antigravity · Look at the pool",
     );
   });
 
@@ -1665,7 +1629,7 @@ describe("Antigravity", () => {
     expect(Bun.spawnSync(["mkfifo", file]).exitCode).toBe(0);
     expect(said()).toEqual({
       exitCode: 0,
-      head: "(unknown folder) · Antigravity · The pool",
+      head: "web · Antigravity · The pool",
     });
   }, 60_000);
 
@@ -1693,14 +1657,32 @@ describe("Antigravity", () => {
     expect(run(home, ["said", "pool"]).stdout).toContain(` ${title}\n`);
   });
 
-  test("--project leaves these sessions out, because their logs have no folder", () => {
+  test("the folder is in a database beside the logs", () => {
     const home = homeOf(
-      story([{ you: "pool" }, { raw: '{"type":"NEW","content":"pool"}' }], agy),
-      story([{ you: "pool" }]),
+      story([{ you: "pool" }], { ...agy, folder: "/srv/Ærø 100%" }),
+      story([{ you: "pool" }], { ...agy, id: ID }),
     );
+    const { stdout } = run(home, ["said", "pool", "--project", "ærø 1"]);
+    expect(last(stdout)).toBe("1 match in 1 of 1 session.");
+    expect(stdout).toContain("Ærø 100% · Antigravity · Pool\n");
+  });
+
+  test("--project leaves out a session whose folder isn't known", () => {
+    const home = homeWith([
+      render(
+        story(
+          [{ you: "pool" }, { raw: '{"type":"NEW","content":"pool"}' }],
+          agy,
+        ),
+      ),
+      render(story([{ you: "pool" }])),
+    ]);
     const { stdout, stderr } = run(home, ["said", "pool", "--project", "web"]);
     expect(last(stdout)).toBe("1 match in 1 of 1 session.");
     expect(stderr).toBe("");
+    expect(last(run(home, ["said", "pool"]).stdout)).toBe(
+      "2 matches in 2 of 2 sessions.",
+    );
   });
 
   test("a new type of record is named", () => {
@@ -1881,6 +1863,15 @@ test("the examples in the README are what the program prints", () => {
       `${call}\n${run(home, args).stdout.replaceAll(home, "/home/ada")}`,
     ).toBe(`${call}\n${printed}`);
   }
+});
+
+test("the program says the version of the package", () => {
+  const about = fs.readFileSync(
+    path.join(import.meta.dirname, "../package.blood"),
+    "utf8",
+  );
+  const version = /version: "(.+)"/.exec(about)?.[1] ?? "none";
+  expect(run(root, ["--version"]).stdout).toBe(`${version}\n`);
 });
 
 test("the second log of a continued Codex session opens by the ID of the first", () => {

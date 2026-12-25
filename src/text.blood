@@ -8,6 +8,7 @@ namespace past.text
 @derive(Copy, std.Variants)
 pub enum Seam {
     Line
+    Paragraph
     Word
     /// Before each option of a question.
     Choice
@@ -15,7 +16,7 @@ pub enum Seam {
     Meaning
 }
 
-fn Seam.text(seam: Seam) -> str { match seam { .Line => "\n", .Word => " ", .Choice => "\n- ", .Meaning => ": " } }
+fn Seam.text(seam: Seam) -> str { match seam { .Line => "\n", .Paragraph => "\n\n", .Word => " ", .Choice => "\n- ", .Meaning => ": " } }
 
 /// Adds `more` to `out`, with the seam between them when both have something in them.
 pub fn Seam.add(seam: Seam, mut out: str, more: str) {
@@ -129,6 +130,18 @@ pub fn before_lower(text: str, at: u64) -> u64 {
 
 /// How many bytes `c` takes in UTF-8.
 fn width(c: u32) -> u64 { if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 } }
+
+/// Where the first `units` units of UTF-16 end in `text`. JavaScript counts texts in those.
+pub fn end_of_units(text: str, units: i64) -> u64 {
+    let left = units
+    let at: u64 = 0
+    for c in text.chars() {
+        if left <= 0 { break }
+        left -= if c < 0x10000 { 1 } else { 2 }
+        at += width(c)
+    }
+    at
+}
 
 /// Where `needle` first occurs in `text`, or `.None`.
 pub fn Needle.find(needle: Needle, text: str) -> Option<u64> {

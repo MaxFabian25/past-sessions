@@ -28,14 +28,14 @@ pub struct Card {
 /// Subagents can have subagents. This also ends a circle in damaged logs.
 const MOST_PARENTS: u64 = 16
 
-pub fn card(found: past.logs.Found, index: u64, mut room: past.reader.Room) -> Card needs { std.sys.Fs } {
+pub fn card(found: past.logs.Found, index: u64, mut room: past.reader.Room) -> Card needs { std.sys.Fs, std.sys.Clock } {
     let about = past.logs.about(found.files[index], found.names, mut room)
     let top = about.clone()
     let file = found.files[index].clone()
     for _ in 0..MOST_PARENTS {
         if top.parent.is_empty() { break }
         let wanted = top.parent.clone()
-        let .Some(k) = found.files.find_index { f => f.session() == wanted && (f.parent.is_empty() || f.app is .Antigravity) } else { break }
+        let .Some(k) = found.files.find_index { f => f.session() == wanted && (f.parent.is_empty() || !(f.app is .Claude)) } else { break }
         file = found.files[k].clone()
         top = past.logs.about(file, found.names, mut room)
     }
@@ -54,6 +54,7 @@ pub fn card(found: past.logs.Found, index: u64, mut room: past.reader.Room) -> C
         }
         // Only the command line version can open a session by its ID.
         .Antigravity => if file.in_t3 || !file.path.contains("/antigravity-cli/brain/") { "" } else if odd { "agy --conversation=$id" } else { "agy --conversation $id" },
+        .OpenCode => if odd { "opencode --session=$id" } else { "opencode --session $id" },
     }
     let gone = !folder.is_empty() && (try std.sys.Fs.exists(folder)).ok() == .Some(false)
     Card {
@@ -71,7 +72,7 @@ fn project_of(folder: str) -> str {
 }
 
 fn app_name(app: past.entry.App) -> str {
-    match app { .Claude => "Claude Code", .Codex => "Codex", .Antigravity => "Antigravity" }
+    match app { .Claude => "Claude Code", .Codex => "Codex", .Antigravity => "Antigravity", .OpenCode => "OpenCode" }
 }
 
 pub fn header(style: Style, app: past.entry.App, card: Card) -> str {
@@ -221,7 +222,7 @@ fn Object.truth(mut o: Object, key: str) {
 
 fn about_log(file: past.logs.File, line: u64, card: Card, time: str) -> Object {
     let o = Object { bytes: std.bytes.Bytes.new() }
-    o.text("app", match file.app { .Claude => "claude", .Codex => "codex", .Antigravity => "antigravity" })
+    o.text("app", match file.app { .Claude => "claude", .Codex => "codex", .Antigravity => "antigravity", .OpenCode => "opencode" })
     o.text("session", file.id)
     if line > 0 { o.number("line", line.to_i64()) }
     if card.about.subagent { o.text("parent", card.about.parent) }
