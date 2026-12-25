@@ -279,7 +279,7 @@ fn ended(data: std.json.Cursor, mut log: past.entry.Log) fails { std.json.Bad } 
 }
 
 /// How the app's words start that come below what a command printed.
-const WORDS: [str; 4] = ["Exit code: ", "Command timed out ", "Command exited with code ", "Command cancelled"]
+const WORDS: [str; 5] = ["Exit code: ", "Command timed out ", "Command exited with code ", "Command cancelled", "Command was killed"]
 
 /// What the command printed, from the message about its end: `<background-result … command="…">`, the output, the app's
 /// words about the end, and the closing tag. The command can have any sign in it, so it is looked for as a whole.

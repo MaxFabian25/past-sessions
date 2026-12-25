@@ -10,12 +10,12 @@ Before version 1.2, of February 2026, OpenCode had a folder of small files, `sto
 
 ## Tables
 
-| Table                      | Rows on the PC | What `past` takes from it                                                                               |
-| -------------------------- | -------------- | ------------------------------------------------------------------------------------------------------- |
-| `session_v2`               | 121            | The ID, title, folder, time of the last change, the parent, and the session that this one goes on from |
-| `session_message`          | 6,697          | One row for each message, in the order of `seq`, with its `type`, time, and `data` as JSON              |
-| `session_part`             | 173            | The parts of a message of the agent, in the order of `ordinal`. Newer versions keep them here           |
-| `session`, `message`, `part` | none         | The same from version 1, for people who haven't moved to version 2                                      |
+| Table                        | Rows on the PC | What `past` takes from it                                                                              |
+| ---------------------------- | -------------- | ------------------------------------------------------------------------------------------------------ |
+| `session_v2`                 | 121            | The ID, title, folder, time of the last change, the parent, and the session that this one goes on from |
+| `session_message`            | 6,697          | One row for each message, in the order of `seq`, with its `type`, time, and `data` as JSON             |
+| `session_part`               | 173            | The parts of a message of the agent, in the order of `ordinal`. Newer versions keep them here          |
+| `session`, `message`, `part` | none           | The same from version 1, for people who haven't moved to version 2                                     |
 
 Version 2 copies the sessions of version 1 into its own tables and keeps the old ones. A session that is in both is read from the new ones.
 
@@ -52,12 +52,12 @@ A message of version 1 has its `role` in the data, `user` or `assistant`, and ev
 
 ## Parts
 
-| `type`                                                                                                | What `past` makes of it                               |
-| ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| `text`                                                                                                | A message of the agent                                |
-| `tool`                                                                                                | A command, files, or a question, as in the next table |
-| `reasoning`                                                                                           | Nothing. Thinking is left out                         |
-| Version 1: `file`, `agent`, `subtask`, `retry`, `step-start`, `step-finish`, `snapshot`, `patch`, `compaction` | Nothing                                      |
+| `type`                                                                                                         | What `past` makes of it                               |
+| -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `text`                                                                                                         | A message of the agent                                |
+| `tool`                                                                                                         | A command, files, or a question, as in the next table |
+| `reasoning`                                                                                                    | Nothing. Thinking is left out                         |
+| Version 1: `file`, `agent`, `subtask`, `retry`, `step-start`, `step-finish`, `snapshot`, `patch`, `compaction` | Nothing                                               |
 
 `past` names a line that has a message or a part of another type.
 
@@ -65,15 +65,15 @@ A message of version 1 has its `role` in the data, `user` or `assistant`, and ev
 
 A tool and its result are in one place: `state.input`, `state.status`, and `state.metadata`. The name is in `name`, and in `tool` in version 1.
 
-| Tool                                | Used on the three computers | Argument                         | What `past` makes of it                                                                                  |
-| ----------------------------------- | --------------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `shell`, in version 1 also `bash`   | 4,261                       | `command`                        | A command                                                                                                |
-| `read`                              | 1,405                       | `path`                           | A file that was read                                                                                     |
-| `edit`                              | 641                         | `path`                           | A file that was changed, or created when `metadata.files` says `added`                                   |
-| `write`                             | 317                         | `path`                           | A file that was created, or changed as the next list says                                                |
-| `patch`, in version 1 `apply_patch` | 100                         | `patchText`                      | The files in `metadata.files`, or else those in the patch                                                |
-| `question`                          | 72                          | `questions[]` with their options | A message of the agent, and your answers from `metadata.answers`                                         |
-| `execute`                           | 395                         | `code`                           | The commands and files of the tools that the program called, from `metadata.toolCalls`                   |
+| Tool                                | Used on the three computers | Argument                         | What `past` makes of it                                                                |
+| ----------------------------------- | --------------------------- | -------------------------------- | -------------------------------------------------------------------------------------- |
+| `shell`, in version 1 also `bash`   | 4,261                       | `command`                        | A command                                                                              |
+| `read`                              | 1,405                       | `path`                           | A file that was read                                                                   |
+| `edit`                              | 641                         | `path`                           | A file that was changed, or created when `metadata.files` says `added`                 |
+| `write`                             | 317                         | `path`                           | A file that was created, or changed as the next list says                              |
+| `patch`, in version 1 `apply_patch` | 100                         | `patchText`                      | The files in `metadata.files`, or else those in the patch                              |
+| `question`                          | 72                          | `questions[]` with their options | A message of the agent, and your answers from `metadata.answers`                       |
+| `execute`                           | 395                         | `code`                           | The commands and files of the tools that the program called, from `metadata.toolCalls` |
 
 - **Files count when `status` is `completed`.** Version 1 calls the path `filePath`. A path can start at the session's folder.
 - **`write` replaced a file that was there** when `metadata.files` says `modified`, when `metadata.exists` is `true`, as in version 1, or when the first text in `state.content` starts with `Wrote`, as in version 2 up to 2.6.7.
@@ -84,17 +84,17 @@ A tool and its result are in one place: `state.input`, `state.status`, and `stat
 
 ## How a command ended
 
-| `status` of the tool   | What else is there                                                    | Shown as                            |
-| ---------------------- | --------------------------------------------------------------------- | ----------------------------------- |
-| `completed`            | `metadata.exit`                                                       | `ok` or `exit N`                    |
-| `completed`            | `metadata.signal`, `timeout`, or `killed`, and no `exit`              | `failed`                            |
-| `completed`            | `metadata.status` is `running`                                        | The end from a later message        |
-| `completed`            | None of these, as in some calls of `execute` and in version 1         | `ended`                             |
-| `error`                | `metadata.interrupted`, or `error.type` is `aborted`                  | `ended`                             |
-| `error`                | `The user declined this tool call`                                    | `refused`                           |
-| `error`                | Any other error                                                       | `refused`                           |
-| `error`, in `execute`  | No reason is noted there                                              | `failed`                            |
-| `running`, `streaming` |                                                                       | `no end`                            |
+| `status` of the tool   | What else is there                                            | Shown as                     |
+| ---------------------- | ------------------------------------------------------------- | ---------------------------- |
+| `completed`            | `metadata.exit`                                               | `ok` or `exit N`             |
+| `completed`            | `metadata.signal`, `timeout`, or `killed`, and no `exit`      | `failed`                     |
+| `completed`            | `metadata.status` is `running`                                | The end from a later message |
+| `completed`            | None of these, as in some calls of `execute` and in version 1 | `ended`                      |
+| `error`                | `metadata.interrupted`, or `error.type` is `aborted`          | `ended`                      |
+| `error`                | `The user declined this tool call`                            | `refused`                    |
+| `error`                | Any other error                                               | `refused`                    |
+| `error`, in `execute`  | No reason is noted there                                      | `failed`                     |
+| `running`, `streaming` |                                                               | `no end`                     |
 
 Any other error means `refused`, because a command that ran always has its exit status, its signal, or the time limit that stopped it. The errors that are left come from you, a rule, a hook, or the app, before the command started. Version 1 has the error as a text. There, `Tool execution aborted` means that the command was stopped, and one that ran too long has a note about that at the end of its output.
 

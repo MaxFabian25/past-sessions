@@ -1,9 +1,12 @@
 /**
  * A second reader of the same logs, to check the program's answers against. It was written from the README, its part for
- * the older logs of Codex from Codex's source, and its part for Antigravity from `docs/antigravity-logs.md`. It is as simple as it can be: it reads whole files, parses every line
- * and looks through all entries.
+ * the older logs of Codex from Codex's source, and its parts for Antigravity and OpenCode from `docs/antigravity-logs.md`
+ * and `docs/opencode-logs.md`. It is as simple as it can be: it reads whole files, parses every line and looks through all
+ * entries. It lets SQLite itself read the databases, in a copy, because opening one can change its files.
  */
+import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { zstdDecompressSync } from "node:zlib";
@@ -661,6 +664,7 @@ function antigravityEnd(
 function antigravity(
   id: string,
   parent: string | undefined,
+  folder: string,
   all: ReadonlyArray<Row>,
 ): Session {
   const messages: Array<Message> = [];
@@ -764,7 +768,395 @@ function antigravity(
         });
     }
   }
-  return { id, folder: "", messages, commands, touches };
+  return { id, folder, messages, commands, touches };
+}
+
+/** Calls `f` with a copy of the database, which has what the app has put into its log, too. */
+function copied<A>(file: string, f: (db: Database) => A): A {
+  const work = fs.mkdtempSync(path.join(tmpdir(), "past-copy-"));
+  const copy = path.join(work, "a.db");
+  try {
+    for (const end of ["", "-wal"])
+      if (fs.existsSync(file + end)) fs.copyFileSync(file + end, copy + end);
+    const db = new Database(copy);
+    try {
+      return f(db);
+    } finally {
+      db.close();
+    }
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+const select = (db: Database, sql: string, ...values: Array<string>) =>
+  db
+    .query(sql)
+    .all(...values)
+    .map((row) => new Any(row));
+
+const hasTable = (db: Database, name: string) =>
+  select(db, "SELECT 1 FROM sqlite_schema WHERE name = ?", name).length > 0;
+
+/** The folder of each session of Antigravity, by the session's ID. */
+function foldersOf(list: string): Map<string, string> {
+  if (!fs.existsSync(list)) return new Map();
+  return copied(
+    list,
+    (db) =>
+      new Map(
+        select(db, "SELECT * FROM conversation_summaries").map((row) => {
+          const [first] = parsed(row.get("workspace_uris").text).list;
+          return [
+            row.get("conversation_id").text,
+            pathOf(first?.text ?? ""),
+          ] as const;
+        }),
+      ),
+  );
+}
+
+/** What a command printed, without what OpenCode says in its place or below it. */
+function printedBy(text: string): string {
+  const own = text.replace(
+    /\n\n<((?:shell_|bash_)?metadata)>\n(?:(?!\n\n<\1>\n)[^])*\n<\/\1>$/,
+    "",
+  );
+  return /^\(no output(, exit code 0)?\)$/.test(own) ? "" : own;
+}
+
+/** How a command ended that started. */
+function endedAs(
+  about: Any,
+  text: string,
+): Pick<Command, "result" | "exit"> & { readonly shell?: string } {
+  if (about.get("status").text === "running")
+    return { result: "background", shell: about.get("shellID").text };
+  const exit = about.get("exit").number;
+  if (exit !== undefined) return { result: exit === 0 ? "ok" : "failed", exit };
+  const isStopped =
+    about.get("timeout").value === true ||
+    about.get("killed").value === true ||
+    about.get("signal").text !== "" ||
+    /\n(shell|bash) tool terminated command after exceeding timeout/.test(text);
+  return { result: isStopped ? "failed" : "ended" };
+}
+
+function toolEnd(state: Any): ReturnType<typeof endedAs> & {
+  readonly output: string;
+} {
+  const about = state.get("metadata");
+  const texts = state.get("content").list.map((c) => c.get("text").text);
+  const text = [state.get("output").text, ...texts].find((t) => t !== "") ?? "";
+  const error = state.get("error");
+  switch (state.get("status").text) {
+    case "completed": {
+      const end = endedAs(about, text);
+      return { ...end, output: end.shell === undefined ? printedBy(text) : "" };
+    }
+    case "interrupted":
+      return { result: "ended", output: "" };
+    case "error": {
+      if (error.value === undefined)
+        return { result: "failed", output: printedBy(text) };
+      const why = error.text === "" ? error.get("message").text : error.text;
+      if (about.get("interrupted").value === true) {
+        const notice = about.get("notice").text;
+        const isThere = notice !== "" && why.endsWith(notice);
+        return {
+          result: "ended",
+          output: isThere ? why.slice(0, -notice.length).trimEnd() : why,
+        };
+      }
+      const isStopped =
+        why !== "The user declined this tool call" &&
+        (error.get("type").text === "aborted" ||
+          why === "Tool execution aborted" ||
+          why === "Command cancelled");
+      return {
+        result: isStopped ? "ended" : "refused",
+        output: printedBy(text === "" ? why : text),
+      };
+    }
+    default:
+      return { result: "unknown", output: "" };
+  }
+}
+
+/** The end of a command that went on in the background, from the app's message about it. */
+function laterEnd(
+  data: Any,
+  command: string,
+): Pick<Command, "result" | "exit" | "output"> {
+  const about = data.get("metadata");
+  const state = about.get("state").text;
+  const text = data.get("text").text;
+  const head = ` command="${command}">\n`;
+  const from = text.indexOf(head);
+  const inside =
+    from < 0
+      ? ""
+      : text.slice(from + head.length).replace(/(^|\n)<\/[^\n]*$/, "");
+  const blocks = inside.split("\n\n");
+  const isApps =
+    /^(Exit code: |Command (timed out |exited with code |cancelled|was killed))/.test(
+      blocks.at(-1) ?? "",
+    );
+  const output = printedBy(
+    isApps && (blocks.length > 1 || !inside.includes("\n"))
+      ? blocks.slice(0, -1).join("\n\n")
+      : inside,
+  );
+  if (state === "error" || state === "cancelled")
+    return { result: state === "error" ? "failed" : "ended", output };
+  const { result, exit } = endedAs(about, "");
+  return { result, ...(exit === undefined ? {} : { exit }), output };
+}
+
+/** A session of OpenCode. The number of a message is its place in the session. */
+function opencode(
+  db: Database,
+  about: Any,
+  isFirst: boolean,
+  others: ReadonlySet<string>,
+): Session {
+  const id = about.get("id").text;
+  const origin = about.get("fork_session_id").text;
+  const messages: Array<Message> = [];
+  const commands: Array<Command> = [];
+  const touches: Array<Touch> = [];
+  const isApart = !isFirst && hasTable(db, "session_part");
+  const all = select(
+    db,
+    isFirst
+      ? "SELECT * FROM message WHERE session_id = ? ORDER BY time_created, id"
+      : "SELECT * FROM session_message WHERE session_id = ? ORDER BY seq",
+    id,
+  )
+    .map((row, i) => {
+      const own = row.get("id").text;
+      const parts = isFirst
+        ? select(
+            db,
+            "SELECT data FROM part WHERE message_id = ? ORDER BY id",
+            own,
+          )
+        : isApart
+          ? select(
+              db,
+              "SELECT data FROM session_part WHERE session_id = ? AND message_id = ? ORDER BY ordinal",
+              id,
+              own,
+            )
+          : [];
+      return { row, line: i + 1, parts: parts.map((p) => p.get("data").text) };
+    })
+    // The copies are the first session's.
+    .filter(
+      ({ row }) =>
+        !others.has(origin) ||
+        !row.get("id").text.endsWith(`_${String(row.get("seq").number)}`),
+    )
+    .flatMap(({ row, line, parts }) => {
+      try {
+        const data = new Any(JSON.parse(row.get("data").text || "null"));
+        const kind = isFirst ? data.get("role").text : row.get("type").text;
+        const own =
+          isFirst || kind === "assistant"
+            ? parts.map((p) => new Any(JSON.parse(p)))
+            : [];
+        const time = new Date(
+          row.get("time_created").number ?? 0,
+        ).toISOString();
+        return [{ line, kind, data, parts: own, time }];
+      } catch {
+        // Damaged.
+        return [];
+      }
+    });
+  for (const { line, kind, data, parts, time } of all) {
+    const person =
+      about.get("parent_id").text !== "" ||
+      data.get("metadata").get("sessionOrigin").value !== undefined
+        ? "lead agent"
+        : "you";
+    const say = (role: string, text: string, at = time) => {
+      if (text.trim() !== "") messages.push({ line, time: at, role, text });
+    };
+    const run = (command: string, state: Any, at: string) => {
+      const { shell = "", ...end } = toolEnd(state);
+      const later =
+        shell === ""
+          ? undefined
+          : all.find(
+              (m) =>
+                m.line > line &&
+                m.kind === "synthetic" &&
+                m.data.get("metadata").get("shellID").text === shell,
+            );
+      commands.push({
+        line,
+        time: at,
+        command,
+        ...(later === undefined ? end : laterEnd(later.data, command)),
+      });
+    };
+    const tool = (name: string, state: Any, at: string): void => {
+      const input = state.get("input");
+      const notes = state.get("metadata");
+      const touch = (file: string, how: string) => {
+        if (file !== "") touches.push({ line, time: at, file, how });
+      };
+      const command = input.get("command").text;
+      if ((name === "shell" || name === "bash") && command !== "")
+        run(command, state, at);
+      if (name === "question") {
+        for (const q of input.get("questions").list)
+          say(
+            "agent",
+            joined("\n- ", [
+              q.get("question").text,
+              ...q
+                .get("options")
+                .list.map((o) =>
+                  joined(": ", [
+                    o.get("label").text,
+                    o.get("description").text,
+                  ]),
+                ),
+            ]),
+            at,
+          );
+        for (const answer of notes.get("answers").list)
+          say(
+            "you",
+            joined(
+              "\n",
+              answer.list.map((a) => a.text),
+            ),
+            at,
+          );
+      }
+      if (name === "execute")
+        for (const call of notes.get("toolCalls").list)
+          if (call.get("tool").text !== "execute")
+            tool(call.get("tool").text, call, at);
+      if (state.get("status").text !== "completed") return;
+      const files = notes.get("files").list.flatMap((f) => {
+        const [file = ""] = [f.get("file").text, f.get("filePath").text].filter(
+          (t) => t !== "",
+        );
+        const what = f.get("status").text || f.get("type").text;
+        const how = what.startsWith("add")
+          ? "created"
+          : what.startsWith("delete")
+            ? "deleted"
+            : "changed";
+        return [
+          { file, how },
+          { file: f.get("movePath").text, how: "created" },
+        ].filter((c) => c.file !== "");
+      });
+      const file = input.get("path").text || input.get("filePath").text;
+      const [only] = files.length === 1 ? files : [];
+      if (name === "read") touch(file, "read");
+      if (name === "edit") touch(file, only?.how ?? "changed");
+      if (name === "write") {
+        const said = state
+          .get("content")
+          .list.map((c) => c.get("text").text)
+          .find((t) => t !== "");
+        const isThere =
+          notes.get("exists").value === true || said?.startsWith("Wrote ");
+        touch(file, only?.how ?? (isThere === true ? "changed" : "created"));
+      }
+      if (name === "patch" || name === "apply_patch")
+        for (const c of files.length > 0
+          ? files
+          : patched(input.get("patchText").text))
+          touch(c.file, c.how);
+      if (name === "Bun" && input.get("method").text === "unlink")
+        touch(input.get("path").text, "deleted");
+    };
+    if (kind === "user" && isFirst)
+      say(
+        person,
+        joined(
+          "\n",
+          parts
+            .filter(
+              (p) =>
+                p.get("type").text === "text" &&
+                p.get("synthetic").value !== true &&
+                p.get("ignored").value !== true,
+            )
+            .map((p) => p.get("text").text),
+        ),
+      );
+    else if (kind === "user") say(person, data.get("text").text);
+    if (kind === "shell" && data.get("command").text !== "") {
+      const exit = data.get("exit").number;
+      const status = data.get("status").text;
+      commands.push({
+        line,
+        time,
+        command: data.get("command").text,
+        ...(exit === undefined
+          ? {
+              result:
+                { running: "unknown", timeout: "failed" }[status] ?? "ended",
+            }
+          : { result: exit === 0 ? "ok" : "failed", exit }),
+        output: data.get("output").get("output").text,
+      });
+    }
+    if (kind !== "assistant") continue;
+    for (const part of [
+      ...parts,
+      ...(isFirst ? [] : data.get("content").list),
+    ]) {
+      if (
+        part.get("type").text === "text" &&
+        part.get("synthetic").value !== true &&
+        part.get("ignored").value !== true
+      )
+        say("agent", part.get("text").text);
+      if (part.get("type").text !== "tool") continue;
+      const state = part.get("state");
+      const ms =
+        state.get("time").get("start").number ??
+        part.get("time").get("ran").number ??
+        part.get("time").get("created").number;
+      if (state.get("input").fields.length > 0)
+        tool(
+          part.get("name").text || part.get("tool").text,
+          state,
+          ms === undefined ? time : new Date(ms).toISOString(),
+        );
+    }
+  }
+  return {
+    id,
+    folder: about.get("directory").text,
+    messages,
+    commands,
+    touches,
+  };
+}
+
+/** The sessions of a database of OpenCode. One that is in the tables of both versions counts once. */
+function opencodeIn(db: Database, f: (session: Session) => void): void {
+  const news = hasTable(db, "session_v2")
+    ? select(db, "SELECT * FROM session_v2")
+    : [];
+  const ids = new Set(news.map((row) => row.get("id").text));
+  const olds = hasTable(db, "session")
+    ? select(db, "SELECT * FROM session").filter(
+        (row) => !ids.has(row.get("id").text),
+      )
+    : [];
+  for (const row of news) f(opencode(db, row, false, ids));
+  for (const row of olds) f(opencode(db, row, true, ids));
 }
 
 const STATUS = new Map([
@@ -877,6 +1269,7 @@ export function readEach(home: string, f: (session: Session) => void): void {
     const brain = path.join(folder, "brain");
     if (!fs.existsSync(brain)) continue;
     const ids = fs.readdirSync(brain);
+    const places = foldersOf(path.join(folder, "conversation_summaries.db"));
     const inside = (id: string, name: string) =>
       path.join(brain, id, ".system_generated", name);
     const parents = new Map(
@@ -891,10 +1284,27 @@ export function readEach(home: string, f: (session: Session) => void): void {
     for (const id of ids) {
       const file = inside(id, "logs/transcript_full.jsonl");
       if (fs.existsSync(file))
-        f(antigravity(id, parents.get(id), rows(fs.readFileSync(file))));
+        f(
+          antigravity(
+            id,
+            parents.get(id),
+            places.get(id) ?? "",
+            rows(fs.readFileSync(file)),
+          ),
+        );
     }
   }
+  const databases = path.join(home, OPENCODE);
+  if (fs.existsSync(databases))
+    for (const name of fs.readdirSync(databases))
+      if (/^opencode(-.*)?\.db$/.test(name))
+        copied(path.join(databases, name), (db) => {
+          opencodeIn(db, f);
+        });
 }
+
+/** Where OpenCode keeps its databases. */
+export const OPENCODE = ".local/share/opencode";
 
 /** Where Antigravity keeps its sessions: its own folders, and one for each account in T3 Code. */
 export function antigravityFolders(home: string): Array<string> {

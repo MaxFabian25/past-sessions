@@ -1,14 +1,20 @@
 /**
  * Compares the program with the simple reader on the logs of a real home folder, and prints counts, never content:
  * `bun tests/real-logs.ts [HOME] [MINUTES]`. Logs that changed in the last ten minutes, or in as many as you say, are
- * left out, so that both read the same.
+ * left out, so that both read the same. Databases are always there, and are read as they were at one moment.
  */
 import * as fs from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import * as path from "node:path";
 import { Console, Effect } from "effect";
 import { argumentsOf, keysOf, run, typedOf } from "./compare.ts";
-import { answer, antigravityFolders, keyOf, readEach } from "./oracle.ts";
+import {
+  answer,
+  antigravityFolders,
+  keyOf,
+  OPENCODE,
+  readEach,
+} from "./oracle.ts";
 import type { Question } from "./oracle.ts";
 
 const QUESTIONS: ReadonlyArray<Question> = [
@@ -25,6 +31,7 @@ const QUESTIONS: ReadonlyArray<Question> = [
   { touched: "README.md" },
   { touched: "src/" },
   { touched: "package.json" },
+  { ran: ["git"], project: "t3" },
 ];
 
 /** The same logs under another home folder, as links, without those that are still being written. */
@@ -53,7 +60,34 @@ function settled(home: string, to: string, minutes: number) {
       if (/\.jsonl(\.zst)?$/.test(name)) add(path.join(root, name));
     }
   }
+  /** A copy, because both have to read the same, and the app can write to the database at any time. */
+  const copy = (name: string) => {
+    const from = ["", "-wal"].map((end) => path.join(home, name + end));
+    const times = () =>
+      from
+        .map((file) => fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs)
+        .join(" ");
+    const copies = from.map((file) => path.join(to, path.relative(home, file)));
+    let before = "";
+    // Only a copy that the app didn't write to meanwhile is whole.
+    while (before !== times()) {
+      before = times();
+      for (const [i, file] of from.entries()) {
+        const link = copies[i] ?? "";
+        fs.mkdirSync(path.dirname(link), { recursive: true });
+        fs.rmSync(link, { force: true });
+        if (fs.existsSync(file)) fs.copyFileSync(file, link);
+      }
+    }
+    for (const link of copies)
+      if (fs.existsSync(link))
+        logs.push({ link, size: fs.statSync(link).size });
+  };
+  if (fs.existsSync(path.join(home, OPENCODE)))
+    for (const name of fs.readdirSync(path.join(home, OPENCODE)))
+      if (/^opencode(-.*)?\.db$/.test(name)) copy(path.join(OPENCODE, name));
   for (const folder of antigravityFolders(home)) {
+    copy(path.join(path.relative(home, folder), "conversation_summaries.db"));
     const brain = path.join(folder, "brain");
     if (!fs.existsSync(brain)) continue;
     for (const id of fs.readdirSync(brain)) {
