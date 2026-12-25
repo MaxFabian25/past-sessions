@@ -598,47 +598,55 @@ const COLUMNS = {
 };
 
 /** The statements for those tables, and all of their rows. */
-export function rowsIn(file: string) {
-  const db = new Database(file, constants.SQLITE_OPEN_READONLY);
-  try {
-    const names = Object.keys(COLUMNS).map((name) => `'${name}'`);
-    const there = new Set(
-      db
-        .query("SELECT name FROM sqlite_schema WHERE type = 'table'")
-        .values()
-        .flat(),
-    );
-    return {
-      tables: db
-        .query(
-          `SELECT sql FROM sqlite_master WHERE tbl_name IN (${names.join(",")}) AND type IN ('table', 'index') AND sql IS NOT NULL ORDER BY type DESC, name`,
-        )
-        .values()
-        .map(([sql]) => String(sql)),
-      rows: Object.fromEntries(
-        Object.entries(COLUMNS)
-          .filter(([name]) => there.has(name))
-          .map(([name, columns]) => [
-            name,
-            db
-              .query<Readonly<Record<string, string | number | null>>, []>(
-                `SELECT ${columns} FROM ${name} ${name === "kv" ? "WHERE key LIKE 'migration.%'" : ""} ORDER BY rowid`,
-              )
-              .all(),
-          ]),
-      ),
-    };
-  } finally {
-    db.close();
-  }
-}
+export const rowsIn = (file: string) =>
+  Effect.try({
+    try: () => {
+      const db = new Database(file, constants.SQLITE_OPEN_READONLY);
+      try {
+        const names = Object.keys(COLUMNS).map((name) => `'${name}'`);
+        const there = new Set(
+          db
+            .query("SELECT name FROM sqlite_schema WHERE type = 'table'")
+            .values()
+            .flat(),
+        );
+        return {
+          tables: db
+            .query(
+              `SELECT sql FROM sqlite_master WHERE tbl_name IN (${names.join(",")}) AND type IN ('table', 'index') AND sql IS NOT NULL ORDER BY type DESC, name`,
+            )
+            .values()
+            .map(([sql]) => String(sql)),
+          rows: Object.fromEntries(
+            Object.entries(COLUMNS)
+              .filter(([name]) => there.has(name))
+              .map(([name, columns]) => [
+                name,
+                db
+                  .query<Readonly<Record<string, string | number | null>>, []>(
+                    `SELECT ${columns} FROM ${name} ${name === "kv" ? "WHERE key LIKE 'migration.%'" : ""} ORDER BY rowid`,
+                  )
+                  .all(),
+              ]),
+          ),
+        };
+      } finally {
+        db.close();
+      }
+    },
+    catch: problem,
+  });
 
 /** `all` as JSON, with the usual home folder in place of the one that the programs ran in. */
 export const written = (all: unknown, home: string) =>
-  JSON.stringify(all, null, 2)
-    .replaceAll(home, "/home/ada")
-    // One tool has the path from the root on.
-    .replaceAll(home.slice(1), "home/ada");
+  Effect.try({
+    try: () =>
+      JSON.stringify(all, null, 2)
+        .replaceAll(home, "/home/ada")
+        // One tool has the path from the root on.
+        .replaceAll(home.slice(1), "home/ada"),
+    catch: problem,
+  });
 
 const record = (paths: ReadonlyArray<string>) =>
   Effect.gen(function* () {
@@ -675,7 +683,7 @@ const record = (paths: ReadonlyArray<string>) =>
       }),
     );
     const file = path.join(home, ".local/share/opencode/opencode.db");
-    yield* Console.log(written(rowsIn(file), home));
+    yield* Console.log(yield* written(yield* rowsIn(file), home));
   });
 
 if (import.meta.main)

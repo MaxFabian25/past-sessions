@@ -443,7 +443,7 @@ const isTaken = (file: string) =>
     catch: problem,
   });
 
-type Rows = ReturnType<typeof rowsIn>;
+type Rows = Effect.Success<ReturnType<typeof rowsIn>>;
 
 /** The rows of `after` that `before` lacks or has with other values. None may be gone. */
 const changed = (before: Rows, after: Rows) =>
@@ -539,7 +539,7 @@ const record = (paths: ReadonlyArray<string>) =>
         turns.push(bash("echo mu-on; sleep 25; echo mu-done"), "It is done");
         yield* it.say(id, "Start it");
         yield* it.runs(id);
-        const before = rowsIn(file);
+        const before = yield* rowsIn(file);
         const after = yield* during(two, false, (second) =>
           Effect.gen(function* () {
             yield* until(isTaken(file));
@@ -553,14 +553,14 @@ const record = (paths: ReadonlyArray<string>) =>
               ]),
             );
             yield* later(second.call, web, ids);
-            return rowsIn(file);
+            return yield* rowsIn(file);
           }),
         );
         return { before, after: yield* changed(before, after) };
       }),
     );
     yield* Console.log(
-      written(all, home)
+      (yield* written(all, home))
         // Long runs of one letter, as «x*48000».
         .replaceAll(
           /([a-z])\1{99,}/g,
