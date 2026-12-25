@@ -1811,7 +1811,8 @@ const OF_SESSION = "agent-session-import:";
 function writtenIn(item: Any): { role: string; text: string } | undefined {
   const by = item.get("createdBy").text;
   const text = item.get("text").text;
-  if (item.get("idleCompaction").value !== undefined) return undefined;
+  if (item.get("idleCompaction").value !== undefined || text.trim() === "")
+    return undefined;
   if (by === "user" || item.get("scheduledTaskId").value !== undefined)
     return text.trim() === GO_ON ? undefined : { role: "you", text };
   return by === "agent" && item.get("creationSource").text === "server"
