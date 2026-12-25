@@ -232,7 +232,15 @@ Measured on 25 December 2026, with the program that becomes version 0.2.0. The s
 
 The program prints the newest 1,000 matches of a question at most, and only those were compared one by one. In the third row, 27 of them came from the database. The other 32,944 came from logs, and each named the right thread. For the older ones, their number was compared. The logs of the four apps were read again because messages of Claude Code count in another way since this version. On the PC, other work kept the computer too busy for more than a small part, and on the Mac there was no memory left for it.
 
-**The program from before this version** and the new one also got ten questions about the PC's real logs, without T3 Code's database. For the seven about commands and files, all matches were the same: up to 1,000 of each were compared one by one, and of the others the number. The three about messages differ, as they should. In one of them, all 191 messages that were gone began with the words of a message that T3 Code writes itself. Others now belong to another agent, or are what Claude Code says before it uses a tool.
+**The program from before this version** and the new one also got eleven questions about the PC's real logs, 5.5 GB without T3 Code's database. For the seven about commands and files, all matches were the same: up to 1,000 of each were compared one by one, and of the others the number. The four about messages were asked about eleven parts of the logs, one after the other, so that more matches could be compared one by one. The old program has 14,646 there, and the new one 12,073. What differs has five causes:
+
+| What differs                                                   | Matches |
+| -------------------------------------------------------------- | ------- |
+| Gone: messages that T3 Code writes itself                      | 3,550   |
+| Gone: the words stand only in what T3 Code put above your text | 236     |
+| Shown as those of the lead agent, and no longer as yours       | 2,046   |
+| Yours as before, without the line that T3 Code put above       | 42      |
+| New: what Claude Code says before it uses a tool               | 1,213   |
 
 **What the comparison can't find** is a mistake that both readers share. So the made-up threads were compared with real ones: `scripts/record-threads.ts` looked at 126,832 rows on the PC and the laptop, and noted which of the made-up forms they have. Only the names and types of the fields were kept. A test names the made-up forms that no real row has. That and T3 Code's source showed three mistakes: a file that OpenCode created or deleted was shown as changed, a search for a command read each long row twice, and the tests expected the word “refused” from apps that never write it.
 
