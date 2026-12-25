@@ -126,20 +126,35 @@ fn messages(mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.lo
 pub fn read(
     file: past.logs.File, mut room: past.reader.Room, each: ([u8], u64) -> bool from { each },
 ) -> Vec<u64> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    let lines = std.mem.replace(mut room.lines, std.bytes.Bytes.new())
+    let out = try pieces(file, mut room.database, mut lines, each)
+    // The next log uses that memory again.
+    room.lines = lines
+    match move out { .Ok(too_long) => too_long, .Err(problem) => fail problem }
+}
+
+fn pieces(
+    file: past.logs.File, mut db: past.sqlite.Database, mut lines: std.bytes.Bytes, each: ([u8], u64) -> bool from { each },
+) -> Vec<u64> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
     let too_long: Vec<u64> = []
     let m = Messages { all: [] }
-    let lines = std.mem.replace(mut room.lines, std.bytes.Bytes.new())
-    // The next log uses that memory again.
-    defer room.lines = lines
     while true {
         let long: Vec<u64> = []
-        let end = past.sqlite.ask(file.path, mut room.database) { d, files => try piece(mut d, files, file, mut m, mut long, mut lines) }?
+        let end = asked(file, mut db, mut m, mut long, mut lines)?
         for number in long { too_long.push(number) }
-        if end > m.next && !each(lines.view_of(), m.next + 1) { return too_long }
+        if end > m.next {
+            if !each(lines.view_of(), m.next + 1) { return too_long }
+        }
         m.next = end
         if end == m.all.len() { return too_long }
     }
     too_long
+}
+
+fn asked(
+    file: past.logs.File, mut db: past.sqlite.Database, mut m: Messages, mut long: Vec<u64>, mut lines: std.bytes.Bytes,
+) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    past.sqlite.ask(file.path, mut db) { d, files => try piece(mut d, files, file, mut m, mut long, mut lines) }?
 }
 
 /// Writes the next lines to `lines` and says which message comes after them. This changes nothing in `m` that a second try
