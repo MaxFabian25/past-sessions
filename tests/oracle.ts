@@ -2045,13 +2045,16 @@ export function readThreads(
       if (id !== undefined) add(id, []);
     }
     for (const folder of antigravityFolders(home)) {
-      const parents = subagentsIn(path.join(folder, "brain"));
-      for (const file of filesIn(folder, "brain")) {
-        const id = /([^/]+)\/\.system_generated\/logs\/transcript_full/.exec(
-          file,
-        )?.[1];
-        if (id !== undefined) add(id, linesOf(id, parents));
-      }
+      const brain = path.join(folder, "brain");
+      const parents = subagentsIn(brain);
+      // The folder of a session can have hundreds of other files.
+      for (const id of fs.existsSync(brain) ? fs.readdirSync(brain) : [])
+        if (
+          filesIn(brain, path.join(id, ".system_generated/logs")).some((file) =>
+            path.basename(file).startsWith("transcript_full"),
+          )
+        )
+          add(id, linesOf(id, parents));
     }
     for (const file of filesIn(home, OPENCODE))
       if (/\/opencode(-[^/]*)?\.db$/.test(file))

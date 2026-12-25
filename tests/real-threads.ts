@@ -1,12 +1,13 @@
 /**
  * Compares the program with the simple reader on the real database of T3 Code, and prints counts, never content:
- * `bun tests/real-threads.ts [HOME] [SECONDS] [alone]`. The database is read where it is, because it can have many
+ * `bun tests/real-threads.ts [HOME] [SECONDS] [alone|beside] [THREADS]`. The database is read where it is, because it can have many
  * gigabytes. So it changes meanwhile: threads that changed in the last ten minutes are left out, and a question whose
  * answers differ is asked again. Each round takes some folders by chance, until the time is up.
  *
  * With `alone`, the logs of the other apps are left out, so that every thread is read from the database. Without it, the
  * script also checks which threads have a log, and that the matches from those logs name their thread. The answers have the
- * newest 1,000 matches only, so it compares the numbers of all matches, too.
+ * newest 1,000 matches only, so it compares the numbers of all matches, too. With a number of threads, folders with more of
+ * them are left out, for a computer with a slow or busy disk.
  */
 import * as fs from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -51,6 +52,10 @@ function lacking(from: ReadonlyArray<Match>, other: ReadonlyArray<Match>) {
   });
 }
 
+/** Whether `--project folder` keeps what is at this place. */
+const isIn = (at: string, folder: string) =>
+  at.toLowerCase().includes(folder.toLowerCase());
+
 /** What the reader finds in the settled threads below each folder, for each question. */
 function read(
   home: string,
@@ -62,8 +67,6 @@ function read(
   const settled = new Set<string>();
   /** The folders with a thread that changes just now. */
   const busy = new Set<string>();
-  const isIn = (at: string, folder: string) =>
-    at.toLowerCase().includes(folder.toLowerCase());
   const threads = readThreads(
     home,
     ({ id, changed, folder }) => {
@@ -174,7 +177,8 @@ function withoutDatabase(home: string): string {
 }
 
 const program = Effect.gen(function* () {
-  const [from = homedir(), seconds = "60", how = ""] = process.argv.slice(2);
+  const [from = homedir(), seconds = "60", how = "beside", most = "Infinity"] =
+    process.argv.slice(2);
   const home = how === "alone" ? alone(from) : from;
   const end = (yield* Clock.currentTimeMillis) + Number(seconds) * 1000;
   const bare = withoutDatabase(home);
@@ -194,11 +198,18 @@ const program = Effect.gen(function* () {
   yield* Console.log(
     `${String(all.length)} threads that no log has, in ${String(new Set(all.map((t) => t.folder)).size)} folders`,
   );
+  const small = new Set(
+    [...new Set(all.map((t) => t.folder))].filter(
+      (folder) =>
+        all.filter((t) => isIn(t.folder, folder)).length <= Number(most),
+    ),
+  );
+  const few = all.filter(({ folder }) => small.has(folder));
   while ((yield* Clock.currentTimeMillis) < end) {
     // Folders with many threads come up more often.
     const folders = new Set<string>();
     for (let i = 0; i < FOLDERS; i++) {
-      const left = all.filter(({ folder }) => !seen.has(folder));
+      const left = few.filter(({ folder }) => !seen.has(folder));
       const k = Math.floor((yield* Random.next) * left.length);
       const name = left[k]?.folder;
       if (name === undefined) break;
