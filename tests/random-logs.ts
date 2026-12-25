@@ -387,6 +387,7 @@ export function randomLogs(seed: number): Array<LogFile> {
         deleted: random() < 0.15,
         ...(random() < 0.3 ? { left: 2 + Math.floor(random() * 8) } : {}),
         ...(random() < 0.3 ? { late: steps(random, folder).slice(0, 9) } : {}),
+        ...(random() < 0.3 ? { early: 1 + Math.floor(random() * 30) } : {}),
       };
       open = own;
       known.push(own);

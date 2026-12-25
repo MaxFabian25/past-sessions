@@ -1,6 +1,9 @@
 /**
  * Lets version 1 of OpenCode write a session for each state that one can be in, and version 2 take them over:
- * `bun scripts/record-takeover.ts VERSION-1 VERSION-2 > tests/takeover-1.2.0.json`, with the paths of the two programs.
+ * `bun scripts/record-takeover.ts OLDER… VERSION-1 VERSION-2 > tests/takeover-1.2.0.json`, with the paths of the programs.
+ * The older ones each write sessions before that, because version 2 can't read all that they wrote. The recordings in
+ * `tests/` have 0.6.10, 1.0.50, 1.0.150, 1.2.0, and 2.6.7 in one, and 1.19.6 and 2.6.7 in the other. The releases around
+ * 1.2 took the files of 2025 into their database, except for those from before 0.6, and 1.19.6 doesn't do that any more.
  * It saves the rows from before, and those that are new or other after, so that the tests can compare what `past` finds in
  * both. How it runs the programs is in `record-opencode.ts`.
  */
@@ -184,7 +187,7 @@ const commands = ({
     yield* call("POST", `/session/${other}/abort`);
     yield* quiet(other);
     turns.length = 0;
-    const hand = yield* Effect.forkChild(
+    yield* Effect.forkChild(
       Effect.ignore(
         call("POST", `/session/${other}/shell`, {
           agent: "build",
@@ -197,8 +200,6 @@ const commands = ({
     yield* call("POST", `/session/${other}/abort`);
     yield* quiet(other);
     yield* Effect.sleep("1 second");
-    yield* Effect.yieldNow;
-    void hand;
   });
 
 /** Files, commands, and an answer from so long ago that version 1 marks their results as cleared. */
@@ -379,6 +380,92 @@ const talk = ({
     }
   });
 
+/**
+ * What the releases of 2025 did. Each has its number in its titles, and one session goes through all of them. The first
+ * ones can't give a session a title, so `titles` has it for later, with the ID.
+ */
+const YEARS = "Through the years";
+const ADAPTER = "@ai-sdk/openai-compatible";
+/** Puts what the oldest ones talk to a model with into `cache`. The newest one, which they would take, no longer fits. */
+const adapter = (cache: string) =>
+  Effect.try({
+    try: () => {
+      const { exitCode, stderr } = Bun.spawnSync(
+        [process.execPath, "add", "--cwd", cache, `${ADAPTER}@1.0.22`],
+        { env: { HOME: cache, PATH: "/usr/bin:/bin" } },
+      );
+      if (exitCode !== 0) throw new Error(stderr.toString());
+      fs.writeFileSync(
+        path.join(cache, "package.json"),
+        `{"dependencies":{"${ADAPTER}":"latest"}}`,
+      );
+    },
+    catch: problem,
+  });
+const early = (
+  call: Call,
+  web: string,
+  number: string,
+  titles: Map<string, string>,
+) =>
+  Effect.gen(function* () {
+    const made = (title: string) =>
+      Effect.map(call("POST", "/session", {}), (session) => {
+        const id = session.get("id").text;
+        titles.set(title, id);
+        return id;
+      });
+    // The first ones want the model in two fields of their own.
+    const say = (id: string, text: string) =>
+      call("POST", `/session/${id}/message`, {
+        parts: [{ type: "text", text }],
+        model: { providerID: "acme", modelID: MODEL },
+        providerID: "acme",
+        modelID: MODEL,
+      });
+    const id = yield* made(`From ${number}`);
+    const at = `${web}/nu-${number}.ts`;
+    turns.push(
+      bash("echo nu; exit 3"),
+      bash("echo nu-ok; echo nu-late >&2"),
+      bash("true"),
+      bash("echo nu-slow; sleep 5", { timeout: 1000 }),
+      bash("dd if=nu"),
+      [["write", { filePath: at, content: "one\n" }]],
+      [["read", { filePath: at }]],
+      [["write", { filePath: at, content: "two\n" }]],
+      [["edit", { filePath: at, oldString: "two", newString: "three" }]],
+      [["edit", { filePath: at, oldString: "none", newString: "two" }]],
+      "Looked at nu",
+    );
+    yield* say(id, "Look at nu");
+    turns.length = 0;
+    turns.push(bash("echo nu-stop; sleep 60"));
+    yield* Effect.forkChild(Effect.ignore(say(id, "Wait for nu")));
+    yield* until(
+      Effect.map(
+        call("GET", `/session/${id}/message`),
+        (all) =>
+          all.list
+            .flatMap((message) => message.get("parts").list)
+            .find(
+              (part) => part.get("state").get("status").text === "running",
+            ) ?? new Any(undefined),
+      ),
+    );
+    yield* Effect.sleep("2 seconds");
+    yield* call("POST", `/session/${id}/abort`);
+    yield* Effect.sleep("2 seconds");
+    turns.length = 0;
+    const back = yield* made(`Taken back later, ${number}`);
+    yield* say(back, "xi one");
+    yield* say(back, "xi two");
+    yield* say(
+      titles.get(YEARS) ?? (yield* made(YEARS)),
+      `omicron in ${number}`,
+    );
+  });
+
 /** What was open when version 1 ended. */
 const open = (
   { call, made, say, runs }: First,
@@ -407,19 +494,23 @@ const later = (call: Call, web: string, ids: ReadonlyMap<string, string>) =>
     const { done } = person(call, web);
     const idOf = (title: string) => ids.get(title) ?? "";
     yield* call("DELETE", `/api/session/${idOf("Deleted later")}`);
-    const back = idOf("Taken back later");
-    const messages = yield* call(
-      "GET",
-      `/api/session/${back}/message?limit=100`,
-    );
-    const two = messages
-      .get("data")
-      .list.find((message) => message.get("text").text === "lambda two");
-    yield* call("POST", `/api/session/${back}/revert/stage`, {
-      messageID: two?.get("id").text,
-      files: false,
-    });
-    yield* call("POST", `/api/session/${back}/revert/commit`);
+    for (const [title, id] of ids) {
+      if (!title.startsWith("Taken back later")) continue;
+      const messages = yield* call(
+        "GET",
+        `/api/session/${id}/message?limit=100`,
+      );
+      const two = messages
+        .get("data")
+        .list.find((message) => message.get("text").text.endsWith(" two"));
+      // Of some sessions, version 2 has no message that anyone could take back.
+      if (two === undefined) continue;
+      yield* call("POST", `/api/session/${id}/revert/stage`, {
+        messageID: two.get("id").text,
+        files: false,
+      });
+      yield* call("POST", `/api/session/${id}/revert/commit`);
+    }
     yield* done(idOf("Went on later"), "lambda three");
     yield* Effect.sleep("1 second");
   });
@@ -471,7 +562,7 @@ const changed = (before: Rows, after: Rows) =>
 
 const record = (paths: ReadonlyArray<string>) =>
   Effect.gen(function* () {
-    const [one = "", two = ""] = paths;
+    const [one = "", two = ""] = paths.slice(-2);
     const home = yield* Effect.acquireRelease(
       Effect.sync(() => fs.mkdtempSync(path.join(tmpdir(), "past-record-"))),
       (folder) =>
@@ -506,9 +597,27 @@ const record = (paths: ReadonlyArray<string>) =>
           body,
         ),
       );
+    const titles = new Map<string, string>();
+    for (const program of paths.slice(0, -2)) {
+      const { stdout } = Bun.spawnSync([program, "--version"]);
+      const number = stdout.toString().trim();
+      yield* Effect.scoped(
+        Effect.flatMap(app(program, home, true), ({ call }) =>
+          Effect.andThen(
+            adapter(path.join(home, ".cache/opencode")),
+            early(call, web, number, titles),
+          ),
+        ),
+      );
+      yield* Console.error(`${number} wrote its sessions`);
+    }
     yield* during(one, true, ({ call }) =>
       Effect.gen(function* () {
         const it = first(call, web);
+        for (const [title, id] of titles)
+          yield* call("PATCH", `/session/${id}`, { title });
+        const years = titles.get(YEARS);
+        if (years !== undefined) yield* it.done(years, "omicron in version 1");
         yield* commands(it);
         yield* Console.error("commands");
         yield* cleared(it);
@@ -575,9 +684,9 @@ if (import.meta.main)
       try: () => process.argv.slice(2),
       catch: problem,
     });
-    if (paths.length !== 2)
+    if (paths.length < 2)
       return yield* problem(
-        "usage: bun scripts/record-takeover.ts VERSION-1 VERSION-2",
+        "usage: bun scripts/record-takeover.ts OLDER… VERSION-1 VERSION-2",
       );
     return yield* record(paths);
   }).pipe(

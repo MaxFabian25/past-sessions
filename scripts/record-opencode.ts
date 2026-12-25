@@ -37,7 +37,7 @@ export type Turn =
   string | ReadonlyArray<readonly [name: string, input: object]>;
 type Json = Readonly<Record<string, unknown>>;
 export type Call = (
-  method: "GET" | "POST" | "DELETE",
+  method: "GET" | "POST" | "DELETE" | "PATCH",
   where: string,
   body?: Json,
 ) => Effect.Effect<Any, RecordError>;

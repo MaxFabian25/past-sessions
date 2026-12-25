@@ -216,7 +216,7 @@ fn messages(mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.lo
         }
         written.push(if there { d.whole(at[1]) } else { std.i64.MIN })
     }
-    late.retain { p => p.order >= file.since && !known.contains(p.id) }
+    late = left_over(mut d, files, late, known, file.since)?
     let out: Vec<Place> = []
     let next: u64 = 0
     for k in 0..own.len() {
@@ -228,6 +228,36 @@ fn messages(mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.lo
     }
     for p in late[next..] { out.push(p.clone()) }
     out
+}
+
+/// The messages of version 1 that count beside those that version 2 has. These are the new ones since the takeover, and the
+/// ones that version 2 couldn't read and skipped. The others were taken back in version 2, which deletes one message and
+/// all that come after it.
+fn left_over(
+    mut d: past.sqlite.Database, files: past.sqlite.Files, all: Vec<Place>, known: Set<str>, since: i64,
+) -> Vec<Place> needs { std.sys.Fs } fails { past.reader.Problem } {
+    let end: u64 = 0
+    for k in 0..all.len() { if known.contains(all[k].id) { end = k + 1 } }
+    let out: Vec<Place> = []
+    let gone = false
+    for k in 0..all.len() {
+        if known.contains(all[k].id) { continue }
+        if all[k].order < since {
+            // After the last one that is still there, the first one that version 2 could read is where they were taken back.
+            if k >= end && !gone { gone = is_readable(mut d, files, all[k].row)? }
+            if gone { continue }
+        }
+        out.push(all[k].clone())
+    }
+    out
+}
+
+/// Whether version 2 can read this message of version 1. It wants the name of an agent there, and the releases before
+/// December 2025 didn't write one.
+fn is_readable(mut d: past.sqlite.Database, files: past.sqlite.Files, row: u64) -> bool needs { std.sys.Fs } fails { past.reader.Problem } {
+    let t = table(d, message_table(true), ["data"])?
+    let at = places(t, ["data"])
+    if d.find(files, t.root, row)? is .Yes { !((try past.json.text_in(std.json.Cursor.new(d.text(at[0])), "agent")).ok() ?? "").is_empty() } else { false }
 }
 
 /// Where the messages of `file` are in the table of one version.

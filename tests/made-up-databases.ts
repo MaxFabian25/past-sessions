@@ -595,7 +595,12 @@ function firstRows(story: Story): Array<Row> {
     rows.push({
       type: "message",
       at,
-      data: { role: "assistant", modelID: "model-3", time: { created: at } },
+      data: {
+        role: "assistant",
+        modelID: "model-3",
+        time: { created: at },
+        agent: "build",
+      },
       parts: [
         { type: "step-start" },
         ...parts,
@@ -675,6 +680,22 @@ function firstRows(story: Story): Array<Row> {
       else tool(at, name, failed(input, "Tool execution aborted"));
     } else if (step.background === true) {
       const isLate = calls % 2 === 0;
+      if (calls % 3 === 0) {
+        // As a release of 2025 wrote it.
+        const words = isLate
+          ? "(Command timed out after 120000 ms)"
+          : "(Command was aborted)";
+        const cut = "(Output was truncated due to length limit)";
+        tool(
+          at,
+          name,
+          done(input, `${printed}\n\n${cut}\n\n${words}`, {
+            exit: null,
+            output: "a",
+          }),
+        );
+        return;
+      }
       const why = isLate
         ? `${name} tool terminated command after exceeding timeout 120000 ms`
         : "User aborted the command";
@@ -806,7 +827,12 @@ function firstRows(story: Story): Array<Row> {
   rows.push({
     type: "message",
     at: rows.at(-1)?.at ?? next(),
-    data: { role: "assistant", mode: "compaction", summary: true },
+    data: {
+      role: "assistant",
+      mode: "compaction",
+      summary: true,
+      agent: "compaction",
+    },
     parts: [{ type: "text", text: "deploy the pool, in short" }],
   });
   return rows;
@@ -936,6 +962,25 @@ function putFirst(
 const wentOn = (all: ReadonlyArray<Row>) =>
   (all[Math.floor(all.length / 2)]?.at ?? 0) + 500;
 
+/** Whether version 2 skipped this message of version 1, the one at `i`, because it couldn't read it. */
+const isSkipped = ({ early = 0 }: Story, row: Row, i: number) =>
+  i < early &&
+  typeof row.data !== "string" &&
+  (row.data["role"] === "assistant" || i < early / 2);
+
+/** What version 2 took over of a session at `taken`, and its own messages. */
+function tookOver(
+  story: Story,
+  all: ReadonlyArray<Numbered>,
+  taken: number,
+): Array<Numbered> {
+  const originals = firstRows(story);
+  return all.filter((row, i) => {
+    const old = originals[i];
+    return row.at >= taken || old === undefined || !isSkipped(story, old, i);
+  });
+}
+
 /**
  * What version 1 has of a session that version 2 took over at `taken`: the messages that both have, one that someone took
  * back in version 2, and what came later.
@@ -953,13 +998,18 @@ function firstAgain(
       .filter((row) => row.at < taken)
       .flatMap(({ id, at }, i) => {
         const row = originals[i];
-        return row === undefined ? [] : [{ ...row, id, at }];
+        if (row === undefined) return [];
+        if (!isSkipped(story, row, i) || typeof row.data === "string")
+          return [{ ...row, id, at }];
+        // That is what it lacks.
+        const { agent: _, ...data } = row.data;
+        return [{ ...row, id, at, data }];
       }),
     {
       type: "message",
       id: `${name}back`,
       at: taken - 1000,
-      data: { role: "user" },
+      data: { role: "user", agent: "build" },
       parts: [{ type: "text", text: "deploy the pool as before" }],
     },
     ...firstRows({
@@ -1121,7 +1171,14 @@ export function databasesOf(
               : Math.max(taken, Date.parse(story.start)),
           );
         for (const [story, messages] of rows)
-          if (story.deleted !== true) putSecond(put, story, messages);
+          if (story.deleted !== true)
+            putSecond(
+              put,
+              story,
+              story.late === undefined
+                ? messages
+                : tookOver(story, messages, taken),
+            );
         for (const story of again)
           putFirst(
             put,

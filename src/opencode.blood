@@ -297,7 +297,19 @@ fn result(state: std.json.Cursor, about: std.json.Cursor) -> (past.entry.Ending,
     if status != "completed" { return (past.entry.Ending.of(if status == "interrupted" { .Ended } else { .Unknown }), printed(text)) }
     let ending = exit_in(about, text)?
     // The text is the app's then, about a command that goes on.
-    (ending, if ending.result is .Background { "" } else { printed(text) })
+    (ending, if ending.result is .Background { "" } else { printed(plain(text, about)?) })
+}
+
+/// What a command printed that a release of 2025 ran. Those put other words below it than later ones.
+fn plain(text: str, about: std.json.Cursor) -> str fails { std.json.Bad } {
+    // Later ones all note this.
+    if past.json.field(about, "truncated")? is .Some(_) { return text.clone() }
+    let end = text.len()
+    for note in ["(Command was aborted)", "(Command timed out after ", "(Output was truncated due to length limit)"] {
+        let own = text[0..end]
+        if (try own.rfind("\n\n$note")).ok() is .Some(at) && own.ends_with(")") && !own[at + 2..].contains("\n") { end = at }
+    }
+    text[0..end].clone()
 }
 
 /// What a command had printed when the person stopped it. The app's words about that come last.
@@ -311,8 +323,15 @@ fn exit_in(about: std.json.Cursor, text: str) -> past.entry.Ending fails { std.j
     if past.json.text_in(about, "status")? == "running" { return past.entry.Ending.of(.Background) }
     if past.json.whole_in(about, "exit")? is .Some(n) { return past.entry.Ending.with(n) }
     let stopped = past.json.truth_in(about, "timeout")? || past.json.truth_in(about, "killed")? || !past.json.text_in(about, "signal")?.is_empty()
-    past.entry.Ending.of(if stopped || text.contains("\nshell tool terminated command after exceeding timeout") || text.contains("\nbash tool terminated command after exceeding timeout") { .Failed } else { .Ended })
+    for words in LATE { if text.contains(words) { stopped = true } }
+    past.entry.Ending.of(if stopped { .Failed } else { .Ended })
 }
+
+/// How version 1 told the agent that a command took too long. One release had a third `m` in the word.
+const LATE: [str; 4] = [
+    "\nshell tool terminated command after exceeding timeout", "\nbash tool terminated command after exceeding timeout",
+    "\nbash tool terminated commmand after exceeding timeout", "\n\n(Command timed out after ",
+]
 
 /// What the app says about a command that ran and was stopped.
 const STOPPED: [str; 2] = ["Tool execution aborted", "Command cancelled"]

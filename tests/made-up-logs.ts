@@ -97,6 +97,11 @@ export interface Story {
   readonly deleted?: boolean;
   /** For OpenCode: how many messages are left after someone took the others back. Another session can still have copies. */
   readonly left?: number;
+  /**
+   * For OpenCode: how many messages are from a release of 2025. Version 2 can't read the agent's, nor the person's in the
+   * first half, and skipped them when it took the session over.
+   */
+  readonly early?: number;
   /** For OpenCode: what version 1 added after version 2 had taken the session over. */
   readonly late?: ReadonlyArray<Step>;
   readonly id: string;

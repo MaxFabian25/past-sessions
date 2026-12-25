@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { PROGRAM, run } from "./compare.ts";
 import { homes, last, shown, story } from "./homes.ts";
 import type { LogFile, Step, Story } from "./made-up-logs.ts";
-import { OPENCODE } from "./oracle.ts";
+import { OPENCODE, readAll } from "./oracle.ts";
 
 const { homeWith, homeOf, homeKept } = homes();
 
@@ -276,6 +276,17 @@ describe("OpenCode", () => {
       ran("a", `x\n\n${note("shell_metadata", late("shell"))}`),
       ran("b", `x\n\n${note("bash_metadata", late("bash"))}`),
       ran("c", `x\n\n${note("metadata", "User aborted the command")}`),
+      // Releases of 2025 wrote it in other ways.
+      ran(
+        "a",
+        `x\n\n${note("bash_metadata", late("bash").replace("mm", "mmm"))}`,
+      ),
+      ran("a", "x\n\n(Command timed out after 120000 ms)"),
+      ran(
+        "c",
+        "x\n\n(Output was truncated due to length limit)\n\n(Command was aborted)",
+      ),
+      ran("e", "x\n\n(Command was aborted)\ny", 0),
       // The command itself printed this one.
       ran("d", `${note("metadata", "a")}\n\n${note("metadata", "b")}\nend`, 0),
       ran("e", "(no output)", 0),
@@ -308,6 +319,10 @@ describe("OpenCode", () => {
       ["a", "failed", "x"],
       ["b", "failed", "x"],
       ["c", "ended", "x"],
+      ["a", "failed", "x"],
+      ["a", "failed", "x"],
+      ["c", "ended", "x"],
+      ["e", "ok", 0, "x\n\n(Command was aborted)\ny"],
       [
         "d",
         "ok",
@@ -632,6 +647,45 @@ describe("OpenCode", () => {
     ]);
   });
 
+  test("messages of 2025, which version 2 can't read and skipped", () => {
+    const words = ["One", "Two", "Three", "Four", "Five", "Six"];
+    const steps = words.map((you) => ({ you }));
+    const home = homeOf(own(steps, { late: [] }));
+    const texts = () => shown(home, ses(1)).map(({ text }) => text);
+    const set = (...all: ReadonlyArray<string>) => {
+      change(home, (db) => {
+        for (const sql of all) db.run(sql);
+      });
+    };
+    const noAgent = "UPDATE message SET data = json_remove(data, '$.agent')";
+    // Version 2 has none of them, as with most sessions from then. All are older than the takeover.
+    set("DELETE FROM session_message", "UPDATE kv SET time_created = 9e12");
+    expect(run(home, ["show", ses(1)]).stdout).not.toContain("One");
+    set(noAgent);
+    const before = ["One", "Two", "Three", "deploy the pool as before"];
+    expect(texts()).toEqual(before);
+    // Someone took the second one back in version 2, and with it all that came after it.
+    const agent = (id: string) =>
+      `UPDATE message SET data = json_set(data, '$.agent', 'build') WHERE id = '${id}'`;
+    const db = new Database(path.join(home, FILE), { readonly: true });
+    const ids = db
+      .query<{ id: string }, []>("SELECT id FROM message ORDER BY time_created")
+      .all()
+      .map(({ id }) => id);
+    db.close();
+    const [one = "", two = "", three = ""] = ids;
+    set(agent(two));
+    expect(texts()).toEqual(["One"]);
+    // Version 2 still has the third one, so nobody took back what comes before it.
+    set(
+      `INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data)
+         SELECT id, session_id, 'user', 1, time_created, time_updated, '{"text":"Three"}' FROM message WHERE id = '${three}'`,
+      agent(one),
+    );
+    expect(texts()).toEqual(before);
+    expect(readAll(home)[0]?.messages.map(({ text }) => text)).toEqual(before);
+  });
+
   test("a takeover that isn't done yet", () => {
     const home = homeOf(
       ...[1, 2, 3].map((n) =>
@@ -651,16 +705,16 @@ describe("OpenCode", () => {
       );
     });
     const texts = () =>
-      run(home, ["said", "pool", "--json"])
-        .stdout.matchAll(/"text":"([^"]*)"/g)
-        .map(([, text]) => text)
-        .toArray()
-        .toSorted();
-    expect(texts()).toEqual(["Pool 1", "Pool 3"]);
+      new Set(
+        run(home, ["said", "pool", "--json"])
+          .stdout.matchAll(/"text":"([^"]*)"/g)
+          .map(([, text]) => text),
+      );
+    expect(texts()).toEqual(new Set(["Pool 1", "Pool 3"]));
     // It hasn't come to any session yet, or notes that in a way that past doesn't know.
     for (const value of ['{"phase":"sessions"}', "{}", "deploy"]) {
       change(home, (db) => db.query("UPDATE kv SET value = ?").run(value));
-      expect(texts()).toEqual(["Pool 1", "Pool 2", "Pool 3"]);
+      expect(texts()).toEqual(new Set(["Pool 1", "Pool 2", "Pool 3"]));
     }
   });
 

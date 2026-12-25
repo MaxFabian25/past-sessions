@@ -832,6 +832,15 @@ function printedBy(text: string): string {
   return /^\(no output(, exit code 0)?\)$/.test(own) ? "" : own;
 }
 
+/** What a command printed that a release of 2025 ran, without the words that the app put below it then. */
+function printedBefore(about: Any, text: string): string {
+  if (about.get("truncated").value !== undefined) return text;
+  return text
+    .replace(/\n\n\(Command was aborted\)$/, "")
+    .replace(/\n\n\(Command timed out after [^\n]*\)$/, "")
+    .replace(/\n\n\(Output was truncated due to length limit\)$/, "");
+}
+
 /** What the app noted about a call. Before version 2.0 this had another name. */
 const notesOf = (state: Any) =>
   state.get("metadata").value === undefined
@@ -889,7 +898,9 @@ function endedAs(
     about.get("timeout").value === true ||
     about.get("killed").value === true ||
     about.get("signal").text !== "" ||
-    /\n(shell|bash) tool terminated command after exceeding timeout/.test(text);
+    /\n(shell|bash) tool terminated com{2,3}and after exceeding timeout|\n\n\(Command timed out after /.test(
+      text,
+    );
   return { result: isStopped ? "failed" : "ended" };
 }
 
@@ -907,7 +918,11 @@ function toolEnd(state: Any): ReturnType<typeof endedAs> & {
   switch (state.get("status").text) {
     case "completed": {
       const end = endedAs(about, text);
-      return { ...end, output: end.shell === undefined ? printedBy(text) : "" };
+      return {
+        ...end,
+        output:
+          end.shell === undefined ? printedBy(printedBefore(about, text)) : "",
+      };
     }
     case "interrupted":
       return { result: "ended", output: printedBy(text) };
@@ -981,7 +996,9 @@ function laterEnd(
 
 /**
  * The rows of a session's messages in their order: those of version 2, and those that only version 1 has. When version 2
- * has a message from version 1, its old row says what it was.
+ * has a message from version 1, its old row says what it was. Of the older ones that it lacks, those without an `agent`
+ * were never in it, and neither was any that comes before one that it has. From the first other one on, someone took
+ * them back.
  */
 function messagesOf(
   db: Database,
@@ -1007,8 +1024,17 @@ function messagesOf(
     "SELECT * FROM message WHERE session_id = ? ORDER BY time_created, id",
     id,
   );
-  for (const row of olds) {
-    if (known.has(row.get("id").text) || time(row) < since) continue;
+  const isKnown = (row: Any) => known.has(row.get("id").text);
+  const lastKnown = olds.findLastIndex(isKnown);
+  const taken = olds.findIndex(
+    (row, i) =>
+      i > lastKnown &&
+      time(row) < since &&
+      parsed(row.get("data").text).get("agent").text !== "",
+  );
+  for (const [i, row] of olds.entries()) {
+    if (isKnown(row) || (time(row) < since && taken >= 0 && i >= taken))
+      continue;
     // It comes before the first one of version 2 that is newer.
     const next = out.findIndex((m) => !m.isFirst && time(m.row) > time(row));
     out.splice(next < 0 ? out.length : next, 0, { row, isFirst: true });

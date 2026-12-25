@@ -61,6 +61,7 @@ describe.each([
     file: `/home/ada/web/${name}`,
     how,
   });
+  const rule: unknown = expect.stringContaining("specified a rule");
   const ran = (command: string, result: string, ...more: Array<unknown>) => {
     const [exit, output] =
       typeof more[0] === "number" ? more : [undefined, more[0]];
@@ -88,7 +89,7 @@ describe.each([
       ran("echo beta-ok", "ok", 0, "beta-ok\n"),
       ran("true", "ok", 0),
       ran("echo beta-slow; sleep 5", "failed", "beta-slow\n"),
-      ran("dd if=beta", "refused", expect.stringContaining("specified a rule")),
+      ran("dd if=beta", "refused", rule),
       agent("Ran them"),
       ran("echo by hand", "ended", "by hand\n"),
       you("Clean up"),
@@ -231,17 +232,17 @@ describe.each([
     expect(show(before, title)).toEqual([...story]);
     expect(show(after, title)).toEqual([...story]);
     // The copy has the first or the last 30,000 letters of what version 1 cleared, whichever version 1 kept.
-    const cut =
-      version === "1.2.0"
+    const cut = (output: string) => {
+      const end = output.slice(output.indexOf("»") + 1);
+      return version === "1.2.0"
         ? "«x*30000»\n\n..."
-        : expect.stringMatching(/^\.\.\.\n\n«x\*299\d\d»(delta-end|filler)\n$/);
+        : `...\n\n«x*${String(30_000 - end.length)}»${end}`;
+    };
     let count = title === "Cleared" ? 5 : 0;
     expect(show(copy, title)).toEqual(
       story.map((entry) =>
-        "output" in entry &&
-        String(entry.output).startsWith("«") &&
-        (count -= 1) >= 0
-          ? { ...entry, output: cut }
+        String(entry["output"]).startsWith("«") && (count -= 1) >= 0
+          ? { ...entry, output: cut(String(entry["output"])) }
           : entry,
       ),
     );
