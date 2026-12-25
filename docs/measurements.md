@@ -159,3 +159,53 @@ Those 15 were read one by one. Eight change only how much of a log is read, six 
 | `rg -c -z -uu -F -i deploy` | 1.07 s | 0.60 s to 12.15 s   | 43 MB  |
 
 On the Mac, `past said`, `past ran`, and `past touched` took 3.6 s to 4.4 s and 44 MB to 62 MB before the review, and 3.6 s to 4.8 s and 53 MB to 56 MB after it. On the PC's Claude Code logs alone, they took, before the review, as much processor time as version 0.1.0, 2.5 s to 2.9 s, and found the same number of matches. The check for races between threads wasn't repeated.
+
+## With OpenCode
+
+Measured on 25 December 2026, with the program that becomes version 0.2.0. The second reader got a part for OpenCode's sessions, written from [opencode-logs.md](opencode-logs.md), and one for the folders of Antigravity's. It copies the database and opens the copy with the SQLite library of Bun, so the two readers share no code for databases either.
+
+| Logs                                                                                       | Questions | Matches   | Differences |
+| ------------------------------------------------------------------------------------------ | --------- | --------- | ----------- |
+| Made-up logs and databases with random content, 2,378 sets with 4,267 sessions of OpenCode | 463,842   | 4,028,020 | 0           |
+| Real database of OpenCode on the PC: 121 sessions, 199 MB                                  | 14        | 8,127     | 0           |
+| Real logs on the PC, Antigravity's: 2,051 logs, 1,430 MB                                   | 14        | 240,855   | 0           |
+| Real logs on the PC, Claude Code's: 479 logs, 3,004 MB                                     | 14        | 145,703   | 0           |
+| Real logs on the Mac, all four apps: 2,513 logs, 9,503 MB                                  | 14        | 607,425   | 0           |
+| Real logs on the laptop, all four apps: 1,979 logs, 2,480 MB                               | 14        | 144,317   | 0           |
+
+The Mac has 7 sessions of OpenCode and the laptop 15. After the comparisons on these two, the program changed a little: in the order of old messages, and in the time of a session.
+
+The first random sets had 14 differences in 341,807 questions. All were faults of the second reader or of the made-up databases. Counting in the real databases found one of the program: OpenCode notes a time for each session, and in 142 of 143 it is older than the last message, by up to 131 seconds. So the newest sessions could come in the wrong order, and `past` now takes the time of the last message.
+
+**While another program writes:** `tests/writer.ts` added and deleted pairs of messages, moved the log into the database, and packed the database again, while two or three programs at a time searched it. An answer with half a pair, or with an older state than the answer before, counts as wrong.
+
+| Journal of the database          | Time      | Answers | Wrong | Notes that it kept changing |
+| -------------------------------- | --------- | ------- | ----- | --------------------------- |
+| Log (`wal`), as the apps have it | 8 minutes | 159,059 | 0     | 0                           |
+| No log (`delete`)                | 8 minutes | 138,144 | 0     | 19                          |
+| Log, without the check           | 2 minutes | 71,326  | 783   | 0                           |
+| No log, without the check        | 2 minutes | 95,456  | 57    | 0                           |
+
+For the last two, the look at the state after reading was taken out of the program. Without a log, the database changes in place, so `past` more often finds no quiet moment and says so.
+
+| Check                                   | Size                                | Result                                           |
+| --------------------------------------- | ----------------------------------- | ------------------------------------------------ |
+| Damaged databases                       | 56,466 runs                         | each ended with one of the three exit statuses   |
+| Damaged logs                            | 34,738 runs                         | the same                                         |
+| Damaged databases with AddressSanitizer | 57,006 runs                         | no memory error                                  |
+| Damaged logs with AddressSanitizer      | 18,832 runs                         | no memory error                                  |
+| Planted mistakes                        | all 654 places in the changed lines | 470 noticed, 129 refused by the compiler, 55 not |
+
+In the first round, 137 of 668 weren't noticed. All were read one by one, and tests were added for those that could change an answer. The 55 that are left take another way to the same answer, or matter only for a database that is damaged or has a form that neither app writes. The exceptions are small: two move the limit of 16 MiB by one byte, two matter only when the computer can't say whether a file is there, and one only when two messages of version 1 have the same time and their session changes while it is read.
+
+**Times and memory:** on a runner of GitHub with 4 threads and nothing else to do, with made-up databases of three sizes. Each number is the median of nine runs.
+
+| Command                    | 8 MB  | 143 MB | 1,558 MB |
+| -------------------------- | ----- | ------ | -------- |
+| `past said deploy`         | 16 ms | 90 ms  | 909 ms   |
+| `past ran deploy`          | 12 ms | 91 ms  | 916 ms   |
+| `past ran --output needle` | 16 ms | 167 ms | 1,746 ms |
+| `past sessions`            | 4 ms  | 4 ms   | 23 ms    |
+| The most memory of any     | 7 MB  | 8 MB   | 9 MB     |
+
+On the PC's real logs, `past` held at most 28 MB for OpenCode's database, 48 MB for Antigravity's logs, and 49 MB for Claude Code's. Its times there aren't given, because other work kept the PC too busy for them to say anything. The check for races between threads wasn't repeated.
