@@ -575,14 +575,14 @@ fn first_from(page: [u8], s: Shape, row: u64) -> u64 fails { past.reader.Problem
     low
 }
 
-/// Asks the system for the first `count` pages of these rows of the table at `root`. A long row mostly goes on right after the
-/// page where it starts. `now` is the row that is read next.
-pub fn Database.expect(mut db: Database, files: Files, root: u64, now: u64, rows: Vec<u64>, count: u64) needs { std.sys.Fs } fails { past.reader.Problem } {
+/// Asks the system for the pages where these rows of the table at `root` start. `now` is the row that is read next.
+pub fn Database.expect(mut db: Database, files: Files, root: u64, now: u64, rows: Vec<u64>) needs { std.sys.Fs } fails { past.reader.Problem } {
     if rows.is_empty() { return }
     let (_, levels) = db.leaf_of(files, root, now, DEEPEST)?
     let soon: Vec<u64> = []
     for row in rows { soon.push(db.leaf_of(files, root, row, levels)?.0) }
-    db.ask_for(files, soon, count)
+    // A long row mostly goes on right after the page where it starts. Asking for that, too, costs a disk little.
+    db.ask_for(files, soon, 3)
 }
 
 /// How the start of the row, which is one of an index, compares with `key`. SQLite puts numbers before texts, and texts

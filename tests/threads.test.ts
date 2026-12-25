@@ -72,7 +72,7 @@ describe("a thread whose app has no log of it", () => {
     // Claude Code tells T3 Code only how some of the commands ended that failed, and moves and deletes files with others.
     const isClaude = agent === undefined && app === "claude";
     const isCodex = agent === undefined && app === "codex";
-    const canMove = isCodex || app === "opencode";
+    const canMove = agent !== undefined || isCodex || app === "opencode";
     // The others don't tell T3 Code that a command was refused, so it failed there.
     const knowsRefused = isClaude || isCodex;
     expect(shown(home, THREAD, "--output")).toEqual(
@@ -97,14 +97,16 @@ describe("a thread whose app has no log of it", () => {
         { file: `${W}/src/pool.ts`, how: "changed" },
         ...(canMove
           ? [
-              { file: `${W}/a.ts`, how: "changed" },
+              // The other apps copied it.
+              {
+                file: `${W}/a.ts`,
+                how: agent === undefined ? "changed" : "read",
+              },
               { file: `${W}/b.ts`, how: "created" },
             ]
           : []),
         { file: `${W}/docs/pool.md`, how: "created" },
-        ...(canMove || agent !== undefined
-          ? [{ file: `${W}/c.ts`, how: "deleted" }]
-          : []),
+        ...(canMove ? [{ file: `${W}/c.ts`, how: "deleted" }] : []),
         {
           role: "agent",
           text: "How big?\n- Small: one file\n- Large: A choice",

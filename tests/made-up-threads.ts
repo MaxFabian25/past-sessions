@@ -110,6 +110,26 @@ const DRIVERS = {
   opencode: "opencode",
 };
 
+/** How some apps name each file that they changed: with a word of their own for what happened to it. */
+const WORDS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  claudeAgent: {},
+  antigravity: {},
+  codex: { add: "add", update: "update", delete: "delete", move: "update" },
+  opencode: {
+    add: "added",
+    update: "modified",
+    delete: "deleted",
+    move: "move",
+  },
+  other: {
+    add: "add",
+    update: "modify",
+    delete: "delete",
+    move: "move",
+    copy: "copy",
+  },
+};
+
 /** What the apps call the path of a file that the agent reads. */
 const PATHS: Readonly<Record<string, string>> = {
   antigravity: "Path",
@@ -199,31 +219,15 @@ const NOISE: ReadonlyArray<Item> = [
 /** One step as T3 Code keeps it, or nothing when it has no such thing. */
 function itemOf(step: Step, driver: string, folder: string): Item | undefined {
   const isCodex = driver === "codex";
-  // These apps name each file with a word of their own for what happened to it.
-  const words = new Map(
-    isCodex
-      ? [
-          ["add", "add"],
-          ["update", "update"],
-          ["delete", "delete"],
-          ["move", "update"],
-        ]
-      : driver === "opencode"
-        ? [
-            ["add", "added"],
-            ["update", "modified"],
-            ["delete", "deleted"],
-            ["move", "move"],
-          ]
-        : [],
-  );
+  const words = new Map(Object.entries(WORDS[driver] ?? WORDS["other"] ?? {}));
   const list = (what: string, path: string, more: Json = {}) => {
     const operation = words.get(what);
     return operation === undefined
       ? {}
       : { changes: [{ operation, path, ...more }] };
   };
-  const did = (operation: string) => (isCodex ? {} : { operation });
+  const did = (operation: string) =>
+    /^(antigravity|claudeAgent|opencode)$/.test(driver) ? { operation } : {};
   const change = (file: string, more: Json, status = "completed"): Item => ({
     type: "file_change",
     status,
@@ -352,7 +356,7 @@ function itemOf(step: Step, driver: string, folder: string): Item | undefined {
   }
   if ("deletes" in step) {
     // Antigravity and Claude Code have no tool for that.
-    if (/^(antigravity|claudeAgent)$/.test(driver)) return undefined;
+    if (words.size === 0) return undefined;
     return change(step.deletes, {
       ...did("delete"),
       ...list("delete", step.deletes),
@@ -365,7 +369,13 @@ function itemOf(step: Step, driver: string, folder: string): Item | undefined {
         ? undefined
         : change(
             step.renamed,
-            list("move", step.renamed, { oldPath: step.edits }),
+            list(
+              words.has("copy") && step.renamed.length % 2 === 0
+                ? "copy"
+                : "move",
+              step.renamed,
+              { oldPath: step.edits },
+            ),
           );
     return change(step.edits, {
       ...(step.to === undefined ? {} : did("edit")),

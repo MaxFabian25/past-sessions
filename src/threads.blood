@@ -343,12 +343,10 @@ fn piece(
     let t = past.database.table(d, "${TABLES}turn_items", ["thread_id", "run_id", "provider_thread_id", "ordinal", "type", "payload_json"])?
     let at = past.database.places(t, ["provider_thread_id", "ordinal", "type", "payload_json", "run_id"])
     let wanted = types(sift.want)
-    // Most of an output is on later pages, and a search needs it only when it was asked for.
-    let soon: u64 = if sift.output || sift.want is .All { 3 } else { 1 }
     let k = entries.next
     while k < entries.all.len() && bytes.len() < past.reader.STEP {
         let row = entries.all[k].row
-        if k == entries.next || k % past.sqlite.AHEAD == 0 { d.expect(files, t.root, row, entries.soon(k), soon)? }
+        if k == entries.next || k % past.sqlite.AHEAD == 0 { d.expect(files, t.root, row, entries.soon(k))? }
         let there = d.find(files, t.root, row, if entries.all[k].kind == TASK { AFTER_TASK } else { AFTER_INPUT })?
         k += 1
         if there is .No { continue }
