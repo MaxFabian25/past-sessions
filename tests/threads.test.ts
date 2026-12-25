@@ -1430,6 +1430,7 @@ const NOT_SEEN: ReadonlyArray<RegExp> = [
   /^checkpoint of codex: files/,
   // These were read only in the source of T3 Code.
   /^proposed_plan /,
+  /^thread: historyOrigin/,
   /^user_message of (antigravity|codex): idleCompaction/,
   /^(user|assistant)_message of \w+: startedAt: null/,
   /^user_input_request of codex: questionAnswer\.answers\.\*\[\]/,

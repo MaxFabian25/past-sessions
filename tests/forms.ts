@@ -195,6 +195,9 @@ export const EVERY_THREAD: ReadonlyArray<Story> = (
           ...(agent === "cursor" ? { agent } : {}),
           ...(native ? { native, parent: "thread-000" } : {}),
           ...(n === 5 && !native ? { far: true, unnamed: true } : {}),
+          ...(n === 4 && !native
+            ? { imported: { by: "migration:v1", steps: EVERY } }
+            : {}),
         },
       };
     }),

@@ -223,13 +223,14 @@ Measured on 25 December 2026, with the program that becomes version 0.2.0. The s
 
 | Logs                                                                          | Questions | Matches   | Differences |
 | ----------------------------------------------------------------------------- | --------- | --------- | ----------- |
-| Made-up logs and databases with random content, 2,082 sets, all five apps     | 450,348   | 3,665,556 | 0           |
-| Real database on the laptop, as if no log were there: 2,288 threads           | 72        | 18,082    | 0           |
-| Real database on the laptop, beside its logs: 1,067 threads that no log has   | 72        | 19,611    | 0           |
+| Made-up logs and databases with random content, 5,455 sets, all five apps     | 1,180,179 | 9,659,966 | 0           |
+| Real database on the laptop, as if no log were there: 2,688 threads           | 864       | 51,751    | 0           |
+| Real database on the laptop, beside its logs: 1,079 threads that no log has   | 144       | 32,971    | 0           |
 | Real database on the PC, beside its logs: 69 of 8,684 threads that no log has | 20        | 3,000     | 0           |
-| Real logs of the four apps on the laptop, 2,908 MB                            | 56        | 159,579   | 0           |
+| Real logs of the four apps on the laptop, 2,873 MB                            | 56        | 160,087   | 0           |
+| Real database of OpenCode on the PC                                           | 14        | 8,040     | 0           |
 
-The program prints the newest 1,000 matches of a question at most, and only those were compared one by one. In the third row, 22 of them came from the database. The other 19,589 came from logs, and each named the right thread. For the older ones, their number was compared. The logs of the four apps were read again because messages of Claude Code count in another way since this version. On the PC, other work kept the computer too busy for more than a small part, and on the Mac there was no memory left for it.
+The program prints the newest 1,000 matches of a question at most, and only those were compared one by one. In the third row, 27 of them came from the database. The other 32,944 came from logs, and each named the right thread. For the older ones, their number was compared. The logs of the four apps were read again because messages of Claude Code count in another way since this version. On the PC, other work kept the computer too busy for more than a small part, and on the Mac there was no memory left for it.
 
 **The program from before this version** and the new one also got ten questions about the PC's real logs, without T3 Code's database. For the seven about commands and files, all matches were the same: up to 1,000 of each were compared one by one, and of the others the number. The three about messages differ, as they should. In one of them, all 191 messages that were gone began with the words of a message that T3 Code writes itself. Others now belong to another agent, or are what Claude Code says before it uses a tool.
 
