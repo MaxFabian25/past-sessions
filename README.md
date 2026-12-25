@@ -168,7 +168,7 @@ An older Codex log can also say `refused` about a command that had started, and 
 - **The middle of a long output can be missing.** Claude Code, Antigravity, and OpenCode shorten it in the log, and keep the whole of it in another file, which `past` doesn't search.
 - **Some changed files are missing.** When a command changes a file without naming it, only the app can have noted that.
 - **Codex's logs from before version 0.62 weren't tried.** That is November 2025. [docs/codex-logs.md](docs/codex-logs.md) lists the forms since then, and what the older ones can't tell. The oldest logs of Antigravity that were tried are from November 2026: see [docs/antigravity-logs.md](docs/antigravity-logs.md).
-- **OpenCode's sessions from before version 1.2 are found only when a later version has taken them over.** That was February 2026. The forms of 1.2 to 1.19 were tried only on sessions that 1.19.6 wrote for a test, and on made-up ones: see [docs/opencode-logs.md](docs/opencode-logs.md).
+- **OpenCode's sessions from before version 1.2 are found only when a later version has taken them over.** That was February 2026. The forms of version 1 were tried only on sessions that five of its releases wrote for a test, and on made-up ones: see [docs/opencode-logs.md](docs/opencode-logs.md).
 - **Only Claude Code, Codex, Antigravity, and OpenCode on this computer are searched.** For other agents, look at the tools in the [comparison](docs/comparison.md).
 - **A line or message of more than 16 MiB is skipped,** with a note.
 

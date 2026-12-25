@@ -1,8 +1,14 @@
 # The forms of OpenCode's sessions
 
-`past` reads these from version 0.2.0 on. OpenCode has no log files. It keeps its sessions in a SQLite database, and [sqlite.md](sqlite.md) says how `past` reads that. The forms below come from OpenCode's [public source](https://github.com/anomalyco/opencode), read at 1.2.0, 1.19.6, 2.0.0, 2.2.7, 2.3.2, 2.5.1, and at its newest state of 24 December 2026. They were then compared with the real databases of three computers, which hold 143 sessions of the versions 2.0.30 to 2.6.6, by counting the names of tables, fields, types, and tools.
+`past` reads these from version 0.2.0 on. OpenCode has no log files. It keeps its sessions in a SQLite database, and [sqlite.md](sqlite.md) says how `past` reads that. The forms below come from OpenCode's [public source](https://github.com/anomalyco/opencode), read at 0.6.10, 1.0.50, 1.0.150, 1.2.0, 1.19.6, 2.0.0, 2.2.7, 2.3.2, 2.5.1, 2.6.7, and at its newest state of 24 December 2026. They were then compared with the real databases of three computers, which hold 143 sessions of the versions 2.0.30 to 2.6.6, by counting the names of tables, fields, types, and tools.
 
-`tests/opencode-rows.json` has rows that OpenCode itself wrote: 1.19.6, then 2.6.7, which took the session over, and then 1.19.6 again. Both ran in an empty home folder, with a stand-in for the model that calls each tool. `bun scripts/record-opencode.ts` does that again with other versions. The tests check what `past` finds in those rows, and that the made-up databases have the same forms.
+Three files in `tests/` have rows that OpenCode itself wrote, in an empty home folder and with a stand-in for the model that calls each tool. The tests check what `past` finds in those rows, and that the made-up databases have the same forms.
+
+| File                   | What wrote the rows                                                                                                            | Script                       |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------- |
+| `opencode-rows.json`   | 1.19.6, then 2.6.7, which took the session over, and then 1.19.6 again                                                         | `scripts/record-opencode.ts` |
+| `takeover-1.2.0.json`  | 0.6.10, 1.0.50, 1.0.150, and then 1.2.0, with a session for each state that one can be in. The same after 2.6.7 took them over | `scripts/record-takeover.ts` |
+| `takeover-1.19.6.json` | The same from 1.19.6 and 2.6.7                                                                                                 | `scripts/record-takeover.ts` |
 
 ## Where they are
 
@@ -19,7 +25,7 @@ Before version 1.2, of February 2026, OpenCode had a folder of small files, `sto
 | `session_part`               | 173            | The parts of a message of the agent, in the order of `ordinal`. Newer versions keep them here          |
 | `session`, `message`, `part` | none           | The same from version 1, for people who haven't moved to version 2                                     |
 
-**Version 2 takes the sessions of version 1 over** once: it copies them into its own tables, with the same IDs, and keeps the old ones. In the table `kv`, the row `migration.v1-v2` has the time when it started. Version 1 still gets releases and uses the same database, and what someone adds with it later is only in its own table. So `past` reads a session that is in both from the new tables, together with the messages of version 1 that are newer than that time and that the new tables lack. Each stands where its time puts it. An older message that the new tables lack was taken back in version 2, or is one of the app's own, so it is left out.
+**Version 2 takes the sessions of version 1 over** once: it writes them into its own tables in its own form, with the same IDs. It never changes or deletes a row of version 1, and version 1 still gets releases and uses the same database. So a session can be in both, and [the last section](#when-version-2-takes-a-session-over) says what `past` takes from where.
 
 **The beta of version 2,** from May to August 2026, kept its messages in `session_message` beside the table `session` of version 1, and had no `session_v2`. `past` reads that form as well. Before June, that table had no `seq`, and the time of a message gives its place. A tool's `metadata` was called `structured` then, and what your own command printed was the text in `output` itself. This is read after the source of that time. There was no real database of the beta to compare it with.
 
@@ -55,7 +61,7 @@ The other 31 tables are left out:
 
 **An agent's report to the agent that started it** is found once, in the subagent's session. The parent has a copy in a `synthetic` message, which is left out. The same is true for a message that an agent sends to another session. When someone has deleted the subagent's session, `past` doesn't find its report, although the copy is still there.
 
-**A session can go on from another one** as a copy of its messages. A copy has the `seq` and the `time_created` of the message, and an ID that ends with `_` and that number. `past` leaves a copy out as long as the first session still has the message. When someone took it back there, the copy is all that is left, and is found.
+**A session can go on from another one** as a copy of its messages. A copy has the `seq` and the `time_created` of the message, and an ID that ends with `_` and that number. `past` leaves a copy out as long as the first session still has the message. When someone took it back there, the copy is all that is left, and is found. Two sessions that both go on from that one can each have such a copy then, and `past` shows both. Version 1 doesn't note which session a copy comes from. So what was said before the copy counts in both sessions there.
 
 A message of version 1 has its `role` in the data, `user` or `assistant`, and everything else in the table `part`. `past` puts the texts of a message of yours together, and leaves out those that are marked `synthetic` or `ignored`, because the app wrote them. A command that you ran with `!` is a tool of the agent there. A message with `"summary": true` is the app's summary of what came before, and is left out as in version 2.
 
@@ -102,15 +108,68 @@ A tool and its result are in one place: `state.input`, `state.status`, and `stat
 | `completed`            | `metadata.status` is `running`                                | The end from a later message |
 | `completed`            | None of these, as in some calls of `execute` and in version 1 | `ended`                      |
 | `error`                | `metadata.interrupted`, or `error.type` is `aborted`          | `ended`                      |
+| `error`                | `error.type` is `tool.interrupted`                            | `no end`                     |
 | `error`                | `The user declined this tool call`                            | `refused`                    |
 | `error`                | Any other error                                               | `refused`                    |
 | `error`, in `execute`  | No reason is noted there                                      | `failed`                     |
 | `running`, `streaming` |                                                               | `no end`                     |
 
-Any other error means `refused`, because a command that ran always has its exit status, its signal, or the time limit that stopped it. The errors that are left come from you, a rule, a hook, or the app, before the command started. Version 1 has the error as a text. There, `Tool execution aborted` means that the command was stopped, and one that ran too long has a note about that at the end of its output.
+Any other error means `refused`. A command that ran has its exit status, its signal, or the time limit that stopped it, or one of the three errors above it in the table. The errors that are left come from you, a rule, a hook, or the app, before the command started. `tool.interrupted` is what version 2 writes about a command of version 1 that had no end when it took the session over.
+
+Version 1 has the error as a text. There, `Tool execution aborted` means that the command was stopped, or that the app ended while it was still waiting for your permission. One that ran too long has a note about that at the end of its output, and `past` takes that note away:
+
+| Written by         | Note                                                                                                                                         |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2025, up to 1.0.1x | `(Command timed out after 120000 ms)`, `(Command was aborted)`, or `(Output was truncated due to length limit)` as the last paragraphs       |
+| Later ones         | `bash tool terminated command after exceeding timeout 120000 ms` or `User aborted the command` between `<bash_metadata>` and its closing tag |
+
+Version 1.0.150 wrote `commmand` there. The tag was called `shell_metadata` and `metadata` at times, and the tool `shell`.
 
 **A command that takes longer than its time limit goes on in the background,** and so does one that the agent started that way. When it ends, the app writes a `synthetic` message whose `metadata` has the same `shellID`, with the `exit`, `signal`, or `timeout`, and `state` as `completed`, `error`, or `cancelled`. `past` shows that end beside the command. The output stands in its text, between a first line with the command and a last line with a closing tag. When the command failed, the last paragraph of that is the app's. Newer versions say where the output ends: `metadata.outputLength` is its length in units of UTF-16. In older ones, up to 2.5.1, `past` knows the app's paragraph by its start: `Exit code: `, `Command timed out `, `Command exited with code `, `Command cancelled`, or `Command was killed`. It takes that away, as it does with `(no output)`. A command that printed such a paragraph itself loses it then.
 
-**What you write when you refuse a call** is a message of yours, and also the output of the command. Version 2 has your words as the `message` of an error with the type `permission.rejected`, and version 1 after `The user rejected permission to use this specific tool call with the following feedback: `. A rule has the same type in version 2. Its message starts with `Permission denied: `, unless whoever wrote the rule gave it a reason of its own. Such a reason can't be told apart from your words.
+**What you write when you refuse a call** is a message of yours, and also the output of the command. Version 2 has your words as the `message` of an error with the type `permission.rejected`, and version 1 after `The user rejected permission to use this specific tool call with the following feedback: `. Version 1.2.0 has `Error: ` before that. A rule has the same type in version 2. Its message starts with `Permission denied: `, unless whoever wrote the rule gave it a reason of its own. Such a reason can't be told apart from your words.
 
 A command of yours has `status` as `exited`, `running`, `timeout`, or `killed`.
+
+## When version 2 takes a session over
+
+Version 2 goes through the sessions of version 1 when it starts, from the last ID down. In the table `kv`, the row `migration.v1-v2` has the time when it began, and in its `value` how far it has come. The code is in [`v1-migration.bun.ts`](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/database/v1-migration.bun.ts), read at 2.6.7.
+
+**What version 2 writes can't hold all that was there,** and the rows of version 1 are still beside it. So `past` reads a message from its old row, and the new row says that it is still there, and where. The answers are then the same before and after. `tests/takeover.test.ts` compares them for each recorded session.
+
+| In version 1                                                                | What version 2 writes                                                                          | What `past` shows, before and after     |
+| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | --------------------------------------- |
+| A message without `agent`, as the next paragraph says                       | Nothing                                                                                        | The message                             |
+| Several texts in one message of yours                                       | One text, with a blank line between them                                                       | The same text                           |
+| A file that you sent                                                        | `files`, or the paragraph `[Attachment unavailable after migration: NAME (TYPE)]` in your text | Your text without that                  |
+| A text of the app in your message                                           | A `synthetic` message                                                                          | Nothing                                 |
+| A command or tool that worked, or that failed                               | The same                                                                                       | The same                                |
+| A result that the app marked as cleared, `time.compacted`                   | `[Old tool result content cleared]` in its place                                               | The whole result                        |
+| A call that you or a rule refused                                           | An error of the type `tool.execution` with the old text                                        | `refused`, and your words               |
+| A command that you stopped, or that was running when the app ended as usual | An error of the type `tool.execution` with the old text                                        | `ended`, with what it had printed       |
+| A command that was running when the app was killed                          | An error of the type `tool.interrupted`, with what the app had noted                           | `no end`, with what it had printed      |
+| A question that nobody had answered                                         | An error of the type `tool.interrupted`                                                        | The question                            |
+| A summary of what came before                                               | A `compaction`, or nothing when the summary had failed                                         | Nothing                                 |
+| A `/command` that a subagent carries out                                    | Nothing                                                                                        | What was said in the subagent's session |
+| A message that you took back, and that version 1 hadn't deleted yet         | The message                                                                                    | The message                             |
+| A copy of a session, and the session of a subagent                          | The same                                                                                       | The same                                |
+| A tool that has another name now                                            | A `system` message that tells the agent                                                        | Nothing                                 |
+
+**Messages of 2025 have no `agent`,** and version 2 skips each message without one. It only says so in the file that it writes for its developers. Your own messages have the field since the middle of November 2025, and the agent's since the middle of December. So a session from before that looks empty in version 2, and one that went on later lacks its beginning.
+
+**A message that only version 1 has** counts when one of these is true. Otherwise someone took it back in version 2, which always deletes one message and all that come after it.
+
+- It is newer than the takeover. Then someone went on with version 1.
+- Version 2 still has a message that comes after it.
+- It has no `agent`, and neither has any other one between it and the last message that version 2 still has.
+
+**A session that only version 1 has** counts when version 2 hasn't come to it yet, or when it is newer than the takeover. Otherwise someone deleted it in version 2, and only what version 1 added later is shown.
+
+**This isn't the same after the takeover:**
+
+- A command that version 1 was still running then has its end afterwards, because version 1 writes that into its own row.
+- What someone deletes or takes back in version 2 is gone, although the old rows still have it.
+- The last messages of a session are missing when they do have an `agent` and version 2 couldn't read them for another reason. The rows don't tell them from messages that someone took back. No version wrote such messages in the recordings.
+- Sessions from before version 0.6 never came into a database, and version 1.2.0 took the later files of 2025 over, but 1.19.6 doesn't do that any more.
+
+**When the old rows are gone,** `past` has only what version 2 wrote. The messages without `agent` are lost then. Of a cleared result, `metadata.output` still has up to 30,000 letters, the first ones from 1.2.0 and the last ones from 1.19.6. When that is missing too, `past` says how many commands OpenCode has cleared. Version 2.6.7 never deletes the old rows itself.

@@ -227,6 +227,69 @@ describe.each([
     "Permission when killed": [you("Remove it"), ran("rm it", "unknown")],
   };
 
+  // Releases of 2025 wrote these before that. Version 2 can't read most of it, and skipped it.
+  const NUMBERS = version === "1.2.0" ? ["0.6.10", "1.0.50", "1.0.150"] : [];
+  const restricted: unknown = expect.stringMatching(
+    /specifically restricted access|specified a rule/,
+  );
+  const EARLY: Readonly<Record<string, (typeof STORIES)[string]>> =
+    Object.fromEntries([
+      ...NUMBERS.flatMap((number) => [
+        [
+          `From ${number}`,
+          [
+            you("Look at nu"),
+            ran("echo nu; exit 3", "failed", 3, "nu\n"),
+            ran("echo nu-ok; echo nu-late >&2", "ok", 0, "nu-ok\nnu-late\n"),
+            ran("true", "ok", 0),
+            // The first one doesn't say that the time was over.
+            ran(
+              "echo nu-slow; sleep 5",
+              number === "0.6.10" ? "ended" : "failed",
+              "nu-slow\n",
+            ),
+            ran("dd if=nu", "refused", restricted),
+            file(`nu-${number}.ts`, "created"),
+            file(`nu-${number}.ts`, "read"),
+            file(`nu-${number}.ts`, "changed"),
+            file(`nu-${number}.ts`, "changed"),
+            agent("Looked at nu"),
+            you("Wait for nu"),
+            ran("echo nu-stop; sleep 60", "ended", "nu-stop\n"),
+          ],
+        ],
+        [
+          `Taken back later, ${number}`,
+          [you("xi one"), agent("Done"), you("xi two"), agent("Done")],
+        ],
+      ]),
+      ...(NUMBERS.length === 0
+        ? []
+        : [
+            [
+              "Through the years",
+              [...NUMBERS, "version 1"].flatMap((number) => [
+                you(`omicron in ${number}`),
+                agent("Done"),
+              ]),
+            ],
+          ]),
+    ]);
+
+  test("sessions that releases of 2025 wrote", () => {
+    for (const [title, story] of Object.entries(EARLY)) {
+      expect(show(before, title)).toEqual([...story]);
+      // Version 2 had the person's messages of this one, so they could take the second one back.
+      const isLess = title === "Taken back later, 1.0.150";
+      expect(show(after, title)).toEqual(
+        isLess ? [you("xi one"), agent("Done")] : [...story],
+      );
+    }
+    if (NUMBERS.length === 0) return;
+    const { stdout } = run(copy, ["said", "nu"]);
+    expect(last(stdout)).toBe("2 matches in 1 of 28 sessions.");
+  });
+
   test.each(Object.keys(STORIES))("%s", (title) => {
     const story = STORIES[title] ?? [];
     expect(show(before, title)).toEqual([...story]);
@@ -253,6 +316,7 @@ describe.each([
     expect(titles?.toSorted()).toEqual(
       [
         ...Object.keys(STORIES),
+        ...Object.keys(EARLY),
         "Deleted later",
         "Taken back later",
         "Went on later",
@@ -261,6 +325,8 @@ describe.each([
     );
   });
 
+  /** The sessions before the takeover, without those of the two subagents. Someone deleted one later. */
+  const count = (old.rows["session"]?.length ?? 0) - 2;
   const lambda = (word: string) => [you(`lambda ${word}`), agent("Done")];
 
   test("what a person did with a session later is in version 2 alone", () => {
@@ -268,7 +334,7 @@ describe.each([
     for (const title of titles)
       expect(show(before, title)).toEqual([...lambda("one"), ...lambda("two")]);
     expect(last(run(before, ["said", "lambda"]).stdout)).toBe(
-      "6 matches in 3 of 22 sessions.",
+      `6 matches in 3 of ${String(count)} sessions.`,
     );
     for (const home of [after, copy]) {
       expect(run(home, ["show", idOf("Deleted later")]).exitCode).toBe(1);
@@ -279,7 +345,7 @@ describe.each([
         ...lambda("three"),
       ]);
       expect(last(run(home, ["said", "lambda"]).stdout)).toBe(
-        "4 matches in 2 of 21 sessions.",
+        `4 matches in 2 of ${String(count - 1)} sessions.`,
       );
     }
   });
@@ -302,12 +368,15 @@ describe.each([
       const { stdout, stderr } = run(home, ["ran", "delta-needle", "--output"]);
       return [last(stdout), stderr];
     };
-    for (const [home, count] of [[before, 22] as const, [after, 21] as const])
+    for (const [home, all] of [
+      [before, count],
+      [after, count - 1],
+      [copy, count - 1],
+    ] as const)
       expect(found(home)).toEqual([
-        `1 match in 1 of ${String(count)} sessions.`,
+        `1 match in 1 of ${String(all)} sessions.`,
         "",
       ]);
-    expect(found(copy)).toEqual(["1 match in 1 of 21 sessions.", ""]);
     // The same without the app's notes about the commands.
     const gone = homeOf(all, ORIGINALS);
     const db = new Database(path.join(gone, FILE));
