@@ -199,6 +199,31 @@ const NOISE: ReadonlyArray<Item> = [
 /** One step as T3 Code keeps it, or nothing when it has no such thing. */
 function itemOf(step: Step, driver: string, folder: string): Item | undefined {
   const isCodex = driver === "codex";
+  // These apps name each file with a word of their own for what happened to it.
+  const words = new Map(
+    isCodex
+      ? [
+          ["add", "add"],
+          ["update", "update"],
+          ["delete", "delete"],
+          ["move", "update"],
+        ]
+      : driver === "opencode"
+        ? [
+            ["add", "added"],
+            ["update", "modified"],
+            ["delete", "deleted"],
+            ["move", "move"],
+          ]
+        : [],
+  );
+  const list = (what: string, path: string, more: Json = {}) => {
+    const operation = words.get(what);
+    return operation === undefined
+      ? {}
+      : { changes: [{ operation, path, ...more }] };
+  };
+  const did = (operation: string) => (isCodex ? {} : { operation });
   const change = (file: string, more: Json, status = "completed"): Item => ({
     type: "file_change",
     status,
@@ -295,62 +320,68 @@ function itemOf(step: Step, driver: string, folder: string): Item | undefined {
           ? exit === 0 || driver === "antigravity"
             ? "completed"
             : "failed"
-          : exit === undefined
-            ? "interrupted"
-            : "running";
+          : exit !== undefined
+            ? "running"
+            : driver === "claudeAgent"
+              ? "interrupted"
+              : "cancelled";
     return {
       type: "command_execution",
       status,
       more: {
-        ...(refused === undefined
+        // The others don't tell this from a command that failed.
+        ...(refused === undefined || !/^(codex|claudeAgent)$/.test(driver)
           ? {}
           : { toolNonExecutionKind: isCodex ? "declined" : "permission-rule" }),
         input: isCodex
           ? `/usr/bin/bash -lc '${run.replaceAll("'", `'"'"'`)}'`
           : run,
-        ...(complains === "" ? {} : { description: "deploy" }),
+        ...(driver === "claudeAgent" ? { description: "deploy" } : {}),
         ...(output === "" ? {} : { output }),
-        // Claude Code doesn't say it to T3 Code.
-        ...(driver === "claudeAgent" || !isDone || refused !== undefined
+        // Claude Code says it only of some that failed.
+        ...(!isDone ||
+        refused !== undefined ||
+        (driver === "claudeAgent" && (exit === 0 || run.length % 2 !== 0))
           ? {}
-          : { exitCode: exit, completionWake: "always" }),
+          : {
+              exitCode: exit,
+              ...(isCodex ? { completionWake: "always" } : {}),
+            }),
       },
     };
   }
-  if ("deletes" in step)
-    return change(
-      step.deletes,
-      isCodex
-        ? { changes: [{ operation: "delete", path: step.deletes }] }
-        : { operation: "delete" },
-    );
+  if ("deletes" in step) {
+    // Antigravity and Claude Code have no tool for that.
+    if (/^(antigravity|claudeAgent)$/.test(driver)) return undefined;
+    return change(step.deletes, {
+      ...did("delete"),
+      ...list("delete", step.deletes),
+    });
+  }
   if ("edits" in step) {
     if (step.fails === true) return change(step.edits, {}, "failed");
     if (step.renamed !== undefined)
-      return change(step.renamed, {
-        changes: [
-          { operation: "update", path: step.renamed, oldPath: step.edits },
-        ],
-      });
-    return change(
-      step.edits,
-      isCodex
-        ? { changes: [{ operation: "update", path: step.edits }] }
-        : step.to === undefined
-          ? {}
-          : { operation: "edit" },
-    );
+      return words.size === 0
+        ? undefined
+        : change(
+            step.renamed,
+            list("move", step.renamed, { oldPath: step.edits }),
+          );
+    return change(step.edits, {
+      ...(step.to === undefined ? {} : did("edit")),
+      ...list("update", step.edits),
+    });
   }
   if ("writes" in step)
     return change(
       step.writes,
       step.adds === true
         ? {}
-        : isCodex
-          ? { changes: [{ operation: "add", path: step.writes }] }
-          : { operation: "create" },
+        : { ...did("create"), ...list("add", step.writes) },
     );
   if ("reads" in step) {
+    // Codex reads files with commands.
+    if (isCodex) return undefined;
     // Most have a whole path, and some have one from the folder on.
     const file =
       step.reads.length % 3 === 0 && step.reads.startsWith(`${folder}/`)
@@ -594,7 +625,7 @@ function putAttempts(
         reason: ordinal === 1 ? "initial" : "retry",
         status: "completed",
         startedAt: null,
-        completedAt: null,
+        completedAt: story.start,
         ...more,
       }),
     });
@@ -662,17 +693,27 @@ function putEntries(put: Put, story: Story, t3: InT3, run: number): void {
           id,
           threadId: t3.thread,
           runId: of,
-          nodeId: null,
+          nodeId: "node:1",
           providerThreadId: part,
-          providerTurnId: null,
-          nativeItemRef: null,
+          providerTurnId: part === null ? null : "turn:1",
+          nativeItemRef:
+            part === null
+              ? null
+              : {
+                  driver,
+                  nativeId: `call_${String(number)}`,
+                  strength: "strong",
+                },
           parentItemId: null,
           ordinal: number,
           status,
           title: null,
-          ...(number % 5 === 0
+          ...(number % 5 === 0 && item.type.endsWith("_message")
             ? { startedAt: null, completedAt: time }
-            : { startedAt: time, completedAt: null }),
+            : {
+                startedAt: time,
+                completedAt: status === "running" ? null : time,
+              }),
           updatedAt: number % 5 === 0 ? endOf(story) : time,
           type: item.type,
           ...item.more,

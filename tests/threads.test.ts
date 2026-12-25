@@ -4,8 +4,10 @@ import { describe, expect, test } from "bun:test";
 import * as path from "node:path";
 import { run } from "./compare.ts";
 import { filesOf } from "./files.ts";
+import { EVERY_THREAD, threadFormsIn } from "./forms.ts";
 import { homes, ID, last, shown, story } from "./homes.ts";
 import type { InT3, Step, Story } from "./made-up-logs.ts";
+import seen from "./t3-forms.json";
 
 const { homeOf, homeWith } = homes();
 
@@ -67,9 +69,12 @@ describe("a thread whose app has no log of it", () => {
         { app },
       ),
     );
-    // Claude Code doesn't tell T3 Code how a command ended in numbers, and another app may not either.
-    const hasExit = agent !== undefined || app !== "claude";
-    const isCodex = app === "codex" && agent === undefined;
+    // Claude Code tells T3 Code only how some of the commands ended that failed, and moves and deletes files with others.
+    const isClaude = agent === undefined && app === "claude";
+    const isCodex = agent === undefined && app === "codex";
+    const canMove = isCodex || app === "opencode";
+    // The others don't tell T3 Code that a command was refused, so it failed there.
+    const knowsRefused = isClaude || isCodex;
     expect(shown(home, THREAD, "--output")).toEqual(
       [
         { role: "you", text: "Fix the pool" },
@@ -78,18 +83,28 @@ describe("a thread whose app has no log of it", () => {
         {
           command: "bun test",
           result: "failed",
-          ...(hasExit ? { exit: 1 } : {}),
+          exit: 1,
           output: "1 fail\nlate",
         },
-        { command: "ls", result: "ok", ...(hasExit ? { exit: 0 } : {}) },
+        { command: "ls", result: "ok", ...(isClaude ? {} : { exit: 0 }) },
         { command: "sleep 9", result: "ended" },
-        { command: "rm -r lib", result: "refused" },
-        { file: `${W}/src/pool.ts`, how: "read" },
+        {
+          command: "rm -r lib",
+          result: knowsRefused ? "refused" : "failed",
+        },
+        // Codex reads files with commands.
+        ...(isCodex ? [] : [{ file: `${W}/src/pool.ts`, how: "read" }]),
         { file: `${W}/src/pool.ts`, how: "changed" },
-        { file: `${W}/a.ts`, how: "changed" },
-        { file: `${W}/b.ts`, how: "created" },
+        ...(canMove
+          ? [
+              { file: `${W}/a.ts`, how: "changed" },
+              { file: `${W}/b.ts`, how: "created" },
+            ]
+          : []),
         { file: `${W}/docs/pool.md`, how: "created" },
-        { file: `${W}/c.ts`, how: "deleted" },
+        ...(canMove || agent !== undefined
+          ? [{ file: `${W}/c.ts`, how: "deleted" }]
+          : []),
         {
           role: "agent",
           text: "How big?\n- Small: one file\n- Large: A choice",
@@ -113,20 +128,20 @@ describe("a thread whose app has no log of it", () => {
           const value: unknown = JSON.parse(line);
           return value;
         }),
-    ).toMatchObject([
-      {
+    ).toMatchObject(
+      [...(knowsRefused ? [] : ["rm -r lib"]), "bun test"].map((command) => ({
         app: (agent ?? app).toLowerCase(),
         session: THREAD,
         thread: THREAD,
         link: `${LINK}${THREAD}`,
-        command: "bun test",
-      },
-    ]);
+        command,
+      })),
+    );
     // What T3 Code writes itself, and its notes about what happened.
     expect(run(home, ["said", "deploy"]).exitCode).toBe(1);
     expect(run(home, ["ran", "deploy"]).exitCode).toBe(1);
     expect(last(run(home, ["touched", "src/pool.ts"]).stdout)).toBe(
-      "2 matches in 1 of 1 session.",
+      `${isCodex ? "1 match" : "2 matches"} in 1 of 1 session.`,
     );
     expect(run(home, ["touched", "other.ts"]).exitCode).toBe(1);
   });
@@ -151,7 +166,7 @@ describe("a thread whose app has no log of it", () => {
           { reads: `${W}/a.ts`, prints: "y".repeat(40_000) },
         ],
         { gone: true },
-        { app: "codex" },
+        { app: "antigravity" },
       ),
     );
     expect(run(home, ["ran", "needle"]).exitCode).toBe(1);
@@ -640,4 +655,48 @@ describe("the database", () => {
       "1 match in 1 of 1 session.",
     );
   });
+});
+
+/**
+ * What the made-up threads have and `t3-forms.json` doesn't, as `KIND: PLACE`. Look for it with `scripts/record-threads.ts`
+ * before you add to this list, because a form that both the program and its tests guess wrongly goes unnoticed.
+ */
+const NOT_SEEN: ReadonlyArray<RegExp> = [
+  // Made to look like what the program needs, or like something new.
+  /^brand_new /,
+  /^dynamic_tool of \w+: input\.output/,
+  /^dynamic_tool of codex: output/,
+  /^thread: pullRequests/,
+  /^checkpoint of codex: files/,
+  // These were read only in the source of T3 Code.
+  /^proposed_plan /,
+  /^user_message of (antigravity|codex): idleCompaction/,
+  /^(user|assistant)_message of \w+: startedAt: null/,
+  /^user_input_request of codex: questionAnswer\.answers\.\*\[\]/,
+  /^command_execution of codex: toolNonExecutionKind/,
+  /^file_change of codex: (changes\[\]\.oldPath|status: failed)/,
+  /^subagent of codex: (childThreadId: null|remoteChild)/,
+  // The computers had few threads of these apps, and of subagents that aren't Claude Code's.
+  / of (cursor|opencode)\b/,
+  / of none: /,
+];
+
+test("the made-up threads have the forms of real ones", () => {
+  const home = homeWith(filesOf(EVERY_THREAD));
+  const real = new Map(
+    Object.entries(seen).map(([kind, { places }]) => [kind, new Set(places)]),
+  );
+  const made = threadFormsIn(path.join(home, ".t3/userdata/statev2.sqlite"));
+  const missing = [...made].flatMap(([kind, places]) =>
+    [...places]
+      .filter((place) => real.get(kind)?.has(place) !== true)
+      .map((place) => `${kind}: ${place}`),
+  );
+  expect(
+    missing.filter((one) => !NOT_SEEN.some((form) => form.test(one))),
+  ).toEqual([]);
+  // A form that was seen since has to leave the list.
+  expect(
+    NOT_SEEN.filter((form) => !missing.some((one) => form.test(one))),
+  ).toEqual([]);
 });

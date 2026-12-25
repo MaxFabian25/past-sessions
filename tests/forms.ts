@@ -3,21 +3,44 @@
  * With them, the made-up databases are compared with rows that the apps wrote themselves.
  */
 import { Database } from "bun:sqlite";
-import type { Step } from "./made-up-logs.ts";
+import type { Step, Story } from "./made-up-logs.ts";
 import { Any } from "./oracle.ts";
 
 export type Forms = ReadonlyMap<string, ReadonlySet<string>>;
 
 /** Where each value of `data` is, with its type. */
-function* placesOf(data: unknown, at = ""): Generator<string> {
+function* placesOf(
+  data: unknown,
+  at = "",
+  isChoice: (name: string) => boolean = () => false,
+): Generator<string> {
   if (Array.isArray(data)) {
     yield `${at}[]`;
-    for (const one of data) yield* placesOf(one, `${at}[]`);
+    for (const one of data) yield* placesOf(one, `${at}[]`, isChoice);
   } else if (typeof data === "object" && data !== null)
-    for (const [name, one] of Object.entries(data))
-      yield* placesOf(one, at === "" ? name : `${at}.${name}`);
-  else yield `${at}: ${data === null ? "null" : typeof data}`;
+    for (const [name, one] of Object.entries(data)) {
+      // These have IDs in place of names.
+      const last = /(answers|ById)$/.test(at) ? "*" : name;
+      yield* placesOf(one, at === "" ? last : `${at}.${last}`, isChoice);
+    }
+  else {
+    yield `${at}: ${data === null ? "null" : typeof data}`;
+    if (typeof data === "string" && isChoice(at)) yield `${at}: ${data}`;
+  }
 }
+
+/** The fields of an entry that nothing here reads. */
+const UNREAD = /^(nodeId|providerTurnId|nativeItemRef|parentItemId|title)\b/;
+
+/** The fields of T3 Code that have one of a few words. */
+const CHOICES =
+  /(^|\.)(status|operation|outcome|createdBy|creationSource|inputIntent|origin|toolNonExecutionKind|relationshipToParent)$/;
+
+/** Where each value of a row of T3 Code is, with its type, and for some with the word that it has. */
+export const placesInThread = (data: unknown) =>
+  [...placesOf(data, "", (name) => CHOICES.test(name))].filter(
+    (place) => !UNREAD.test(place),
+  );
 
 /** The forms that the messages in a database have: each place in each kind of message or part. */
 export function formsIn(file: string): Forms {
@@ -64,6 +87,61 @@ export function formsIn(file: string): Forms {
   return out;
 }
 
+/** The tables of T3 Code whose data matters here, and what makes a kind of row in each. */
+export const THREADS = "orchestration_v2_projection_";
+export const TABLES: Readonly<Record<string, (data: Any) => string>> = {
+  threads: () => "thread",
+  provider_threads: (data) => `session of ${data.get("driver").text}`,
+  run_attempts: () => "attempt",
+  subagents: (data) =>
+    `subagent of ${data.get("driver").text}, ${data.get("origin").text}`,
+};
+
+export const dataOf = (text: string) => new Any(JSON.parse(text));
+
+/** The app of each session that T3 Code has. */
+export const appsIn = (db: Database): ReadonlyMap<string, string> =>
+  new Map(
+    db
+      .query<{ id: string; app: string }, []>(
+        `SELECT provider_thread_id id, json_extract(payload_json, '$.driver') app FROM ${THREADS}provider_threads`,
+      )
+      .all()
+      .map(({ id, app }) => [id, app]),
+  );
+
+export const kindOf = (type: string, app: string | undefined) =>
+  `${type} of ${app ?? "none"}`;
+
+/** The forms that the rows in a database of T3 Code have, of each kind of row or entry. */
+export function threadFormsIn(file: string): Forms {
+  const db = new Database(file);
+  const out = new Map<string, Set<string>>();
+  const add = (kind: string, data: unknown) => {
+    const places = out.get(kind) ?? new Set();
+    for (const place of placesInThread(data)) places.add(place);
+    out.set(kind, places);
+  };
+  for (const [table, kind] of Object.entries(TABLES))
+    for (const { data } of db
+      .query<{ data: string }, []>(
+        `SELECT payload_json data FROM ${THREADS}${table}`,
+      )
+      .all()) {
+      const all = dataOf(data);
+      add(kind(all), all.value);
+    }
+  const apps = appsIn(db);
+  for (const { type, part, data } of db
+    .query<{ type: string; part: string; data: string }, []>(
+      `SELECT type, provider_thread_id part, payload_json data FROM ${THREADS}turn_items`,
+    )
+    .all())
+    add(kindOf(type, apps.get(part)), dataOf(data).value);
+  db.close();
+  return out;
+}
+
 /** One step of each kind. */
 export const EVERY: ReadonlyArray<Step> = [
   { you: "Fix the pool" },
@@ -95,3 +173,30 @@ export const EVERY: ReadonlyArray<Step> = [
   { sends: "Look at the pool", receiver: "ses_2" },
   { hears: "The pool is fine", sender: "ses_2" },
 ];
+
+/** Threads of T3 Code with one step of each kind, for each app, with a session of its own and as a subagent of that app. */
+export const EVERY_THREAD: ReadonlyArray<Story> = (
+  ["claude", "codex", "antigravity", "opencode", "cursor"] as const
+).flatMap((agent, a) =>
+  [false, true].flatMap((native) =>
+    [0, 1, 2, 3, 4, 5].map((n): Story => {
+      const number = `${String(a)}${native ? "1" : "0"}${String(n)}`;
+      return {
+        app: agent === "cursor" ? "codex" : agent,
+        id: `${number}d1f8a-4b0e-4c55-9d0a-2f6f7c1e52d0`,
+        folder: n % 2 === 0 ? "/home/ada/web" : "/home/ada/web/pool",
+        start: "2026-12-01T10:00:00.000Z",
+        // The app's own rows come between these, others in each thread.
+        steps: [{ plans: "Small pools" }, ...EVERY, ...EVERY.slice(0, n)],
+        t3: {
+          thread: `thread-${"x".repeat(n)}${number}`,
+          title: "Pool",
+          gone: true,
+          ...(agent === "cursor" ? { agent } : {}),
+          ...(native ? { native, parent: "thread-000" } : {}),
+          ...(n === 5 && !native ? { far: true, unnamed: true } : {}),
+        },
+      };
+    }),
+  ),
+);

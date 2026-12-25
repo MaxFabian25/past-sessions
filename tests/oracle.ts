@@ -1849,12 +1849,12 @@ function threadIn(
           const what = c.get("operation").text;
           const file = c.get(changes.length > 0 ? "path" : "fileName").text;
           const old = changes.length > 0 ? c.get("oldPath").text : "";
-          if (old !== file) touch(old, "changed");
+          if (old !== file) touch(old, what === "copy" ? "read" : "changed");
           const isNew =
-            what === "create" || what === "add" || (old !== "" && old !== file);
+            /^(create|add|added)$/.test(what) || (old !== "" && old !== file);
           touch(
             file,
-            what === "delete" ? "deleted" : isNew ? "created" : "changed",
+            /^deleted?$/.test(what) ? "deleted" : isNew ? "created" : "changed",
           );
         }
         break;
