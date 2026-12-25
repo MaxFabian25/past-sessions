@@ -213,7 +213,7 @@ All of the 74 that weren't noticed were read one by one. They take another way t
 | `past sessions`            | 3 ms | 3 ms   | 15 ms    |
 | The most memory of any     | 7 MB | 8 MB   | 9 MB     |
 
-**A database that version 2 took over** has each message twice. With 700 sessions of version 1 in 910 MB, `past said deploy` took 275 ms before the takeover and 376 ms after it, when the same database had 1,817 MB. `past ran --output needle` took 725 ms and 824 ms. The most memory was 8 MB. The second repair didn't change the times in the table above by more than 4 %, on two computers side by side.
+**A database that version 2 took over** has each message twice. With 700 sessions of version 1 in 910 MB, `past said deploy` took 275 ms before the takeover and 376 ms after it, when the same database had 1,817 MB. `past ran --output needle` took 725 ms and 824 ms. The most memory was 8 MB. The second repair didn't change the times in the table above by more than 4 %, on two computers side by side. The last one made a search of the database with 1,817 MB slower: 324 ms in place of 271 ms, side by side on another runner. It changed nothing in how a database without the tables of version 1 is read.
 
 On the PC's real logs, `past` held at most 30 MB for OpenCode's database, 48 MB for Antigravity's logs, and 49 MB for Claude Code's. Its times there aren't given, because other work kept the PC too busy for them to say anything. The check for races between threads wasn't repeated.
 
@@ -240,14 +240,18 @@ The program prints the newest 1,000 matches of a question at most, and only thos
 | On a Mac, two programs read   | 4 minutes | 7,067   | 0      |
 | On Linux, without the check   | 2 minutes | 24,294  | 14,010 |
 
-| Check                                                | Size        | Result                                         |
-| ---------------------------------------------------- | ----------- | ---------------------------------------------- |
-| Damaged databases of T3 Code                         | 55,248 runs | each ended with one of the three exit statuses |
-| Damaged databases of OpenCode                        | 55,014 runs | the same                                       |
-| Damaged logs                                         | 26,774 runs | the same                                       |
-| Damaged databases of T3 Code, with AddressSanitizer  | 25,620 runs | no memory error                                |
-| Damaged databases of OpenCode, with AddressSanitizer | 44,220 runs | no memory error                                |
-| Damaged logs, with AddressSanitizer                  | 25,509 runs | no memory error                                |
+| Check                                                   | Size                                | Result                                           |
+| ------------------------------------------------------- | ----------------------------------- | ------------------------------------------------ |
+| Damaged databases of T3 Code                            | 55,248 runs                         | each ended with one of the three exit statuses   |
+| Damaged databases of OpenCode                           | 55,014 runs                         | the same                                         |
+| Damaged logs                                            | 26,774 runs                         | the same                                         |
+| Damaged databases of T3 Code, with AddressSanitizer     | 25,620 runs                         | no memory error                                  |
+| Damaged databases of OpenCode, with AddressSanitizer    | 44,220 runs                         | no memory error                                  |
+| Damaged logs, with AddressSanitizer                     | 25,509 runs                         | no memory error                                  |
+| Planted mistakes                                        | all 636 places in the changed lines | 432 noticed, 99 refused by the compiler, 105 not |
+| Planted mistakes, in the last repair of OpenCode's part | all 32 places in the changed lines  | 17 noticed, 6 refused by the compiler, 9 not     |
+
+All of the 114 that weren't noticed were read one by one. Tests that were added since notice 19 of them. The others take another way to the same answer, move a limit by one byte or one millisecond, change only how much is read ahead or read twice, or matter only for a damaged database.
 
 **Times:** on a runner of GitHub with 4 threads and nothing else to do, with hardly any logs and a made-up database that has a quarter of the PC's threads and entries, 3,096 MB. Each number is the median of several runs. "First" means that nothing of the database was in memory yet, and it depends on the disk: the runners differed by as much as the table says.
 

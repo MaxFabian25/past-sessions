@@ -516,6 +516,7 @@ describe("threads that agents started", () => {
     expect(run(both, ["said", "fine", "--json"]).stdout).toContain(
       '"session":"agent-a51c0f3e9b7d24680"',
     );
+    const { stdout } = run(both, ["said", "pool", "--json"]);
     // SQLite makes an index without a statement for each rule of a table, and only the first one is about the ID.
     const db = new Database(path.join(both, ".t3/userdata/statev2.sqlite"));
     const [made] = db
@@ -531,9 +532,7 @@ describe("threads that agents started", () => {
     db.run(`ALTER TABLE other RENAME TO ${P}subagents`);
     db.run(`CREATE INDEX child ON ${P}subagents (child_thread_id)`);
     db.close();
-    expect(run(both, ["said", "fine", "--json"]).stdout).toContain(
-      '"session":"agent-a51c0f3e9b7d24680"',
-    );
+    expect(run(both, ["said", "pool", "--json"]).stdout).toBe(stdout);
     expect(shown(both, "thread:subagent:77")).toHaveLength(2);
     const one = homeOf(inT3([{ you: "Fix the pool" }]), sub(true));
     expect(last(run(one, ["said", "pool"]).stdout)).toBe(
