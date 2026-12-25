@@ -343,10 +343,12 @@ fn piece(
     let t = past.database.table(d, "${TABLES}turn_items", ["thread_id", "run_id", "provider_thread_id", "ordinal", "type", "payload_json"])?
     let at = past.database.places(t, ["provider_thread_id", "ordinal", "type", "payload_json", "run_id"])
     let wanted = types(sift.want)
+    // Most of an output is on later pages, and a search needs it only when it was asked for.
+    let soon: u64 = if sift.output || sift.want is .All { 3 } else { 1 }
     let k = entries.next
     while k < entries.all.len() && bytes.len() < past.reader.STEP {
         let row = entries.all[k].row
-        if k == entries.next || k % past.sqlite.AHEAD == 0 { d.expect(files, t.root, row, entries.soon(k))? }
+        if k == entries.next || k % past.sqlite.AHEAD == 0 { d.expect(files, t.root, row, entries.soon(k), soon)? }
         let there = d.find(files, t.root, row, if entries.all[k].kind == TASK { AFTER_TASK } else { AFTER_INPUT })?
         k += 1
         if there is .No { continue }
@@ -390,16 +392,16 @@ fn Sift.may_count(sift: Sift, kind: str, start: [u8]) -> bool {
     end == 0 || past.seek.find(start[0..end], 0, sift.mark) < end
 }
 
-/// Where the output of a tool begins in its data, or 0 when the start of the data doesn't tell. The input can have a field
-/// of that name, too.
-fn before_output(start: [u8]) -> u64 { (try output_in(start)).ok() ?? 0 }
+/// Where the output of a tool begins in its data, its end when there is none, or 0 when the start of the data doesn't tell.
+/// The input can have a field of that name, too.
+pub fn before_output(start: [u8]) -> u64 { (try output_in(start)).ok() ?? 0 }
 
 fn output_in(start: [u8]) -> u64 fails { std.json.Bad } {
-    let had_input = false
     let rest = std.json.Cursor.new(start)
     while rest.next_field()? is .Some(f) {
-        if f.key_eq("output") { return if had_input { f.value.offset() } else { 0 } }
-        if f.key_eq("input") { had_input = true }
+        // The text can end in the middle of the output, which can't be read as a field then.
+        if f.key_eq("input") { return std.bytes.find(start, rest.offset(), start.len(), AFTER_INPUT) }
+        if f.key_eq("output") { return 0 }
     }
     0
 }

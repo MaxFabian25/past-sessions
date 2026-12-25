@@ -327,11 +327,30 @@ fn Database.page(mut db: Database, files: Files, wanted: u64) -> u64 needs { std
     slot
 }
 
-/// Asks the system for `count` pages from this one on, without waiting for them.
-fn Database.ask_for(db: Database, files: Files, wanted: u64, count: u64) needs { std.sys.Fs } {
-    if wanted == 0 || wanted > db.pages || db.held[wanted % SLOTS] == wanted || db.frames.contains(wanted) { return }
-    // Without this, the pages only come later.
-    let _ = try std.sys.advise_file(files.main.borrow(), (wanted - 1) * db.size, count * db.size, .WillNeed)
+/// Asks the system for `count` pages from each of these on, without waiting for them. Those that are near each other go into
+/// one request.
+fn Database.ask_for(db: Database, files: Files, move all: Vec<u64>, count: u64) needs { std.sys.Fs } {
+    all.retain { k => k > 0 && k <= db.pages && db.held[k % SLOTS] != k && !db.frames.contains(k) }
+    all.sort()
+    let from: u64 = 0
+    let end: u64 = 0
+    for wanted in all {
+        if from == 0 || wanted > end + NEAR {
+            db.request(files, from, end)
+            from = wanted
+        }
+        end = wanted + count
+    }
+    db.request(files, from, end)
+}
+
+/// How many pages between two that are needed may be read with them.
+const NEAR: u64 = 4
+
+fn Database.request(db: Database, files: Files, from: u64, end: u64) needs { std.sys.Fs } {
+    if from == end { return }
+    // When the system refuses this, the pages only come later.
+    let _ = try std.sys.advise_file(files.main.borrow(), (from - 1) * db.size, (end - from) * db.size, .WillNeed)
 }
 
 /// The number at `at` in SQLite's form with a variable length, and where it ends.
@@ -503,9 +522,10 @@ pub fn Database.walk(
         }
         if s.kind != INNER_TABLE { fail .BadDatabase }
         if k % AHEAD == 0 {
-            for i in if k == 0 { 0 } else { k + AHEAD }..std.num.min(k + 2 * AHEAD, s.cells + 1) {
-                db.ask_for(files, below(db.slots[db.page(files, wanted)?].view_of(), s, i)?, 1)
-            }
+            let soon: Vec<u64> = []
+            let page = db.slots[db.page(files, wanted)?].view_of()
+            for i in if k == 0 { 0 } else { k + AHEAD }..std.num.min(k + 2 * AHEAD, s.cells + 1) { soon.push(below(page, s, i)?) }
+            db.ask_for(files, soon, 1)
         }
         way[top] = (wanted, k + 1)
         way.push((below(db.slots[db.page(files, wanted)?].view_of(), s, k)?, 0))
@@ -555,14 +575,14 @@ fn first_from(page: [u8], s: Shape, row: u64) -> u64 fails { past.reader.Problem
     low
 }
 
-/// Asks the system for the pages where these rows of the table at `root` start. `now` is the row that is read next.
-pub fn Database.expect(mut db: Database, files: Files, root: u64, now: u64, rows: Vec<u64>) needs { std.sys.Fs } fails { past.reader.Problem } {
+/// Asks the system for the first `count` pages of these rows of the table at `root`. A long row mostly goes on right after the
+/// page where it starts. `now` is the row that is read next.
+pub fn Database.expect(mut db: Database, files: Files, root: u64, now: u64, rows: Vec<u64>, count: u64) needs { std.sys.Fs } fails { past.reader.Problem } {
+    if rows.is_empty() { return }
     let (_, levels) = db.leaf_of(files, root, now, DEEPEST)?
-    for row in rows {
-        let (wanted, _) = db.leaf_of(files, root, row, levels)?
-        // A long row mostly goes on right after it.
-        db.ask_for(files, wanted, 3)
-    }
+    let soon: Vec<u64> = []
+    for row in rows { soon.push(db.leaf_of(files, root, row, levels)?.0) }
+    db.ask_for(files, soon, count)
 }
 
 /// How the start of the row, which is one of an index, compares with `key`. SQLite puts numbers before texts, and texts
