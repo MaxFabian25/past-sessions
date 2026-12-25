@@ -161,14 +161,12 @@ fn search(q: past.query.Query, which: Which) -> u8
     let found = logs()
     let app = asked_app(which, found)?
     let short = past.logs.short_ids(found.files)
-    let recent: Vec<past.logs.File> = []
-    let places: Vec<u64> = []
+    let recent: Vec<u64> = []
     let from = (try std.time.parse_rfc3339(q.since)).ok() ?? std.time.Timestamp { ns: std.i64.MIN }
     for i in 0..found.files.len() {
-        if found.files[i].modified >= from.ns && found.files[i].is_of(app) { recent.push(found.files[i].clone()); places.push(i) }
+        if found.files[i].modified >= from.ns && found.files[i].is_of(app) { recent.push(i) }
     }
-    let tally = past.scan.all(recent, q, which.limit)
-    for hit in mut tally.hits { hit.file = places[hit.file] }
+    let tally = past.scan.all(found.files, recent, q, which.limit)
     let style = style(which.json)
     let room = past.reader.Room.new()
     let out = past.out.Out.new()
@@ -193,11 +191,11 @@ fn search(q: past.query.Query, which: Which) -> u8
         if out.closed { return out.end(0) }
     }
     let notes: Vec<str> = []
-    for r in tally.remarks { notes.push(r.note.told(recent[r.file].told(), r.line)) }
+    for r in tally.remarks { notes.push(r.note.told(found.files[r.file].told(), r.line)) }
     past.out.notes(notes)
     let matches: u64 = 0
     for s in tally.searched { matches += s.matches }
-    if !style.json && !found.files.is_empty() { out.say(summary(tally, recent, matches)) }
+    if !style.json && !found.files.is_empty() { out.say(summary(tally, found.files, matches)) }
     out.end(status(matches, !found.troubles.is_empty() || any_unreadable(tally.remarks)))
 }
 

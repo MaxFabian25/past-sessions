@@ -126,14 +126,14 @@ fn Item.changed(i: Item, top: std.json.Cursor, mut log: past.entry.Log) fails { 
 
 /// What happened to one file. Some apps don't say that they made a new one.
 fn Item.file(i: Item, file: str, operation: str, old: str, mut log: past.entry.Log) {
+    // A moved file is a change of the old one, and a new one.
+    let is_moved = !old.is_empty() && old != file
     let how: past.entry.How = match operation {
         "create" | "add" => .Created,
         "delete" => .Deleted,
-        "move" if !old.is_empty() => .Created,
-        _ => .Changed,
+        _ => if is_moved { .Created } else { .Changed },
     }
-    // A moved file is a change of the old one, and a new one.
-    if !old.is_empty() && old != file { i.touched(old, .Changed, mut log) }
+    if is_moved { i.touched(old, .Changed, mut log) }
     i.touched(file, how, mut log)
 }
 

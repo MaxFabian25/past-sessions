@@ -368,6 +368,10 @@ export function randomLogs(seed: number): Array<LogFile> {
         ...(random() < 0.2
           ? { state: random() < 0.7 ? "archived" : "deleted" }
           : {}),
+        // A subagent of an app is one of the app that runs there.
+        ...(isNative && parent?.t3?.agent !== undefined
+          ? { agent: parent.t3.agent }
+          : {}),
         ...(isAgent
           ? { agent: picker(random)(["cursor", "githubCopilot"], "cursor") }
           : {}),

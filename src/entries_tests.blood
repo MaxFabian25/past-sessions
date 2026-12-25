@@ -585,8 +585,8 @@ test "T3 Code: files" {
     assert t3(line.replace("MORE", ""))? == ["Changed /b"]
     assert t3(line.replace("MORE", ",\"operation\":\"create\""))? == ["Created /b"]
     assert t3(line.replace("MORE", ",\"operation\":\"delete\""))? == ["Deleted /b"]
-    assert t3(line.replace("MORE", ",\"changes\":[{\"path\":\"/c\",\"operation\":\"add\"},{\"path\":\"/d\",\"oldPath\":\"/a\",\"operation\":\"update\"}]"))? == ["Created /c", "Changed /a", "Changed /d"]
-    assert t3(line.replace("MORE", ",\"changes\":[{\"path\":\"/d\",\"oldPath\":\"/a\",\"operation\":\"move\"},{\"path\":\"/e\",\"oldPath\":\"/e\",\"operation\":\"move\"}]"))? == ["Changed /a", "Created /d", "Created /e"]
+    assert t3(line.replace("MORE", ",\"changes\":[{\"path\":\"/c\",\"operation\":\"add\"},{\"path\":\"/d\",\"oldPath\":\"/a\",\"operation\":\"update\"}]"))? == ["Created /c", "Changed /a", "Created /d"]
+    assert t3(line.replace("MORE", ",\"changes\":[{\"path\":\"/d\",\"oldPath\":\"/a\",\"operation\":\"move\"},{\"path\":\"/e\",\"oldPath\":\"/e\",\"operation\":\"move\"}]"))? == ["Changed /a", "Created /d", "Changed /e"]
     assert t3(line.replace("MORE", "").replace("completed", "failed"))?.is_empty()
     let read = "{\"type\":\"dynamic_tool\",\"status\":\"completed\",\"toolName\":\"TOOL\",\"input\":{\"path\":\"/a\"},\"viewedImagePath\":\"/b.png\"}"
     assert t3(read.replace("TOOL", "Read"))? == ["Read /a"]

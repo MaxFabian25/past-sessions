@@ -49,16 +49,16 @@ pub fn newer(a: Hit, b: Hit) -> bool {
 /// More threads than this read no faster, because the memory is the limit then.
 const MOST_WORKERS: u64 = 8
 
-/// Searches `files` and answers with the newest `limit` matches, newest first.
-pub fn all(files: Vec<past.logs.File>, q: past.query.Query, limit: u64) -> Tally needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+/// Searches those of `files` whose places are in `wanted`, and answers with the newest `limit` matches, newest first. A
+/// message that a session has from another one counts in that one, whether that one is wanted or not.
+pub fn all(files: Vec<past.logs.File>, wanted: Vec<u64>, q: past.query.Query, limit: u64) -> Tally needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let known: Set<str> = Set.new()
     for file in files { if file.app is .Claude | .OpenCode { known.insert(file.id.clone()) } }
     // The largest first, so that no worker is left alone with one at the end. A packed log is about four times as long.
-    let order: Vec<u64> = []
-    for i in 0..files.len() { order.push(i) }
+    let order = wanted.clone()
     order.sort_by { a, b => weight(files[b]).cmp(weight(files[a])) }
     let next: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
-    let workers = std.num.max(1, std.num.min(std.num.min(MOST_WORKERS, std.tasks.Tasks.width()), files.len()))
+    let workers = std.num.max(1, std.num.min(std.num.min(MOST_WORKERS, std.tasks.Tasks.width()), order.len()))
     let parts = std.tasks.run_workers(workers) { _ =>
         let room = past.reader.Room.new()
         let mine = Tally { hits: [], searched: [], remarks: [] }

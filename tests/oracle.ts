@@ -1528,15 +1528,11 @@ function threadIn(
           const file = c.get(changes.length > 0 ? "path" : "fileName").text;
           const old = changes.length > 0 ? c.get("oldPath").text : "";
           if (old !== file) touch(old, "changed");
+          const isNew =
+            what === "create" || what === "add" || (old !== "" && old !== file);
           touch(
             file,
-            what === "create" ||
-              what === "add" ||
-              (what === "move" && old !== "")
-              ? "created"
-              : what === "delete"
-                ? "deleted"
-                : "changed",
+            what === "delete" ? "deleted" : isNew ? "created" : "changed",
           );
         }
         break;

@@ -7,11 +7,11 @@ test "a log that Codex packs or unpacks during the search is read in its other f
         std.sys.write_text("/log.jsonl", "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/w\"}}\n$LINE")?
         let q = past.query.Query { want: .Said, needles: [past.text.Needle.new("pool")], place: .None }
         let gone = past.logs.File { app: .Codex, id: "a", parent: "", path: "/log.jsonl.zst", compressed: true }
-        let found = all([gone], q, 9)
+        let found = all([gone], [0], q, 9)
         assert found.hits.len() == 1 && found.remarks.is_empty()
         // Claude Code deletes old logs, and then there is no other form.
         let deleted = past.logs.File { app: .Claude, id: "b", parent: "", path: "/none.jsonl" }
-        let nothing = all([deleted], q, 9)
+        let nothing = all([deleted], [0], q, 9)
         assert nothing.hits.is_empty() && nothing.remarks.is_empty() && nothing.searched.is_empty()
     }
 }
