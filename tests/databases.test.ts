@@ -409,11 +409,11 @@ describe("OpenCode", () => {
       call("shell", { command: "bun c" }, { status: "error" }),
       call("shell", { command: "bun d" }, { status: "interrupted" }),
       call("read", { path: `${W}/a.ts` }),
+      // Nothing says what this one did.
+      call("write", { path: `${W}/same.ts` }),
       call("write", { path: `${W}/b.ts` }),
       call("edit", { path: "./b.ts" }),
       call("write", { path: "/tmp/z.ts" }),
-      // Nothing says what this one did.
-      call("write", { path: `${W}/same.ts` }),
       // The app shortened this patch.
       call("patch", {
         patchText:
@@ -456,10 +456,10 @@ describe("OpenCode", () => {
         { command: "bun c", result: "failed" },
         { command: "bun d", result: "ended" },
         { file: `${W}/a.ts`, how: "read" },
+        { file: `${W}/same.ts`, how: "changed" },
         { file: `${W}/b.ts`, how: "created" },
         { file: "./b.ts", how: "changed" },
         { file: "/tmp/z.ts", how: "changed" },
-        { file: `${W}/same.ts`, how: "changed" },
         { file: "f.ts", how: "changed" },
         { file: "g.ts", how: "created" },
         { file: "h.ts", how: "deleted" },
