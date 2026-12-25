@@ -409,11 +409,11 @@ describe("OpenCode", () => {
       call("shell", { command: "bun c" }, { status: "error" }),
       call("shell", { command: "bun d" }, { status: "interrupted" }),
       call("read", { path: `${W}/a.ts` }),
+      // Nothing says what this one did.
+      call("write", { path: `${W}/same.ts` }),
       call("write", { path: `${W}/b.ts` }),
       call("edit", { path: "./b.ts" }),
       call("write", { path: "/tmp/z.ts" }),
-      // Nothing says what this one did.
-      call("write", { path: `${W}/same.ts` }),
       // The app shortened this patch.
       call("patch", {
         patchText:
@@ -456,10 +456,10 @@ describe("OpenCode", () => {
         { command: "bun c", result: "failed" },
         { command: "bun d", result: "ended" },
         { file: `${W}/a.ts`, how: "read" },
+        { file: `${W}/same.ts`, how: "changed" },
         { file: `${W}/b.ts`, how: "created" },
         { file: "./b.ts", how: "changed" },
         { file: "/tmp/z.ts", how: "changed" },
-        { file: `${W}/same.ts`, how: "changed" },
         { file: "f.ts", how: "changed" },
         { file: "g.ts", how: "created" },
         { file: "h.ts", how: "deleted" },
@@ -601,9 +601,16 @@ describe("OpenCode", () => {
             "UPDATE session_message SET data = json_set(data, '$.output', json_extract(data, '$.output.output')) WHERE type = 'shell'",
           );
           if (isNumbered) return;
-          for (const name of ["user", "session_seq", "session_type_seq"])
-            db.run(`DROP INDEX session_message_${name}_idx`);
-          db.run("ALTER TABLE session_message DROP COLUMN seq");
+          const columns =
+            "id, session_id, type, time_created, time_updated, data";
+          for (const sql of [
+            `CREATE TEMP TABLE kept AS SELECT ${columns} FROM session_message`,
+            "DROP TABLE session_message",
+            "CREATE TABLE session_message (id text PRIMARY KEY, session_id text NOT NULL, type text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL)",
+            "CREATE INDEX session_message_session_time_created_id_idx ON session_message (session_id, time_created, id)",
+            `INSERT INTO session_message SELECT ${columns} FROM temp.kept`,
+          ])
+            db.run(sql);
         },
         beta,
       );

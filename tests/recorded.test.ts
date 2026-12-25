@@ -370,6 +370,7 @@ describe("rows that OpenCode wrote", () => {
       you("Ask me"),
       agent("How big?\n- Small: one file\n- Large: all"),
       you("Small\nor so"),
+      agent("Done"),
     ]);
   });
 

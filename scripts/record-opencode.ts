@@ -11,7 +11,14 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { Console, Effect, Schedule, Schema, Stream } from "effect";
 import type { Scope } from "effect";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientRequest,
+  HttpEffect,
+  HttpServerRequest,
+  HttpServerResponse,
+} from "effect/http";
 import { Any } from "../tests/oracle.ts";
 
 /** What a program of the agent does to files with the tools of OpenCode. */
@@ -42,9 +49,9 @@ class RecordError extends Schema.TaggedError<
 }) {}
 
 const problem = (cause: unknown) => new RecordError({ message: String(cause) });
-const jsonOf = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown), {
-  onExcessProperty: "error",
-});
+const Json = Schema.fromJsonString(Schema.Unknown);
+const jsonOf = Schema.decodeEffect(Json, { onExcessProperty: "error" });
+const textOf = Schema.encodeEffect(Json);
 
 const MODEL = "m";
 /** Models with such a name change files with patches. */
@@ -53,52 +60,73 @@ const PATCHES = "gpt-5.2";
 const turns: Array<Turn> = [];
 
 const chunk = (delta: object, finish: string | null = null) =>
-  `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 1, model: MODEL, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+  Effect.map(
+    textOf({
+      id: "c",
+      object: "chat.completion.chunk",
+      created: 1,
+      model: MODEL,
+      choices: [{ index: 0, delta, finish_reason: finish }],
+    }),
+    (text) => `data: ${text}\n\n`,
+  );
 
 let calls = 0;
-function answer(turn: Turn): string {
-  if (typeof turn === "string")
-    return [
-      chunk({ role: "assistant", content: turn }),
-      chunk({}, "stop"),
-      "data: [DONE]\n\n",
-    ].join("");
-  return [
-    chunk({ role: "assistant", content: "" }),
-    ...turn.map(([name, input], index) =>
-      chunk({
-        tool_calls: [
-          {
-            index,
-            id: `call_${String((calls += 1))}`,
-            type: "function",
-            function: { name, arguments: JSON.stringify(input) },
-          },
-        ],
-      }),
-    ),
-    chunk({}, "tool_calls"),
-    "data: [DONE]\n\n",
-  ].join("");
-}
+const answer = (turn: Turn) =>
+  Effect.gen(function* () {
+    const chunks =
+      typeof turn === "string"
+        ? [yield* chunk({ role: "assistant", content: turn })]
+        : [
+            yield* chunk({ role: "assistant", content: "" }),
+            ...(yield* Effect.forEach(
+              turn,
+              ([name, input], index) =>
+                Effect.flatMap(textOf(input), (text) =>
+                  chunk({
+                    tool_calls: [
+                      {
+                        index,
+                        id: `call_${String((calls += 1))}`,
+                        type: "function",
+                        function: { name, arguments: text },
+                      },
+                    ],
+                  }),
+                ),
+              { concurrency: 1 },
+            )),
+          ];
+    const end = yield* chunk(
+      {},
+      typeof turn === "string" ? "stop" : "tool_calls",
+    );
+    return [...chunks, end, "data: [DONE]\n\n"].join("");
+  });
 
+const reply = Effect.gen(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const body = new Any(
+    yield* Effect.orElseSucceed(request.json, () => undefined),
+  );
+  // A request without tools is for a title or a summary.
+  const turn =
+    body.get("tools").list.length > 0
+      ? (turns.shift() ?? "Done")
+      : "What came before";
+  return HttpServerResponse.text(yield* answer(turn), {
+    contentType: "text/event-stream",
+  });
+});
+
+const handler = HttpEffect.toWebHandler(reply);
 const model = Effect.acquireRelease(
   Effect.sync(() =>
     Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
       idleTimeout: 60,
-      async fetch(request) {
-        const body = new Any(await request.json().catch(() => ({})));
-        // A request without tools is for a title or a summary.
-        const turn =
-          body.get("tools").list.length > 0
-            ? (turns.shift() ?? "Done")
-            : "What came before";
-        return new Response(answer(turn), {
-          headers: { "content-type": "text/event-stream" },
-        });
-      },
+      fetch: (request) => handler(request),
     }),
   ),
   (server) => Effect.promise(() => server.stop(true)),
@@ -195,11 +223,12 @@ const app = (
         ),
       ),
       (running) =>
-        Effect.promise(async () => {
+        Effect.gen(function* () {
+          const ended = Effect.promise(() => running.exited);
           running.kill("SIGTERM");
-          await Promise.race([running.exited, Bun.sleep(5000)]);
+          yield* Effect.race(ended, Effect.sleep("5 seconds"));
           running.kill("SIGKILL");
-          await running.exited;
+          yield* ended;
         }),
     );
     let said = "";
@@ -222,6 +251,8 @@ const app = (
       Effect.gen(function* () {
         const request = HttpClientRequest.make(method)(url + where).pipe(
           HttpClientRequest.basicAuth("opencode", "pw"),
+          // With a connection that was used before, version 1 left some requests without an answer.
+          HttpClientRequest.setHeader("connection", "close"),
         );
         const response = yield* client.execute(
           body === undefined
@@ -324,7 +355,18 @@ const old = (call: Call, web: string) =>
     yield* call("POST", `/question/${open.get("id").text}/reply`, {
       answers: [["Small", "or so"]],
     });
-    yield* Effect.sleep("2 seconds");
+    yield* until(
+      Effect.map(
+        call("GET", `/session/${other}/message`),
+        (all) =>
+          all.list.find((message) =>
+            message
+              .get("parts")
+              .list.some((part) => part.get("text").text === "Done"),
+          ) ?? new Any(undefined),
+      ),
+    );
+    yield* Effect.sleep("1 second");
     return id;
   });
 
@@ -603,15 +645,19 @@ const record = (paths: ReadonlyArray<string>) =>
     );
   });
 
-if (import.meta.main) {
-  const paths = process.argv.slice(2);
-  if (paths.length !== 2)
-    throw new Error(
-      "usage: bun scripts/record-opencode.ts VERSION-1 VERSION-2",
-    );
-  await record(paths).pipe(
+if (import.meta.main)
+  await Effect.gen(function* () {
+    const paths = yield* Effect.try({
+      try: () => process.argv.slice(2),
+      catch: problem,
+    });
+    if (paths.length !== 2)
+      return yield* problem(
+        "usage: bun scripts/record-opencode.ts VERSION-1 VERSION-2",
+      );
+    return yield* record(paths);
+  }).pipe(
     Effect.scoped,
     Effect.provide(FetchHttpClient.layer),
     Effect.runPromise,
   );
-}
