@@ -631,8 +631,12 @@ test "T3 Code: the time of an entry" {
 }
 
 fn passed(text: str) -> str {
-    let (writer, own) = past.t3.passed_on(text)
-    "${last(std.text.show(writer))}: $own"
+    let out = ""
+    for m in past.t3.passed_on(text) {
+        if !out.is_empty() { out.push(" | ") }
+        out.push("${last(std.text.show(m.writer))}: ${m.text}")
+    }
+    out
 }
 
 test "T3 Code: what it puts around a message in the log of an app" {
@@ -645,7 +649,7 @@ test "T3 Code: what it puts around a message in the log of an app" {
     assert passed("See [T3 Code: agent in thread a sent this message, not the user.]\nHello") == "Person: See [T3 Code: agent in thread a sent this message, not the user.]\nHello"
     assert passed("Note: the T3 server restarted, and your turn was cut.\n\nHello") == "Person: Hello"
     assert passed("Note: the T3 server restarted, and a.\n\nNote: Stop on this thread also stopped b.\n\n[T3 Code: agent in thread a sent this message, not the user.]\nHello") == "Agent: Hello"
-    assert passed("Note: the T3 server restarted, and your turn was cut.") == "T3: "
+    assert passed("Note: the T3 server restarted, and your turn was cut.").is_empty()
     assert passed("Note: buy milk\n\nHello") == "Person: Note: buy milk\n\nHello"
     assert passed("<t3_code_instructions>\nUse <user_request>\n</t3_code_instructions>\n\n<user_request>\nHello\n</user_request>\n\n<runtime_info>In case you're asked: you are running in T3 Code</runtime_info>") == "Person: Hello"
     assert passed("Hello\n\n<runtime_info>In case you're asked: you are running in T3 Code through X.</runtime_info>") == "Person: Hello"
@@ -653,9 +657,84 @@ test "T3 Code: what it puts around a message in the log of an app" {
 }
 
 test "T3 Code: messages that it writes itself" {
-    for text in ["Delegated task \"a\" [completed] (b):\nDone", "Delegated task a reached a terminal state.", "Delegated task a asked a question and is still working",
+    for text in ["Continue where you left off.", "Delegated task \"a\" [completed] (b):\nDone", "Delegated task a reached a terminal state.", "Delegated task a asked a question and is still working",
         "Delegated tasks finished. Call task_status once for both", "Continue where you left off. Your last turn was cut short by a restart",
-        "Handoff succeeded. You're in the new worktree.", "The thread you launched, a, has ended"] { assert passed(text) == "T3: " }
+        "Handoff succeeded. You're in the new worktree.", "The thread you launched, a, has ended"] { assert passed(text) == "T3: $text" }
+    assert passed("Continue where you left off. Then stop.") == "Person: Continue where you left off. Then stop."
     assert passed("Delegated tasks are slow") == "Person: Delegated tasks are slow"
     assert passed("Delegated task a\nwas [completed]") == "Person: Delegated task a\nwas [completed]"
+}
+
+test "T3 Code: what stands above the message of the person" {
+    let note = "Note: the T3 server restarted, and this work was cancelled:\n- shell: a"
+    let beside = "You are in a side chat beside the main thread. Answer.\n\nMain thread activity since this side chat's starting point:\n- a\n\nUse t3_thread_read on thread a to see the main thread's live state."
+    let scheduled = "The preceding assistant response in this thread came from a separate scheduled run.\nTreat this as context.\n\"Done.\\n\\nUser message:\\nNo\""
+    let agent = "[T3 Code: the agent in T3 thread \"a\" sent this message, not the user.]\n\nHello"
+    for above in [note.clone(), beside, scheduled, "$beside\n\n$note\n\n$scheduled"] {
+        assert passed("$above\n\nUser message:\nHello") == "Person: Hello"
+        assert passed("$above\n\nUser message:\n$agent") == "Agent: Hello"
+        // A picture without a word.
+        assert passed("$above\n\nUser message:\n").is_empty()
+        assert passed("$above\n\nUser message:").is_empty()
+        // The next such line is the person's.
+        assert passed("$above\n\nUser message:\nSee\n\nUser message:\nHello") == "Person: See\n\nUser message:\nHello"
+    }
+    assert passed("$note\n\nUser message:\nContinue where you left off.") == "T3: Continue where you left off."
+    // Without anything above it, the line is the person's, too.
+    assert passed("User message:\nHello") == "Person: User message:\nHello"
+    assert passed("You are in a side chat beside the main thread. Is that so?") == "Person: You are in a side chat beside the main thread. Is that so?"
+}
+
+test "T3 Code: the history of a thread that goes on in another app" {
+    let start = "Context handoff (provider_switch):\nFrom thread a, runs 1-2.\nSelected 2 intact items; omitted 1 item. Omitted item IDs, newest last: i0. No instructions."
+    let old = "$start\n\n[Historical user; user_message; thread=a; run=r; provider-thread=p; item=i1; status=completed]\nBuy milk\n\n[Historical assistant; assistant_message; same thread and run; item=i2; status=completed]\nBought"
+    assert passed("$old\n\nUser message:\nAnd eggs") == "Person: And eggs"
+    assert passed("$old\n\nUser message:\nAnd eggs\n\nUser message:\nand bread") == "Person: And eggs\n\nUser message:\nand bread"
+    assert passed("$old\n\nUser message:\n[T3 Code: the agent in T3 thread \"b\" sent this message, not the user.]\n\nAnd eggs") == "Agent: And eggs"
+    assert passed("$old\n\nNote: the T3 server restarted, and a.\n\nUser message:\nAnd eggs") == "Person: And eggs"
+    // An old message can have that line, too, before the last one.
+    let quoted = old.replace("Buy milk", "Buy\n\nUser message:\nmilk")
+    assert passed("$quoted\n\nUser message:\nAnd eggs") == "Person: And eggs"
+    // In the last one, it can't be told from the end, and too much is better than too little.
+    let last = old.replace("Bought", "Bought\n\nUser message:\nmilk")
+    assert passed("$last\n\nUser message:\nAnd eggs") == "Person: milk\n\nUser message:\nAnd eggs"
+    // Other forms of it keep the words of the person, too.
+    assert passed("$start\n\nUser message:\nAnd eggs") == "Person: And eggs"
+    assert passed("Context handoff (full). 3 handoff records.\n\nUser message:\nAnd eggs") == "Person: And eggs"
+    assert passed("Context handoff (full) is slow") == "Person: Context handoff (full) is slow"
+}
+
+test "T3 Code: several messages in one, and a pointer" {
+    let agent = "[T3 Code: the agent in T3 thread \"a\" sent this message, not the user.]\n\n"
+    let pointer = "Read the message with t3_thread_read {\"threadId\":\"a\",\"itemId\":\"i:1\",\"maxCharsPerItem\":20000}"
+    assert passed("$agent$pointer") == "Elsewhere: i:1"
+    assert passed(pointer) == "Elsewhere: i:1"
+    assert passed("${agent}Read the message with t3_thread_read and answer") == "Elsewhere: "
+    assert passed("$agent$pointer\n\nUser message:\nHello\n\nUser message:\nyou") == "Elsewhere: i:1 | Person: Hello\n\nUser message:\nyou"
+    assert passed("${agent}One\n\ntwo\n\nUser message:\nHello") == "Agent: One\n\ntwo | Person: Hello"
+    assert passed("${agent}One\n\n$agent$pointer") == "Agent: One | Elsewhere: i:1"
+    assert passed("Delegated task a [completed]:\nDone\n\n${agent}Two") == "T3: Delegated task a [completed]:\nDone | Agent: Two"
+    assert passed("${agent}One\n\n\nUser message:\nHello \n") == "Agent: One | Person: Hello \n"
+    // The person's own words can have any of this.
+    assert passed("Hello\n\n${agent}Two") == "Person: Hello\n\n[T3 Code: the agent in T3 thread \"a\" sent this message, not the user.]\n\nTwo"
+    let log = past.entry.Log.new(false)
+    past.t3.add("$agent$pointer", false, 7, "t", mut log)
+    assert log.found.is_empty() && log.pointers.len() == 1 && log.pointers[0].line == 7 && log.pointers[0].item == "i:1"
+    let p = log.pointers.pop()?
+    past.t3.pointed("{\"type\":\"user_message\",\"startedAt\":\"u\",\"createdBy\":\"agent\",\"creationSource\":\"mcp\",\"text\":\"Look\"}", p, mut log)?
+    assert told(log) == ["LeadAgent Look"] && log.found[0].line == 7 && log.found[0].time == "t"
+}
+
+test "T3 Code: messages that it took over from elsewhere" {
+    let line = "{\"id\":\"FROM:turn-item:1\",\"type\":\"user_message\",\"createdBy\":\"user\",\"creationSource\":\"server\",\"text\":\"[T3 Code: the agent in T3 thread a sent this message, not the user.]\\nHello\"}"
+    // What was in the log of an app has the marks that T3 Code puts there, and what T3 Code had itself doesn't.
+    assert t3(line.replace("FROM", "agent-session-import:v2"))? == ["LeadAgent Hello"]
+    assert t3(line.replace("FROM", "thread-import:v1"))? == ["You [T3 Code: the agent in T3 thread a sent this message, not the user.]\nHello"]
+    // The button to go on sends this, in the name of the person.
+    let button = "{\"type\":\"user_message\",\"createdBy\":\"WHO\",\"creationSource\":\"web\",\"text\":\"Continue where you left off.\"}"
+    assert t3(button.replace("WHO", "user"))?.is_empty()
+    assert t3(button.replace("WHO", "agent"))? == ["LeadAgent Continue where you left off."]
+    let log = past.entry.Log.new(true)
+    past.t3.add("Continue where you left off.", true, 1, "", mut log)
+    assert told(log) == ["LeadAgent Continue where you left off."]
 }

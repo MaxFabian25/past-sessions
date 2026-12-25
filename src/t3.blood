@@ -34,7 +34,10 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
         "user_message" if want.said() => {
             // The app sends `/compact` to itself to save a long thread.
             if past.json.field(top, "idleCompaction")? is .Some(_) { return }
-            if writer(top)? is .Some(role) { i.said(role, past.json.text_in(top, "text")?, mut log) }
+            let text = past.json.text_in(top, "text")?
+            // This text is as the log of an app had it.
+            if past.json.text_in(top, "id")?.starts_with(past.threads.FROM_APP) { add(text, false, number, i.time, mut log) }
+            else if writer(top)? is .Some(role) && !(role is .You && text.trim_view() == CONTINUE) { i.said(role, text, mut log) }
         }
         "assistant_message" if want.said() => i.said(.Agent, past.json.text_in(top, "text")?, mut log),
         "proposed_plan" if want.said() => i.said(.Agent, past.json.text_in(top, "markdown")?, mut log),
@@ -165,24 +168,59 @@ fn Item.seen(i: Item, top: std.json.Cursor, mut log: past.entry.Log) fails { std
 
 /// Who wrote a message that an app has in its log as one of the person.
 @derive(Copy, Eq, std.Show)
-pub enum Writer { Person, Agent, T3 }
+pub enum Writer {
+    Person
+    Agent
+    T3
+    /// Another agent, and only the database of T3 Code has the text.
+    Elsewhere
+}
+
+/// One of the messages that T3 Code passed on to an app in one go.
+pub struct Passed {
+    pub writer: Writer
+    /// The message without what T3 Code put around it. With `Elsewhere`, the ID of the entry that has it.
+    pub text: str
+}
 
 /// How T3 Code tells an agent whose message comes next, on a line of its own.
 const NOTE: str = "[T3 Code: "
 
+/// The line that it puts above the person's own words, when anything else stands before them.
+const PERSON: str = "User message:\n"
+
+/// How the history starts that it gives an app which wasn't in the thread before, how it says of how many messages that is,
+/// and how each of them starts.
+const HISTORY: str = "Context handoff ("
+const SELECTED: str = "\nSelected "
+const HISTORICAL: str = "\n\n[Historical "
+
+/// How it tells an agent what happened in the thread beside this one, and how that ends.
+const SIDE_CHAT: str = "You are in a side chat beside the main thread. "
+const SIDE_CHAT_END: str = " to see the main thread's live state."
+
 /// How the paragraphs start that it puts above a message.
-const NOTES: [str; 4] = [
+const NOTES: [str; 5] = [
     "Note: the T3 server restarted, and ", "Note: the agent runtime process exited, and ", "Note: Stop on this thread also stopped ",
-    "Note: T3 Code stopped your previous turn ",
+    "Note: T3 Code stopped your previous turn ", "The preceding assistant response in this thread came from a separate scheduled run.\n",
 ]
 
 /// How the messages start that T3 Code writes itself.
-const OWN: [str; 8] = [
+const OWN: [str; 7] = [
     "Delegated task finished. Read the result with task_status ", "Delegated tasks finished. Call task_status once ",
-    "Read the message with t3_thread_read ", "Continue where you left off. Your last turn was cut short",
-    "Handoff succeeded. You're in the new worktree.", "The thread you launched, ", "The user accepted moving this thread to ",
-    "Your steer to thread ",
+    "Continue where you left off. Your last turn was cut short", "Handoff succeeded. You're in the new worktree.", "The thread you launched, ",
+    "The user accepted moving this thread to ", "Your steer to thread ",
 ]
+
+/// What it sends when a usage limit ends, and when the person presses the button to go on.
+const CONTINUE: str = "Continue where you left off."
+
+/// What Codex gets in place of a long message from the agent of another thread. After it come the IDs of that message, as
+/// JSON.
+const POINTER: str = "Read the message with t3_thread_read "
+
+/// The same in lower case, for the search in a log.
+pub const POINTS: str = "read the message with t3_thread_read "
 
 /// What the first line of its messages about a delegated task has after `Delegated task`.
 const ABOUT_TASK: [str; 8] = [
@@ -190,42 +228,119 @@ const ABOUT_TASK: [str; 8] = [
     " asked a question and is still working", " is blocked on a question",
 ]
 
-/// Who said what in `text`, a message to the agent in the log of an app. Nothing, when T3 Code wrote it.
-pub fn message(text: str, to_subagent: bool) -> Option<(past.entry.Role, str)> {
-    let (writer, own) = passed_on(text)
-    match writer {
-        .Person => .Some((if to_subagent { .LeadAgent } else { .You }, own)),
-        .Agent => .Some((.LeadAgent, own)),
-        .T3 => .None,
+/// Adds to `log` what `text` says, which is a message to the agent in the log of an app. A subagent has its messages from
+/// another agent.
+pub fn add(text: str, to_subagent: bool, number: u64, time: str, mut log: past.entry.Log) {
+    let i = Item { number, time: time.clone() }
+    for m in passed_on(text) {
+        match m.writer {
+            .Person => i.said(if to_subagent { .LeadAgent } else { .You }, m.text.clone(), mut log),
+            .Agent => i.said(.LeadAgent, m.text.clone(), mut log),
+            .Elsewhere => log.pointers.push(past.entry.Pointer { line: number, time: time.clone(), item: m.text.clone() }),
+            // An agent can tell its own subagent the same.
+            .T3 => if to_subagent && m.text == CONTINUE { i.said(.LeadAgent, m.text.clone(), mut log) },
+        }
     }
 }
 
-/// Who wrote `text`, a message in the log of an app that T3 Code runs, and what is left of it without what T3 Code put
-/// around it.
-pub fn passed_on(text: str) -> (Writer, str) {
-    let own = unwrapped(text)
-    while starts_with_one(own, NOTES) {
-        let end = own.find("\n\n") ?? return (.T3, "")
-        own = own[end..].trim_start()
+/// Adds the message that `p` points to. `line` is its entry in the database.
+pub fn pointed(line: [u8], p: past.entry.Pointer, mut log: past.entry.Log) fails { std.json.Bad } {
+    let had = log.found.len()
+    read(line, p.line, .Said, mut log)?
+    for k in had..log.found.len() { log.found[k].time = p.time.clone() }
+}
+
+/// The messages in `text`, a message in the log of an app that T3 Code runs. It can pass on several together.
+pub fn passed_on(text: str) -> Vec<Passed> {
+    let out: Vec<Passed> = []
+    let rest = without_context(unwrapped(text))
+    while !rest.trim_view().is_empty() {
+        let (writer, own) = from_sender(rest)
+        // The person can write any line, so nothing ends the person's words.
+        let end = if writer is .Person { own.len() } else { next_message(own) }
+        let one = if end < own.len() { own[0..end].trim_end() } else { own.clone() }
+        out.push(Passed { writer, text: if writer is .Elsewhere { item_of(one) } else { one } })
+        rest = own[end..].trim_start()
+        if rest.starts_with(PERSON) { rest = rest[PERSON.len()..].clone() }
     }
-    if own.starts_with(NOTE) {
-        let end = own.find("\n") ?? own.len()
-        let note = own[0..end].trim_end()
-        let rest = own[end..].trim_start()
-        if note.ends_with(" sent this message, not the user.]") || note.ends_with(", not from the user typing in this chat.]") { return (.Agent, rest) }
-        if note.ends_with(" sent this prompt, not the user typing in this chat.]") { return (.Person, rest) }
+    out
+}
+
+/// Who wrote the message at the start of `text`, and the text without the line that says so.
+fn from_sender(text: str) -> (Writer, str) {
+    let (writer, own): (Writer, str) = match noted(text) { .Some((by, end)) => (by, text[end..].trim_start()), .None => (.Person, text.clone()) }
+    if own.starts_with(POINTER) { return (.Elsewhere, own) }
+    if writer is .Person && is_own(own) { return (.T3, own) }
+    (writer, own)
+}
+
+/// Who T3 Code says wrote the message below its first line, and where that line ends.
+fn noted(text: str) -> Option<(Writer, u64)> {
+    if !text.starts_with(NOTE) { return .None }
+    let end = text.find("\n") ?? text.len()
+    let note = text[0..end].trim_end()
+    if note.ends_with(" sent this message, not the user.]") || note.ends_with(", not from the user typing in this chat.]") { return .Some((.Agent, end)) }
+    if note.ends_with(" sent this prompt, not the user typing in this chat.]") { return .Some((.Person, end)) }
+    .None
+}
+
+/// Where the next message starts in `text`, which starts with one that the person didn't write, or its end.
+fn next_message(text: str) -> u64 {
+    let at: u64 = 0
+    while (try text.find_from("\n\n", at)).ok() is .Some(k) {
+        at = k + 1
+        let next = text[k + 2..]
+        if next.starts_with(PERSON) || (next.starts_with(NOTE) && noted(next.clone()) is .Some(_)) { return k + 2 }
     }
-    if starts_with_one(own, OWN) { return (.T3, "") }
-    if own.starts_with("Delegated task") {
-        let first = own[0..own.find("\n") ?? own.len()]
-        for words in ABOUT_TASK { if first.contains(words) { return (.T3, "") } }
-    }
-    (.Person, own)
+    text.len()
+}
+
+/// The entry that a pointer names, or empty.
+fn item_of(pointer: str) -> str { (try past.json.text_in(std.json.Cursor.new(pointer[POINTER.len()..]), "itemId")).ok() ?? "" }
+
+fn is_own(text: str) -> bool {
+    if text.trim_view() == CONTINUE || starts_with_one(text, OWN) { return true }
+    if !text.starts_with("Delegated task") { return false }
+    let first = text[0..text.find("\n") ?? text.len()]
+    for words in ABOUT_TASK { if first.contains(words) { return true } }
+    false
 }
 
 fn starts_with_one(text: str, starts: [str]) -> bool {
     for start in starts { if text.starts_with(start) { return true } }
     false
+}
+
+/// `text` without what T3 Code put above the message. Where that doesn't end as it should, all of `text` stays.
+fn without_context(text: str) -> str {
+    let own = text.clone()
+    // The person can send a picture without a word.
+    if own.ends_with("\n\n${PERSON.trim_end()}") { own.push("\n") }
+    let some = false
+    while end_of_context(own) is .Some(end) {
+        own = own[end..].trim_start()
+        some = true
+    }
+    if some && own.starts_with(PERSON) { own[PERSON.len()..].clone() } else { own }
+}
+
+/// Where the first part of what stands above the message ends, or nothing when `text` starts with the message.
+fn end_of_context(text: str) -> Option<u64> {
+    if text.starts_with(HISTORY) { return end_of_history(text) }
+    if text.starts_with(SIDE_CHAT) { return match (try text.find(SIDE_CHAT_END)).ok() { .Some(at) => .Some(at + SIDE_CHAT_END.len()), .None => .None } }
+    if starts_with_one(text, NOTES) { return .Some(text.find("\n\n") ?? text.len()) }
+    .None
+}
+
+/// An old message can have the line that ends the history, and so can the new one of the person. So the first such line after
+/// as many messages as there are ends it, and nothing of the person is lost.
+fn end_of_history(text: str) -> Option<u64> {
+    let at: u64 = 0
+    if (try text.find(SELECTED)).ok() is .Some(selected) {
+        at = selected
+        for _ in 0..past.claude.leading_number(text[at + SELECTED.len()..]) ?? 0 { at = (text.find_from(HISTORICAL, at) ?? break) + 2 }
+    }
+    match (try text.find_from("\n\n$PERSON", at)).ok() { .Some(end) => .Some(end + 2), .None => .None }
 }
 
 /// `text` without the instructions that T3 Code puts above and below the message for an app that has no other place for

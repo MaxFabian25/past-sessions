@@ -72,32 +72,29 @@ export function argumentsOf(q: Question): Array<string> {
   return [command, "--json", "--limit", "1000", ...rest];
 }
 
-/** The matches in the program's answer, each with the same line that `keyOf` makes. */
-export function foundIn(stdout: string) {
-  return stdout
+/** The lines of the program's answer. */
+export const answersIn = (stdout: string) =>
+  stdout
     .split("\n")
     .slice(0, -1)
-    .map((line) => {
-      const {
-        cut,
-        time = "",
-        text,
-        command,
-        ...rest
-      } = Schema.decodeSync(Answer, {
-        onExcessProperty: "error",
-      })(line);
-      const key = keyOf({
-        ...rest,
-        time,
-        ...(text === undefined ? {} : { text: cut === true ? LONG : text }),
-        ...(command === undefined
-          ? {}
-          : { command: cut === true ? LONG : command }),
-      });
-      const { session, parent = "", thread = "", log } = rest;
-      return { key, time, session, parent, thread, log };
+    .map((line) =>
+      Schema.decodeSync(Answer, { onExcessProperty: "error" })(line),
+    );
+
+/** The matches in the program's answer, each with the same line that `keyOf` makes. */
+export function foundIn(stdout: string) {
+  return answersIn(stdout).map(({ cut, time = "", text, command, ...rest }) => {
+    const key = keyOf({
+      ...rest,
+      time,
+      ...(text === undefined ? {} : { text: cut === true ? LONG : text }),
+      ...(command === undefined
+        ? {}
+        : { command: cut === true ? LONG : command }),
     });
+    const { session, parent = "", thread = "", log } = rest;
+    return { key, time, session, parent, thread, log };
+  });
 }
 
 export const keysOf = (stdout: string): Array<string> =>

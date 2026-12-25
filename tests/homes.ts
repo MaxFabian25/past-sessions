@@ -137,6 +137,30 @@ export function recorded({ tables, rows }: Recorded): LogFile {
   return { path: `${OPENCODE}/opencode.db`, bytes };
 }
 
+/** Damages a database: the last row of a table gets another number, so that its indexes lead to no row. */
+export function misnumbered(file: string, table: string): void {
+  const db = new Database(file);
+  const numberIn = (sql: string, ...of: ReadonlyArray<string>) =>
+    Number(db.query(sql).values(...of)[0]?.[0]);
+  const size = numberIn("PRAGMA page_size");
+  let page = numberIn(
+    "SELECT rootpage FROM sqlite_schema WHERE name = ?",
+    table,
+  );
+  db.run("PRAGMA journal_mode = DELETE");
+  db.close();
+  const bytes = fs.readFileSync(file);
+  const start = () => (page - 1) * size;
+  // An inner page of a table has the number of the last page below it in its head.
+  while (bytes[start()] === 5) page = bytes.readUInt32BE(start() + 8);
+  const cells = bytes.readUInt16BE(start() + 3);
+  let at = start() + bytes.readUInt16BE(start() + 8 + 2 * (cells - 1));
+  // The length of the row comes first, and each of its bytes but the last one is above 127.
+  while ((bytes[at] ?? 0) > 127) at += 1;
+  bytes.writeUInt8((bytes[at + 1] ?? 0) + 1, at + 1);
+  fs.writeFileSync(file, bytes);
+}
+
 /** Makes home folders, which are gone after the last test of the file. */
 export function homes() {
   const root = fs.mkdtempSync(path.join(tmpdir(), "past-test-"));

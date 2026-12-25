@@ -126,11 +126,6 @@ fn said(role: past.entry.Role, move text: str, number: u64, time: str, mut log: 
     if !text.trim_view().is_empty() { add(.Said { role, text }, number, time, mut log) }
 }
 
-/// A message to the agent. A subagent has them from another agent, and T3 Code passes on those of others, too.
-fn by_person(text: str, number: u64, time: str, mut log: past.entry.Log) {
-    if past.t3.message(text, log.subagent) is .Some((role, own)) { said(role, own, number, time, mut log) }
-}
-
 fn event(p: std.json.Cursor, number: u64, time: str, want: past.entry.Want, mut log: past.entry.Log) fails { std.json.Bad } {
     let kind = past.json.text_in(p, "type")?
     check(kind, EVENTS, "event_msg", mut log)
@@ -139,7 +134,7 @@ fn event(p: std.json.Cursor, number: u64, time: str, want: past.entry.Want, mut 
     } else if log.items {
         return
     } else if kind == "user_message" {
-        if want.said() { by_person(past.json.text_in(p, "message")?, number, time, mut log) }
+        if want.said() { past.t3.add(past.json.text_in(p, "message")?, log.subagent, number, time, mut log) }
     } else if kind == "agent_message" {
         if want.said() { said(.Agent, past.json.text_in(p, "message")?, number, time, mut log) }
     } else if kind == "patch_apply_end" {
@@ -158,7 +153,7 @@ fn finished(
     if kind == "UserMessage" || kind == "AgentMessage" {
         if want.said() {
             let text = match past.json.field(item, "content")? { .Some(c) => past.json.message(c)?, .None => "" }
-            if kind == "UserMessage" { by_person(text, number, time, mut log) } else { said(.Agent, text, number, time, mut log) }
+            if kind == "UserMessage" { past.t3.add(text, log.subagent, number, time, mut log) } else { said(.Agent, text, number, time, mut log) }
         }
     } else if kind == "Plan" {
         if want.said() { said(.Agent, past.json.text_in(item, "text")?, number, time, mut log) }

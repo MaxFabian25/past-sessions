@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { PROGRAM, run } from "./compare.ts";
-import { homes, last, shown, story } from "./homes.ts";
+import { homes, last, misnumbered, shown, story } from "./homes.ts";
 import type { LogFile, Step, Story } from "./made-up-logs.ts";
 import { OPENCODE, readAll } from "./oracle.ts";
 
@@ -1010,6 +1010,26 @@ describe("OpenCode", () => {
       `past: line 2 ${at} 'brand-new'\npast: line 3 ${at} 'newer'\n`,
     ]);
     expect(run(home, ["said", "hello"]).stderr).toBe("");
+  });
+
+  test("an index that leads to no row is damage, and is named", () => {
+    for (const [written, table] of [
+      ["first", "message"],
+      ["first", "part"],
+      ["inside", "session_message"],
+      ["apart", "session_part"],
+    ] as const) {
+      const home = homeOf(
+        own([{ you: "the pool" }, { agent: "a pool" }], { written }),
+        story([{ you: "my pool" }]),
+      );
+      misnumbered(path.join(home, FILE), table);
+      const { stdout, stderr } = run(home, ["said", "pool"]);
+      expect(stderr).toMatch(
+        /^past: can't read \S.*opencode\.db: the database is damaged\n$/,
+      );
+      expect(stdout).toContain("my pool");
+    }
   });
 
   test("a damaged message is named, and those around it are found", () => {

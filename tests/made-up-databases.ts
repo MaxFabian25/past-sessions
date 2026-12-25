@@ -7,7 +7,7 @@ import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { ANTIGRAVITY, oneText } from "./made-up-logs.ts";
+import { ANTIGRAVITY, asInLog, oneText } from "./made-up-logs.ts";
 import type { LogFile, Step, Story } from "./made-up-logs.ts";
 import { OPENCODE } from "./oracle.ts";
 
@@ -1156,7 +1156,7 @@ export function databasesOf(
       ),
     );
   }
-  const all = stories.filter((story) => story.app === "opencode");
+  const all = stories.filter((story) => story.app === "opencode").map(asInLog);
   const first = all.filter(
     (story) => story.deleted !== true && story.written === "first",
   );

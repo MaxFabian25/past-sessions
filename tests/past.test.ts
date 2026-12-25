@@ -1759,7 +1759,7 @@ describe("Antigravity", () => {
     const { exitCode, stdout, stderr } = run(home, ["said", "pool"]);
     expect([exitCode, last(stdout), stderr]).toEqual([
       0,
-      "1 match in 1 of 2 sessions.",
+      "1 match in 1 of 1 session.",
       "",
     ]);
   });

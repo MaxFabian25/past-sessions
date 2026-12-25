@@ -1,7 +1,7 @@
 /** Made-up logs with random content, to compare the program with the simple reader in `oracle.ts`. */
 import { databasesOf } from "./made-up-databases.ts";
 import { threadsOf } from "./made-up-threads.ts";
-import { besides, render, VERSIONS } from "./made-up-logs.ts";
+import { besides, IMPORTERS, render, VERSIONS } from "./made-up-logs.ts";
 import type { LogFile, Step, Story } from "./made-up-logs.ts";
 import type { Question, Session } from "./oracle.ts";
 
@@ -175,7 +175,10 @@ export function phrases(
 
 /** `PLACES` as questions, some of which count from a folder. */
 export const placeQuestions: ReadonlyArray<Question> = PLACES.map(
-  (touched) => ({ touched, here: HERE }),
+  (touched) => ({
+    touched,
+    here: HERE,
+  }),
 );
 
 const hex = (random: () => number, length: number) =>
@@ -193,12 +196,36 @@ function rewritten(line: string, random: () => number): string {
     .replaceAll("<", random() < 0.5 ? "<" : String.raw`\u003c`);
 }
 
+/** What T3 Code can put above a message. */
+const ABOVE = [
+  "You are in a side chat beside the main thread. Answer.\n\nMain thread activity since this side chat's starting point:\n- deploy\n\nUse t3_thread_read on thread a to see the main thread's live state.",
+  "Note: the T3 server restarted, and this work was cancelled:\n- shell: deploy",
+  'The preceding assistant response in this thread came from a separate scheduled run.\nTreat it as context.\n"deploy\\n\\nUser message:\\npool"',
+];
+const BY_PERSON = "\n\nUser message:\n";
+
 function steps(random: () => number, folder: string): Array<Step> {
   const pick = picker(random);
   const phrase = (most: number) =>
     Array.from({ length: 1 + Math.floor(random() * most) }, () =>
       pick(WORDS, "a"),
     ).join(random() < 0.9 ? " " : "");
+  /** A message that can have the line in it that T3 Code writes above one. */
+  const message = (most: number) =>
+    random() < 0.9 ? phrase(most) : `${phrase(3)}${BY_PERSON}${phrase(most)}`;
+  const above = () => {
+    const old = Array.from(
+      { length: Math.floor(random() * 3) },
+      () =>
+        `[Historical ${pick(["user; user_message", "assistant; assistant_message"], "")}; item=i; status=completed]\n${message(6)}`,
+    );
+    const history = [
+      `Context handoff (full):\nFrom thread a.\nSelected ${String(old.length)} intact items; omitted 0 items.`,
+      ...old,
+    ].join("\n\n");
+    const all = [history, ...ABOVE].filter(() => random() < 0.4);
+    return (all.length === 0 ? [history] : all).join("\n\n");
+  };
   const file = () =>
     `${random() < 0.9 ? folder : "/opt/other"}/${pick(FILES, "pool.ts")}`;
   const command = () => {
@@ -255,13 +282,29 @@ function steps(random: () => number, folder: string): Array<Step> {
     if (kind < 0.84) return { edits: file(), fails: true };
     if (kind < 0.89) return { views: file(), fails: random() < 0.3 };
     if (kind < 0.93) return { sends: phrase(9) };
-    if (kind < 0.96) return { hears: phrase(9), sender: "someone" };
+    if (kind < 0.96)
+      return {
+        hears: message(9),
+        sender: "someone",
+        ...(random() < 0.6 ? { item: `turn-item:${hex(random, 12)}` } : {}),
+      };
     return { goes: pick([folder, `${folder}/src`, "/srv/elsewhere"], folder) };
   };
   return Array.from({ length: Math.floor(random() * 40) }, (): Step => {
     const kind = random();
     if (kind < 0.03) return { you: [phrase(5), phrase(5)] };
-    if (kind < 0.12) return { you: phrase(12), queued: random() < 0.2 };
+    if (kind < 0.12)
+      return {
+        you: message(12),
+        queued: random() < 0.2,
+        ...(random() < 0.2 ? { above: above() } : {}),
+      };
+    if (kind < 0.135)
+      return {
+        hears: message(9),
+        sender: "someone",
+        item: `turn-item:${hex(random, 12)}`,
+      };
     if (kind < 0.24) return { agent: phrase(30) };
     if (kind < 0.27)
       return { agent: phrase(20), thinks: random() < 0.5 ? "" : phrase(5) };
@@ -337,6 +380,8 @@ export function randomLogs(seed: number): Array<LogFile> {
   /** The sessions that databases know, and those that ran in T3 Code. */
   const known: Array<Story> = [];
   const threads: Array<Story> = [];
+  /** Sessions that T3 Code can still make a thread for. */
+  const claudes: Array<string> = [];
   /** The thread that `story` ran in, as T3 Code has it. */
   const inT3 = (story: Story): Story => {
     const parent = threads.find((other) => other.id === story.parent);
@@ -357,6 +402,15 @@ export function randomLogs(seed: number): Array<LogFile> {
       isSame && last.t3 !== undefined
         ? last.t3.thread
         : `${picker(random)(["", "", "thread:subagent:", "mcp:launch:"], "")}${hex(random, 20)}`;
+    const by =
+      isNative || isSame || random() < 0.8
+        ? undefined
+        : picker(random)(IMPORTERS, "migration:v1");
+    const isIdle = by !== undefined && random() < 0.3;
+    const from =
+      by === "agent-session-import:v2"
+        ? `import:claudeAgent:${(random() < 0.8 ? claudes.pop() : undefined) ?? hex(random, 32)}`
+        : undefined;
     const isAgent = !isNative && story.parent === undefined && random() < 0.1;
     // The app can have gone on with the last session under another ID.
     const isNext = isSame && last.app === story.app && story.app !== "opencode";
@@ -366,7 +420,13 @@ export function randomLogs(seed: number): Array<LogFile> {
         ? { id: last.t3.renamed }
         : {}),
       t3: {
-        thread,
+        thread: from ?? thread,
+        ...(by === undefined
+          ? {}
+          : {
+              imported: { by, steps: steps(random, story.folder).slice(0, 9) },
+            }),
+        idle: isIdle,
         ...(random() < 0.8 ? { title: `Thread ${hex(random, 3)}` } : {}),
         ...(lead?.t3 === undefined || isSame ? {} : { parent: lead.t3.thread }),
         ...(isNative || random() < 0.8 ? {} : { relation: "fork" }),
@@ -382,7 +442,7 @@ export function randomLogs(seed: number): Array<LogFile> {
         ...(isAgent
           ? { agent: picker(random)(["cursor", "githubCopilot"], "cursor") }
           : {}),
-        gone: isAgent || random() < 0.5,
+        gone: isAgent || isIdle || random() < 0.5,
         ...(isNative || random() < 0.85
           ? {}
           : { renamed: story.id.replace(/^.{4}/, () => hex(random, 4)) }),
@@ -470,7 +530,10 @@ export function randomLogs(seed: number): Array<LogFile> {
     }
     const story = inT3(made);
     if (app === "antigravity" && !isSubagent) lead = story;
-    if (app === "claude" && !isSubagent) last = story.id;
+    if (app === "claude" && !isSubagent) {
+      last = story.id;
+      if (story.t3 === undefined) claudes.push(story.id);
+    }
     if (story.t3?.gone === true) continue;
     if (app === "antigravity" && random() < 0.8) known.push(story);
     const plain = render(story);

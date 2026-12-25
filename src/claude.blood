@@ -73,7 +73,7 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
         let .Some(content) = past.json.field(message, "content")? else { return }
         let text = past.json.message(content)?
         by_hand(text, number, r.time, want, mut log)
-        if want.said() && !r.by_app { by_person(typed(text), log.subagent, number, r.time, mut log) }
+        if want.said() && !r.by_app { past.t3.add(typed(text), log.subagent, number, r.time, mut log) }
         let result = past.json.field(top, "toolUseResult")?
         past.json.each(content) { block =>
             if sort_of(block, "user", mut log)? == "tool_result" { ended(block, result, number, r.time, want, mut log)? }
@@ -88,7 +88,7 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
             if !who.is_empty() && who != "human" { return }
         }
         if past.json.field(a, "prompt")? is .Some(prompt) {
-            by_person(typed(past.json.message(prompt)?), false, number, r.time, mut log)
+            past.t3.add(typed(past.json.message(prompt)?), false, number, r.time, mut log)
         }
     } else if !r.kind.is_empty() && !past.entry.is_among(r.kind, SILENT) {
         log.strange.push(r.kind.clone())
@@ -140,11 +140,6 @@ fn by_hand(text: str, number: u64, time: str, want: past.entry.Want, mut log: pa
             log.found.push(past.entry.Entry { line: p.line, time: p.time.clone(), what: done })
         }
     }
-}
-
-/// A message to the agent. A subagent has them from another agent, and T3 Code passes on those of others, too.
-fn by_person(text: str, to_subagent: bool, number: u64, time: str, mut log: past.entry.Log) {
-    if past.t3.message(text, to_subagent) is .Some((role, own)) { said(role, own, number, time, mut log) }
 }
 
 /// The text of a tag, without white space around it.

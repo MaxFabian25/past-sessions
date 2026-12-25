@@ -1,15 +1,17 @@
 /** Checks the built program on the threads of T3 Code. */
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
 import * as path from "node:path";
-import { PROGRAM, run } from "./compare.ts";
+import { answersIn, PROGRAM, run } from "./compare.ts";
 import { filesOf } from "./files.ts";
 import { EVERY_THREAD, threadFormsIn } from "./forms.ts";
-import { homes, ID, last, shown, story } from "./homes.ts";
-import type { InT3, Step, Story } from "./made-up-logs.ts";
+import { writeFiles } from "./example.ts";
+import { homes, ID, last, misnumbered, shown, story } from "./homes.ts";
+import type { InT3, LogFile, Step, Story } from "./made-up-logs.ts";
 import seen from "./t3-forms.json";
 
-const { homeOf, homeWith } = homes();
+const { homeKept, homeOf, homeWith } = homes();
 
 const W = "/home/ada/web";
 const THREAD = "4a5c2f0e-1b7d-4c1e-9a63-2f1d0c9b8e77";
@@ -133,7 +135,7 @@ describe("a thread whose app has no log of it", () => {
         }),
     ).toMatchObject(
       [...(knowsRefused ? [] : ["rm -r lib"]), "bun test"].map((command) => ({
-        app: (agent ?? app).toLowerCase(),
+        app: agent ?? app,
         session: THREAD,
         thread: THREAD,
         link: `${LINK}${THREAD}`,
@@ -374,6 +376,45 @@ describe("a thread of which some runs have a log", () => {
     ]);
   });
 
+  test("an entry without a run is in the log of the session that it names", () => {
+    const home = homeOf(
+      inT3(first, {}, { id: apart(1), app: "codex" }),
+      inT3(
+        second,
+        { gone: true },
+        { id: apart(2), start: "2026-12-02T10:00:00.000Z" },
+      ),
+    );
+    change(home, `UPDATE ${P}turn_items SET run_id = NULL`);
+    expect(threadsIn(home, "said", "pool")).toMatchObject([
+      { session: THREAD, text: "Now test the pool" },
+      { session: apart(1), text: "Fix the pool" },
+    ]);
+  });
+
+  test("runs without a log come in the order of the thread, also when they are long", () => {
+    // `past` reads about 256 KB at a time.
+    const long = (n: number) =>
+      [1, 2, 3].map((k) => ({
+        agent: `${String(n)}.${String(k)} ${"y".repeat(100_000)}`,
+      }));
+    const home = homeOf(
+      inT3(long(1), { gone: true }, { id: apart(1) }),
+      inT3(long(2), { gone: true }, { id: apart(2) }),
+      inT3(first, {}, { id: apart(3) }),
+    );
+    // Both the attempts and the entries name a run.
+    for (const table of ["run_attempts", "turn_items"])
+      change(
+        home,
+        `UPDATE ${P}${table} SET run_id = 'z' WHERE run_id LIKE '%:1'`,
+        `UPDATE ${P}${table} SET run_id = 'a' WHERE run_id LIKE '%:2'`,
+      );
+    expect(
+      shown(home, THREAD).map(({ text }) => String(text).slice(0, 3)),
+    ).toEqual(["1.1", "1.2", "1.3", "2.1", "2.2", "2.3"]);
+  });
+
   test("a session that two threads name belongs to the one that has it now", () => {
     const home = homeOf(
       inT3(first, {}, { id: apart(1) }),
@@ -384,6 +425,18 @@ describe("a thread of which some runs have a log", () => {
       ),
     );
     expect(threadsIn(home, "said", "fix")).toMatchObject([
+      { session: apart(1), thread: THREAD, title: "Mend the pool" },
+    ]);
+    // When both have it, the first one.
+    const both = homeOf(
+      inT3(first, {}, { id: apart(1) }),
+      inT3(
+        first,
+        { thread: "thread:other", title: "Other", gone: true },
+        { id: apart(1) },
+      ),
+    );
+    expect(threadsIn(both, "said", "fix")).toMatchObject([
       { session: apart(1), thread: THREAD, title: "Mend the pool" },
     ]);
   });
@@ -634,6 +687,16 @@ describe("which threads", () => {
     expect(last(run(home, ["sessions", "--app", "t3"]).stdout)).toBe(
       "4 sessions.",
     );
+    const copilot = homeOf(
+      inT3([{ you: "the pool" }], { gone: true, agent: "githubCopilot" }),
+    );
+    for (const name of ["githubcopilot", "githubCopilot"])
+      expect(
+        run(copilot, ["said", "pool", "--app", name, "--json"]).stdout,
+      ).toContain('"app":"githubCopilot"');
+    expect(run(copilot, ["sessions", "--app", "vim"]).stderr).toContain(
+      ", t3, or githubCopilot, not 'vim'",
+    );
     const wrong = run(home, ["said", "pool", "--app", "vim"]);
     expect(wrong.exitCode).toBe(2);
     expect(wrong.stderr).toBe(
@@ -686,6 +749,342 @@ describe("which threads", () => {
   });
 });
 
+/** What each match says: who said what, in which log or thread, and in which thread that was. */
+const saidIn = (home: string, ...words: ReadonlyArray<string>) => {
+  const { stdout, stderr } = run(home, ["said", ...words, "--json"]);
+  expect(stderr).toBe("");
+  return answersIn(stdout).map(({ role, text, session, thread }) => ({
+    role,
+    text,
+    session,
+    thread,
+  }));
+};
+
+describe("messages that T3 Code took over from elsewhere", () => {
+  const OLD: ReadonlyArray<Step> = [
+    { you: "Plan the heron budget" },
+    { agent: "Agreed, the heron budget stays at twelve" },
+  ];
+  const NEW: ReadonlyArray<Step> = [
+    { you: "Now write it down" },
+    { agent: "Done" },
+  ];
+  const old = (session: string, thread?: string) =>
+    [
+      { role: "agent", text: "Agreed, the heron budget stays at twelve" },
+      { role: "you", text: "Plan the heron budget" },
+    ].map((one) => ({ ...one, session, thread }));
+
+  describe.each([
+    ["its first version", "migration:v1", THREAD],
+    ["another computer", "thread-import:v1", "thread:import:0f6b2c4e9d1a"],
+  ] as const)("from %s", (_, by, thread) => {
+    const imported = { by, steps: OLD };
+
+    test.each(["claude", "codex", "antigravity", "opencode"] as const)(
+      "the thread went on in an app that has a log: %s",
+      (app) => {
+        const id = app === "opencode" ? "ses_1f3a9c1b2d4eQmZkT7vXw0LpR1" : ID;
+        const home = homeOf(inT3(NEW, { thread, imported }, { app, id }));
+        expect(saidIn(home, "heron budget")).toEqual(old(thread, thread));
+        expect(saidIn(home, "write it down")).toEqual([
+          { role: "you", text: "Now write it down", session: id, thread },
+        ]);
+        expect(last(run(home, ["said", "e"]).stdout)).toBe(
+          "4 matches in 1 of 1 session.",
+        );
+        // Only what no log has, in the order of the thread.
+        expect(shown(home, thread).map(({ text }) => text)).toEqual([
+          "Plan the heron budget",
+          "Agreed, the heron budget stays at twelve",
+        ]);
+      },
+    );
+
+    test("the log is gone, or nobody went on with the thread", () => {
+      const gone = homeOf(inT3(NEW, { thread, imported, gone: true }));
+      expect(saidIn(gone, "heron budget")).toEqual(old(thread, thread));
+      expect(shown(gone, thread)).toHaveLength(4);
+      const idle = homeOf(
+        inT3([], { thread, imported, idle: true, gone: true }),
+      );
+      expect(saidIn(idle, "heron budget")).toEqual(old(thread, thread));
+    });
+  });
+
+  describe("from a session of an app on this computer", () => {
+    const session = apart(1);
+    const thread = `import:claudeAgent:${session}`;
+    const imported = { by: "agent-session-import:v2", steps: OLD } as const;
+    const log = story(OLD, { id: session, start: "2026-11-30T10:00:00.000Z" });
+    const later = { id: apart(2) };
+    const inCursor = inT3(
+      NEW,
+      { thread, imported, agent: "cursor", gone: true },
+      later,
+    );
+    const idle = inT3([], { thread, imported, idle: true, gone: true }, later);
+
+    test("its log has them, whatever app went on with the thread", () => {
+      for (const more of [
+        inCursor,
+        idle,
+        inT3(NEW, { thread, imported }, { ...later, app: "codex" }),
+      ]) {
+        const home = homeOf(log, more);
+        expect(saidIn(home, "heron budget")).toEqual(old(session, thread));
+        expect(run(home, ["said", "heron"]).stdout).toContain("Mend the pool");
+      }
+      expect(last(run(homeOf(log, idle), ["sessions"]).stdout)).toBe(
+        "1 session.",
+      );
+    });
+
+    test("the app went on with the session itself", () => {
+      const home = homeOf(
+        inT3([...OLD, ...NEW], { thread, imported }, { id: session }),
+      );
+      expect(saidIn(home, "heron budget")).toEqual(old(session, thread));
+      expect(shown(home, thread)).toHaveLength(4);
+    });
+
+    test("without its log, T3 Code has them", () => {
+      for (const more of [
+        inCursor,
+        idle,
+        inT3(NEW, { thread, imported }, later),
+      ])
+        expect(saidIn(homeOf(more), "heron budget")).toEqual(
+          old(thread, thread),
+        );
+    });
+
+    test("the thread's ID names it when T3 Code has another session by now", () => {
+      const home = homeOf(log, inCursor);
+      change(
+        home,
+        `DELETE FROM ${P}provider_threads WHERE payload_json LIKE '%${session}%'`,
+      );
+      expect(saidIn(home, "heron budget")).toEqual(old(session, thread));
+      const alone = homeOf(log, idle);
+      change(alone, `DELETE FROM ${P}provider_threads`);
+      expect(saidIn(alone, "heron budget")).toEqual(old(session, thread));
+    });
+
+    test("one that T3 Code had started before has its marks", () => {
+      const steps: ReadonlyArray<Step> = [
+        { hears: "Count the herons", sender: "thread:x", item: "i:1" },
+        {
+          you: "Count them again",
+          above: "Note: the T3 server restarted, and the herons are gone",
+        },
+      ];
+      const home = homeOf(
+        inT3(
+          [],
+          { thread, imported: { ...imported, steps }, idle: true, gone: true },
+          later,
+        ),
+      );
+      expect(shown(home, thread).map(({ role, text }) => [role, text])).toEqual(
+        [
+          ["lead agent", "Count the herons"],
+          ["you", "Count them again"],
+        ],
+      );
+    });
+  });
+});
+
+describe("a message from the agent of another thread, to one in Codex", () => {
+  const TEXT =
+    "The dam has to be nine metres high, because the river rises by seven in spring. "
+      .repeat(3)
+      .trim();
+  const item = "turn-item:user:message:7";
+  const steps: ReadonlyArray<Step> = [
+    { you: "Build the dam" },
+    { agent: "On it" },
+    { hears: TEXT, sender: "thread:other", item },
+    { agent: "Nine it is" },
+  ];
+  const whole = [
+    ["you", "Build the dam"],
+    ["agent", "On it"],
+    ["lead agent", TEXT],
+    ["agent", "Nine it is"],
+  ];
+  const told = (home: string, id: string) =>
+    shown(home, id).map(({ role, text }) => [role, text]);
+
+  test.each([
+    ["0.144", false],
+    ["0.180", false],
+    ["0.180", true],
+  ] as const)(
+    "its log only points to T3 Code's own entry: %s, packed: %p",
+    (version, compressed) => {
+      const home = homeOf(
+        inT3(steps, {}, { app: "codex", version, compressed }),
+      );
+      const found = [
+        { role: "lead agent", text: TEXT, session: ID, thread: THREAD },
+      ];
+      expect(saidIn(home, "nine metres")).toEqual(found);
+      expect(saidIn(home, "NINE METRES", "spring")).toEqual(found);
+      expect(told(home, ID)).toEqual(whole);
+      // The place that the search names is the one that `show` has.
+      const place =
+        /^ +(\S+:\d+) /m.exec(run(home, ["said", "nine metres"]).stdout)?.[1] ??
+        "";
+      expect(run(home, ["show", place]).stdout).toContain("nine metres");
+      expect(saidIn(home, "t3_thread_read")).toEqual([]);
+      for (const other of [
+        ["--since", "2026-12-05"],
+        ["--project", "payments"],
+      ])
+        expect(run(home, ["said", "nine metres", ...other]).exitCode).toBe(1);
+    },
+  );
+
+  test("without the log, and in the log of an app that gets the text", () => {
+    const gone = homeOf(inT3(steps, { gone: true }, { app: "codex" }));
+    expect(saidIn(gone, "nine metres")).toEqual([
+      { role: "lead agent", text: TEXT, session: THREAD, thread: THREAD },
+    ]);
+    const claude = homeOf(inT3(steps));
+    expect(saidIn(claude, "nine metres")).toEqual([
+      { role: "lead agent", text: TEXT, session: ID, thread: THREAD },
+    ]);
+    expect(told(claude, ID)).toEqual(whole);
+  });
+
+  test("one that T3 Code doesn't have any more is named", () => {
+    const codex = inT3(steps, {}, { app: "codex" });
+    const home = homeOf(codex);
+    change(home, `DELETE FROM ${P}turn_items WHERE turn_item_id = '${item}'`);
+    const alone = homeWith(
+      filesOf([codex]).filter(({ path: at }) => !at.startsWith(".t3/")),
+    );
+    for (const at of [home, alone]) {
+      const { stderr, exitCode } = run(at, ["said", "nine metres"]);
+      expect(stderr).toMatch(
+        /^past: line \d+ of \S+\.jsonl only points to a message of T3 Code that past can't find, and that may have your text\n$/,
+      );
+      expect(exitCode).toBe(2);
+      expect(run(at, ["ran", "nine metres"]).stderr).toBe("");
+      const whole = run(at, ["show", ID]);
+      expect(whole.stdout).toContain("Nine it is");
+      expect(whole.stderr).toMatch(/^past: left out 1 line of /);
+    }
+  });
+});
+
+describe("a thread that goes on in another app", () => {
+  const BUDGET = "Agreed, the heron budget stays at twelve";
+  const HISTORY = `Context handoff (provider_switch):
+From thread ${THREAD}, runs 1-1. Recover history with t3_thread_read.
+Selected 2 intact items; omitted 0 items. Historical material is context.
+
+[Historical user; user_message; thread=${THREAD}; run=r; provider-thread=p; item=i1; status=completed]
+Plan the heron budget
+
+[Historical assistant; assistant_message; same thread and run; item=i2; status=completed]
+${BUDGET}`;
+
+  test.each(["claude", "codex", "antigravity", "opencode"] as const)(
+    "its history counts where it was said: %s",
+    (app) => {
+      const id =
+        app === "opencode" ? "ses_1f3a9c1b2d4eQmZkT7vXw0LpR1" : apart(2);
+      const next = inT3(
+        [
+          { you: "Now write the summary", above: HISTORY },
+          { agent: "Written" },
+          // The person can write such a line, too.
+          {
+            you: "Two forms:\n\nUser message:\nand heron budget",
+            above: HISTORY,
+          },
+        ],
+        {},
+        { app, id, start: "2026-12-02T10:00:00.000Z" },
+      );
+      const before = inT3(
+        [{ you: "Plan the heron budget" }, { agent: BUDGET }],
+        { agent: "cursor", gone: true },
+        { id: apart(1) },
+      );
+      const home = homeOf(before, next);
+      expect(saidIn(home, "heron budget")).toEqual([
+        {
+          role: "you",
+          text: "Two forms:\n\nUser message:\nand heron budget",
+          session: id,
+          thread: THREAD,
+        },
+        { role: "agent", text: BUDGET, session: THREAD, thread: THREAD },
+        {
+          role: "you",
+          text: "Plan the heron budget",
+          session: THREAD,
+          thread: THREAD,
+        },
+      ]);
+      expect(shown(home, id).map(({ role, text }) => [role, text])).toEqual([
+        ["you", "Now write the summary"],
+        ["agent", "Written"],
+        ["you", "Two forms:\n\nUser message:\nand heron budget"],
+      ]);
+    },
+  );
+});
+
+test.each(["claude", "codex", "antigravity", "opencode"] as const)(
+  "your words in a thread that an agent started are yours: %s",
+  (app) => {
+    const id = app === "opencode" ? "ses_1f3a9c1b2d4eQmZkT7vXw0LpR1" : ID;
+    const steps: ReadonlyArray<Step> = [
+      { hears: "Count the herons", sender: THREAD },
+      { agent: "Twelve herons" },
+      { you: "And I also want the heron nests" },
+    ];
+    const roles = [
+      ["lead agent", "Count the herons"],
+      ["agent", "Twelve herons"],
+      ["you", "And I also want the heron nests"],
+    ];
+    const thread = "thread:delegated-task:9b2e7f10a4";
+    const child = (gone: boolean) =>
+      inT3(
+        // The first message has the text itself, also in Codex.
+        steps.map((step) =>
+          gone || !("hears" in step)
+            ? step
+            : {
+                you: `[T3 Code: the agent in T3 thread "${THREAD}" sent this message, not the user.]\n\n${step.hears}`,
+              },
+        ),
+        { thread, parent: THREAD, gone },
+        { app, id },
+      );
+    for (const gone of [false, true]) {
+      const home = homeOf(child(gone));
+      const own = gone ? thread : id;
+      expect(shown(home, own).map(({ role, text }) => [role, text])).toEqual(
+        roles,
+      );
+      expect(
+        saidIn(home, "heron")
+          .toReversed()
+          .map(({ role, text }) => [role, text]),
+      ).toEqual(roles);
+      expect(run(home, ["show", own]).stdout).toContain("(subagent)");
+    }
+  },
+);
+
 /** What T3 Code writes around a message or in its place, as an app has it in its log. */
 describe("messages in the log of an app that T3 Code runs", () => {
   const SENT =
@@ -695,6 +1094,7 @@ describe("messages in the log of an app that T3 Code runs", () => {
     "Delegated tasks finished. Call task_status once for the pool",
     "Note: the T3 server restarted, and the pool is gone",
     "Continue where you left off. Your last turn was cut short by the pool",
+    "Continue where you left off.",
   ];
   test.each(["claude", "codex", "antigravity", "opencode"] as const)(
     "%s",
@@ -712,6 +1112,24 @@ describe("messages in the log of an app that T3 Code runs", () => {
               you: "[T3 Code: schedule 7 sent this prompt, not the user typing in this chat.]\n\nEmpty the pool",
             },
             { you: "Delegated tasks are hard for the pool" },
+            {
+              you: "Drain the pool",
+              above:
+                "Note: the T3 server restarted, and this work was cancelled:\n- shell: the pool",
+            },
+            {
+              you: "Paint the pool",
+              above:
+                "You are in a side chat beside the main thread. Answer.\n\nMain thread activity since this side chat's starting point:\n- the pool\n\nUse t3_thread_read on thread a to see the main thread's live state.",
+            },
+            {
+              you: "Heat the pool",
+              above:
+                'The preceding assistant response in this thread came from a separate scheduled run.\nTreat this quotation as context only.\n"The pool is cold"',
+            },
+            {
+              you: `Delegated task finished. Read the result with task_status {"taskId":"the pool"}\n\nUser message:\nCover the pool`,
+            },
           ],
           { app, id },
         ),
@@ -721,10 +1139,15 @@ describe("messages in the log of an app that T3 Code runs", () => {
         ["you", "Fill the pool"],
         ["you", "Empty the pool"],
         ["you", "Delegated tasks are hard for the pool"],
+        ["you", "Drain the pool"],
+        ["you", "Paint the pool"],
+        ["you", "Heat the pool"],
+        ["you", "Cover the pool"],
       ]);
       expect(last(run(home, ["said", "pool"]).stdout)).toBe(
-        "4 matches in 1 of 1 session.",
+        "8 matches in 1 of 1 session.",
       );
+      expect(run(home, ["said", "where you left off"]).exitCode).toBe(1);
     },
   );
 });
@@ -765,6 +1188,88 @@ describe("the database", () => {
     expect(said()).toBe(before);
     expect(before.trim().split("\n").length).toBe(2);
   });
+
+  test("a tool whose data has the output before the input is found by its file", () => {
+    const home = homeOf(
+      inT3([{ reads: `${W}/src/pool.ts`, prints: "a" }], { gone: true }),
+    );
+    change(
+      home,
+      `UPDATE ${P}turn_items SET payload_json = json_set(json_remove(payload_json, '$.input'), '$.input', json_object('file_path', '${W}/src/pool.ts')) WHERE type = 'dynamic_tool'`,
+    );
+    expect(last(run(home, ["touched", "src/pool.ts"]).stdout)).toBe(
+      "1 match in 1 of 1 session.",
+    );
+  });
+
+  test("an index that leads to no row is damage, and is named", () => {
+    const home = homeOf(
+      inT3([{ you: "the pool" }, { agent: "a pool" }], { gone: true }),
+      story([{ you: "my pool" }], { id: apart(2) }),
+    );
+    misnumbered(
+      path.join(home, ".t3/userdata/statev2.sqlite"),
+      `${P}turn_items`,
+    );
+    const { stdout, stderr } = run(home, ["said", "pool"]);
+    expect(stderr).toMatch(
+      /^past: can't read thread 4a5c2f0e-\S+ in \S+statev2\.sqlite: the database is damaged\n$/,
+    );
+    expect(stdout).toContain("my pool");
+  });
+
+  test("a folder in its place is named as one", () => {
+    const home = homeOf(story([{ you: "the pool" }]));
+    fs.mkdirSync(path.join(home, ".t3/userdata/statev2.sqlite"), {
+      recursive: true,
+    });
+    const { stdout, stderr } = run(home, ["said", "pool"]);
+    expect(last(stdout)).toBe("1 match in 1 of 1 session.");
+    expect(stderr).toMatch(
+      /^past: can't read \S+statev2\.sqlite: Is a directory\n$/,
+    );
+  });
+
+  test("a small one stands beside many logs of subagents", () => {
+    const agents = Array.from({ length: 8000 }, (_, i): LogFile => {
+      const id = `a${String(i).padStart(16, "0")}`;
+      return {
+        path: `.claude/projects/-home-ada-web/${ID}/subagents/agent-${id}.jsonl`,
+        bytes: new TextEncoder().encode("{}\n"),
+      };
+    });
+    const home = homeKept(
+      { pageSize: 512 },
+      inT3([{ you: "the pool" }]),
+      inT3(
+        [{ you: "the lake" }],
+        { thread: apart(1), parent: THREAD, native: true, gone: true },
+        { id: apart(0) },
+      ),
+    );
+    writeFiles(home, agents);
+    const { stdout, stderr } = run(home, ["said", "pool"]);
+    expect([stdout.includes("the pool"), stderr]).toEqual([true, ""]);
+  }, 20_000);
+
+  test.each(["claude", "codex", "antigravity"] as const)(
+    "an empty log is none, so T3 Code's thread counts: %s",
+    (app) => {
+      const files = filesOf([
+        inT3([{ you: "the pool" }], {}, { app }),
+        story([{ you: "Hello" }], { id: apart(2) }),
+      ]).map((file) =>
+        file.path.endsWith(".jsonl") && file.path.includes(ID)
+          ? { ...file, bytes: new Uint8Array() }
+          : file,
+      );
+      const home = homeWith(files);
+      expect(saidIn(home, "pool")).toEqual([
+        { role: "you", text: "the pool", session: THREAD, thread: THREAD },
+      ]);
+      expect(last(run(home, ["sessions"]).stdout)).toBe("2 sessions.");
+    },
+  );
 
   test("one that is still empty is no trouble", () => {
     const home = homeWith([

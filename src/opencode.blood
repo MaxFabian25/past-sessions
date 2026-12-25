@@ -86,9 +86,9 @@ fn Message.said(m: Message, role: past.entry.Role, text: str, mut log: past.entr
     log.found.push(past.entry.Entry { line: m.number, time: m.time.clone(), what: .Said { role, text: text.clone() } })
 }
 
-/// A message to the agent. T3 Code passes on those of other agents, too.
+/// A message to the agent.
 fn Message.by_person(m: Message, text: str, mut log: past.entry.Log) {
-    if past.t3.message(text, m.role is .LeadAgent) is .Some((role, own)) { m.said(role, own, mut log) }
+    if m.want.said() { past.t3.add(text, m.role is .LeadAgent, m.number, m.time, mut log) }
 }
 
 /// How version 2 starts what it writes in place of a file that it couldn't take over from version 1.

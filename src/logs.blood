@@ -28,10 +28,13 @@ pub struct File {
     pub delegated: bool = false
     /// T3 Code: the app that ran in this thread, as T3 Code names it.
     pub agent: str = ""
-    /// T3 Code: the runs and the sessions of this thread, and whether each has a log. Empty when none has.
+    /// T3 Code: the runs and the sessions of this thread, and whether each has a log. An empty name stands for the messages
+    /// that were taken over from elsewhere. Empty when nothing of the thread has a log.
     pub logged: Map<str, bool> = Map.new()
-    /// T3 Code: the runs that no log has, when all sessions of the thread have one. Nothing else of the thread counts then.
+    /// T3 Code: the runs that no log has, when all else of the thread is in one. Nothing else of the thread counts then.
     pub runs: Vec<str> = []
+    /// Codex and T3 Code: the database of T3 Code, or empty without it. A log can point to a message that only this has.
+    pub messages: str = ""
     /// OpenCode: someone deleted the session in version 2, and version 1 went on with it.
     pub deleted: bool = false
     /// When it last changed, in nanoseconds since 1970.
@@ -151,6 +154,7 @@ fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { st
     found.address = address(home)
     let logs: Map<str, Vec<u64>> = Map.new()
     for k in 0..found.files.len() {
+        if found.files[k].app is .Codex { found.files[k].messages = path.clone() }
         let id = found.files[k].session()
         let same = logs.lookup(id) ?? []
         same.push(k)
@@ -192,22 +196,33 @@ fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { st
             Map.new()
         } }
     }
+    // Messages that T3 Code took over from elsewhere are in a log only when they came from there.
+    let imported: Vec<str> = []
+    for t in all { if t.imported && t.has_log(logs) { imported.push(t.id.clone()) } }
+    let first: Map<str, str> = if imported.is_empty() { Map.new() } else {
+        try { past.threads.first_entries(path, imported, mut db)? } catch { problem => {
+            found.troubles.push(Trouble { path: path.clone(), why: problem.message() })
+            Map.new()
+        } }
+    }
     for k in 0..all.len() {
         let t = all[k]
         let top = above[k]
         let agent = last_app(all[top], logs)
         let open = t.open_runs(logs)
+        let older: Option<bool> = match first.lookup(t.id) { .Some(id) => .Some(id.starts_with(past.threads.FROM_APP) && logs.contains(t.source())), .None => .None }
+        let is_whole = !(older is .Some(false)) && t.is_whole(logs)
         if made.lookup(t.id) is .Some(s) { agent = s.app.clone() }
         if t.is_inner() && agent == CLAUDE {
             let some: Vec<u64> = match made_for.lookup(t.id) { .Some(id) => logs.lookup("$AGENT$id") ?? [], .None => [] }
             for i in some { found.files[i].belong(t) }
             if !some.is_empty() { continue }
         // The others don't say which log a subagent has, so it counts as one that is there when those above it are.
-        } else if all[top].is_whole(logs) && open.is_empty() { continue }
+        } else if (if top == k { is_whole } else { all[top].is_whole(logs) }) && open.is_empty() { continue }
         let changed = (try std.time.parse_rfc3339(t.changed)).ok() ?? std.time.Timestamp { ns: 0 }
         found.files.push(File {
             app: .T3, id: t.id.clone(), parent: "", path: path.clone(), folder: t.folder.clone(), thread: t.id.clone(), lead: t.parent.clone()
-            title: if past.entry.is_among(t.title, UNTITLED) { "" } else { t.title.clone() }, delegated: t.delegated, agent, logged: t.logged(logs), runs: if t.is_whole(logs) { open } else { [] }, modified: changed.ns
+            title: if past.entry.is_among(t.title, UNTITLED) { "" } else { t.title.clone() }, delegated: t.delegated, agent, logged: t.logged(logs, older), runs: if is_whole { open } else { [] }, messages: path.clone(), modified: changed.ns
         })
     }
     // The logs of other subagents belong to the thread of the session above them. Its own log can be gone.
@@ -256,10 +271,12 @@ fn past.threads.Thread.open_runs(t: past.threads.Thread, logs: Map<str, Vec<u64>
     out
 }
 
-/// The runs and the sessions of this thread, and whether each has a log. Empty when none has.
-fn past.threads.Thread.logged(t: past.threads.Thread, logs: Map<str, Vec<u64>>) -> Map<str, bool> {
+/// The runs and the sessions of this thread, and whether each has a log. `older` says it for the messages from elsewhere.
+/// Empty when none has.
+fn past.threads.Thread.logged(t: past.threads.Thread, logs: Map<str, Vec<u64>>, older: Option<bool>) -> Map<str, bool> {
     if !t.has_log(logs) { return Map.new() }
     let out = t.runs.clone()
+    if older is .Some(has) { out.insert("", has) }
     for s in t.sessions { out.insert(s.part.clone(), logs.contains(s.id)) }
     out
 }
@@ -425,6 +442,8 @@ fn add(move file: File, mut found: Found) needs { std.sys.Fs } {
     try {
         let about = look_at(mut file)?
         if !(about.kind is .File) { return }
+        // An empty log has nothing of its session, and T3 Code can have all of it. No packed log is empty.
+        if about.len == 0 && !file.compressed { return }
         file.modified = about.modified.ns
         file.size = about.len
         found.files.push(file)
@@ -474,13 +493,13 @@ pub fn File.app_id(file: File) -> str {
         .Codex => "codex",
         .Antigravity => "antigravity",
         .OpenCode => "opencode",
-        .T3 => if file.agent == CLAUDE { "claude" } else if file.agent.is_empty() { "t3" } else { std.text.lower(file.agent) },
+        .T3 => if file.agent == CLAUDE { "claude" } else if file.agent.is_empty() { "t3" } else { file.agent.clone() },
     }
 }
 
-/// Whether `--app wanted` keeps this session.
+/// Whether `--app wanted` keeps this session. `wanted` is in lower case.
 pub fn File.is_of(file: File, wanted: str) -> bool {
-    wanted.is_empty() || file.app_id() == wanted || (wanted == "t3" && (file.in_t3 || !file.thread.is_empty()))
+    wanted.is_empty() || std.text.lower(file.app_id()) == wanted || (wanted == "t3" && (file.in_t3 || !file.thread.is_empty()))
 }
 
 /// Reads `file` as `past.reader.read` does. When it isn't there, Codex may just have packed or unpacked it. Only a thread of
@@ -506,6 +525,8 @@ pub enum Note {
     NoFolder
     /// A type of record, or of a part of one, that this program doesn't know.
     Strange { kind: str }
+    /// The line only points to a message that T3 Code keeps, and it isn't there.
+    Elsewhere
     /// OpenCode threw away what this many commands had printed.
     Cleared { commands: u64 }
 }
@@ -523,6 +544,7 @@ pub fn Note.told(note: Note, path: str, line: u64) -> str {
         .Broken => "line $line of $path may have your text, but it isn't whole, so it was left out",
         .NoFolder => "can't tell the folder of $path, because its first line isn't whole",
         .Strange { kind } => "line $line of $path may have your text, in a form that past doesn't know: '$kind'",
+        .Elsewhere => "line $line of $path only points to a message of T3 Code that past can't find, and that may have your text",
         .Cleared { commands } => "OpenCode has cleared what ${past.out.counted(commands, "command", "commands")} in $path had printed",
     }
 }

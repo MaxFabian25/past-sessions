@@ -15,8 +15,11 @@ pub struct Thread {
     pub folder: str
     /// When it last changed, as the database has it.
     pub changed: str
+    /// T3 Code took messages over into it that were written elsewhere. These name no run and no session.
+    pub imported: bool
     pub sessions: Vec<Session>
-    /// Other sessions that its runs name. The app went on under a new ID after them, and `sessions` has only that one.
+    /// Other sessions that its runs name, or that it was imported from. The app went on under a new ID after them, and
+    /// `sessions` has only that one.
     pub older: Vec<str>
     /// The runs that an app was started for, and whether the log is there of a session that the run was in.
     pub runs: Map<str, bool>
@@ -51,7 +54,7 @@ fn all_in(mut d: past.sqlite.Database, files: past.sqlite.Files, logs: Map<str, 
     let order: Map<str, u64> = Map.new()
     d.walk(files, t.root, AFTER_ORIGIN) { r =>
         if !r.text(at[4]).is_empty() { return }
-        let made = Thread { id: r.word(at[0]), title: r.word(at[2]), parent: "", delegated: false, native: false, folder: "", changed: r.word(at[3]), sessions: [], older: [], runs: Map.new() }
+        let made = Thread { id: r.word(at[0]), title: r.word(at[2]), parent: "", delegated: false, native: false, folder: "", changed: r.word(at[3]), imported: false, sessions: [], older: [], runs: Map.new() }
         let root = roots.lookup(r.word(at[1])) ?? ""
         let known = try made.origin(r.text(at[5]))
         if known.is_err() && r.cut {
@@ -73,6 +76,72 @@ fn all_in(mut d: past.sqlite.Database, files: past.sqlite.Files, logs: Map<str, 
     d.walk(files, a.root, "") { r =>
         if order.lookup(r.word(in_a[1])) is .Some(k) { out[k].ran(r.word(in_a[0]), r.word(in_a[2]), attempt(r.text(in_a[3]))?, logs) }
     }?
+    for k in 0..out.len() {
+        let from = out[k].source()
+        if out[k].imported && !from.is_empty() && !out[k].sessions.any({ s => s.id == from }) && !out[k].older.contains(from) { out[k].older.push(from) }
+    }
+    out
+}
+
+/// How the IDs of the messages start that T3 Code took over from a session of an app on this computer, whose log can have
+/// them, too. It has two more importers, for threads of other computers and for those of its own first version.
+pub const FROM_APP: str = "agent-session-import:"
+
+/// How the ID of a thread starts that T3 Code made for such a session. The name of the account and the session's own ID come
+/// after that.
+const IMPORTED: str = "import:"
+
+/// The session that such messages of this thread come from, or empty.
+pub fn Thread.source(t: Thread) -> str {
+    if !t.id.starts_with(IMPORTED) { return if t.sessions.is_empty() { "" } else { t.sessions[0].id.clone() } }
+    match (try t.id.find_from(":", IMPORTED.len())).ok() { .Some(at) => t.id[at + 1..].clone(), .None => "" }
+}
+
+/// The ID of the first entry of each of `threads`. It tells which importer wrote the messages before the first run.
+pub fn first_entries(path: str, threads: Vec<str>, mut db: past.sqlite.Database) -> Map<str, str> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    past.sqlite.ask(path, mut db) { d, files => try first_entries_in(mut d, files, threads) }?
+}
+
+fn first_entries_in(mut d: past.sqlite.Database, files: past.sqlite.Files, threads: Vec<str>) -> Map<str, str> needs { std.sys.Fs } fails { past.reader.Problem } {
+    let out: Map<str, str> = Map.new()
+    let name = "${TABLES}turn_items"
+    let t = past.database.table(d, name, ["turn_item_id"])?
+    let at = past.database.places(t, ["turn_item_id"])
+    let (root, ordered) = past.database.index(d, name, ["thread_id"], "ordinal")?
+    if !ordered { fail .UnknownDatabase }
+    for thread in threads {
+        d.spent = 0
+        let all = d.entries(files, root, [thread.clone()])?
+        if !all.is_empty() && d.named(files, t.root, all[0].row, AFTER_INPUT)? { out.insert(thread.clone(), d.word(at[0])) }
+    }
+    out
+}
+
+/// The entry with the ID `item`, as T3 Code keeps it. Nothing when there is none, or when it is too long.
+pub fn entry(path: str, item: str, mut db: past.sqlite.Database) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    past.sqlite.ask(path, mut db) { d, files => try entry_in(mut d, files, item) }?
+}
+
+fn entry_in(mut d: past.sqlite.Database, files: past.sqlite.Files, item: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { past.reader.Problem } {
+    let name = "${TABLES}turn_items"
+    d.spent = 0
+    if d.tables.is_empty() { return .None }
+    let t = past.database.table(d, name, ["turn_item_id", "payload_json"])?
+    let at = past.database.places(t, ["payload_json"])
+    let (root, _) = past.database.index(d, name, ["turn_item_id"], "")?
+    for e in d.entries(files, root, [item.clone()])? { if d.named(files, t.root, e.row, "")? { return .Some(d.text(at[0]).to_vec()) } }
+    .None
+}
+
+/// Adds to `log` the messages that it only points to, and answers with those that aren't in the database at `path`.
+pub fn follow(path: str, mut log: past.entry.Log, mut db: past.sqlite.Database) -> Vec<past.entry.Pointer> needs { std.sys.Fs, std.sys.Clock } {
+    let out: Vec<past.entry.Pointer> = []
+    let all = std.mem.replace(mut log.pointers, [])
+    for p in move all {
+        let line: Option<Vec<u8>> = if path.is_empty() || p.item.is_empty() { .None } else { (try entry(path, p.item, mut db)).ok() ?? .None }
+        let there = match line { .Some(bytes) => (try past.t3.pointed(bytes, p, mut log)).is_ok(), .None => false }
+        if !there { out.push(p) }
+    }
     out
 }
 
@@ -126,6 +195,7 @@ fn Thread.origin(mut t: Thread, payload: [u8]) fails { std.json.Bad } {
     let made_by_app = false
     while rest.next_field()? is .Some(f) {
         if f.key_eq("worktreePath") { t.folder = past.json.text(f.value)? }
+        else if f.key_eq("historyOrigin") { t.imported = past.json.text(f.value)? == "v1_import" }
         else if f.key_eq("creationSource") { made_by_app = past.json.text(f.value)? == "provider" }
         // Its parent is a thread on another computer.
         else if f.key_eq("delegatedFrom") { if f.value.kind()? == .Object { t.delegated = true } }
@@ -172,8 +242,10 @@ fn subagents_in(mut d: past.sqlite.Database, files: past.sqlite.Files, children:
     let at = past.database.places(t, ["child_thread_id", "payload_json"])
     let (root, _) = past.database.index(d, name, ["child_thread_id"], "")?
     for child in children {
+        // The limit is for one of them.
+        d.spent = 0
         for e in d.entries(files, root, [child.clone()])? {
-            if d.find(files, t.root, e.row, AFTER_TASK)? is .Yes {
+            if d.named(files, t.root, e.row, AFTER_TASK)? {
                 out.insert(child.clone(), session(mut d, files, t.root, at[0], at[1], "nativeTaskRef")?)
             }
         }
@@ -197,8 +269,9 @@ fn made_for_in(mut d: past.sqlite.Database, files: past.sqlite.Files, agents: Ve
     let at = past.database.places(t, ["child_thread_id"])
     let (root, _) = past.database.index(d, name, ["subagent_id"], "")?
     for agent in agents {
+        d.spent = 0
         for e in d.entries(files, root, ["$BY_CLAUDE$agent"])? {
-            if d.find(files, t.root, e.row, AFTER_TASK)? is .Yes { out.insert(d.word(at[0]), agent.clone()) }
+            if d.named(files, t.root, e.row, AFTER_TASK)? { out.insert(d.word(at[0]), agent.clone()) }
         }
     }
     out
@@ -349,7 +422,8 @@ fn piece(
         if k == entries.next || k % past.sqlite.AHEAD == 0 { d.expect(files, t.root, row, entries.soon(k))? }
         let there = d.find(files, t.root, row, if entries.all[k].kind == TASK { AFTER_TASK } else { AFTER_INPUT })?
         k += 1
-        if there is .No { continue }
+        // The index leads to it, so only a damaged database lacks it.
+        if there is .No { fail .BadDatabase }
         let number = d.whole(at[1])
         lines.seen.push(number)
         if entries.before.contains(number) { continue }
@@ -361,7 +435,7 @@ fn piece(
             continue
         }
         if !sift.may_count(kind, d.text(at[3])) || (kind == TASK && !is_far(d.text(at[3]))) { continue }
-        if d.cut && !(d.find(files, t.root, row, "")? is .Yes) { continue }
+        if d.cut && !d.named(files, t.root, row, "")? { continue }
         let payload = d.text(at[3])
         if !sift.mark.is_empty() && past.seek.find(payload, 0, sift.mark) == payload.len() { continue }
         let from = bytes.len()
@@ -373,8 +447,12 @@ fn piece(
     k
 }
 
-/// Whether a log has this entry, too: that of a session in which its run was, or else of the session that it names.
-fn is_logged(file: past.logs.File, run: str, session: str) -> bool { file.logged.lookup(run) ?? file.logged.lookup(session) ?? false }
+/// Whether a log has this entry, too: that of a session in which its run was, or else of the session that it names. Messages
+/// that T3 Code took over from elsewhere have neither.
+fn is_logged(file: past.logs.File, run: str, session: str) -> bool {
+    if !run.is_empty() && file.logged.lookup(run) is .Some(has) { return has }
+    file.logged.lookup(session) ?? false
+}
 
 /// The type of an entry about a task that the agent gave another one.
 const TASK: str = "subagent"

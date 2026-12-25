@@ -4,7 +4,7 @@
  */
 import { database } from "./made-up-databases.ts";
 import type { Kept, Put } from "./made-up-databases.ts";
-import { below, oneText } from "./made-up-logs.ts";
+import { asInLog, below, oneText } from "./made-up-logs.ts";
 import type { InT3, LogFile, Step, Story } from "./made-up-logs.ts";
 
 type Json = Readonly<Record<string, unknown>>;
@@ -144,6 +144,7 @@ interface Item {
   readonly more: Json;
   /** The data as it stands in the row, when that isn't the entry. */
   readonly raw?: string;
+  readonly id?: string | undefined;
 }
 
 const by = (
@@ -245,7 +246,10 @@ function itemOf(step: Step, driver: string, folder: string): Item | undefined {
   if ("slash" in step)
     return by("user", "web", `${step.slash} ${step.args ?? ""}`.trim());
   if ("hears" in step)
-    return by("agent", "mcp", step.hears, { senderThreadId: step.sender });
+    return {
+      ...by("agent", "mcp", step.hears, { senderThreadId: step.sender }),
+      id: step.item,
+    };
   if ("sends" in step)
     return {
       type: "subagent",
@@ -460,6 +464,8 @@ export function threadsOf(
           if (run === 1) putThread(put, story, t3, ends.get(t3.thread) ?? "");
           seen.set(t3.thread, run);
           const part = partOf(story, t3);
+          if (t3.imported !== undefined) putImported(put, story, t3, parts);
+          if (t3.idle === true) continue;
           if (t3.native === true && driverOf(story, t3) !== "codex")
             putAgent(put, story, t3, run);
           else {
@@ -528,6 +534,7 @@ function putThread(put: Put, story: Story, t3: InT3, end: string): void {
             },
           }
         : {}),
+      ...(t3.imported === undefined ? {} : { historyOrigin: "v1_import" }),
       lineage: {
         parentThreadId: t3.parent ?? null,
         relationshipToParent:
@@ -539,6 +546,72 @@ function putThread(put: Put, story: Story, t3: InT3, end: string): void {
       updatedAt: end,
     }),
   });
+}
+
+/** The messages that an importer wrote. They name no run and no session. */
+function putImported(put: Put, story: Story, t3: InT3, own: Set<string>): void {
+  const { by: importer, steps } = t3.imported ?? { by: "", steps: [] };
+  const [, agent = "", session = story.id] =
+    /^import:([^:]+):(.+)$/.exec(t3.thread) ?? [];
+  if (agent !== "" && (session !== story.id || t3.idle === true)) {
+    const { renamed: _, ...rest } = t3;
+    const from = { ...story, id: session };
+    const part = partOf(from, { ...rest, agent });
+    putSession(put, from, { ...rest, agent }, part);
+    own.add(part);
+  }
+  // A session has its messages as the app had them, and the others have them without who sent them.
+  const all =
+    agent === ""
+      ? steps
+      : asInLog({ ...story, app: "claude", t3, steps }).steps;
+  const entries = all.flatMap((step, i): Array<[string, number, Item]> => {
+    const id = `turn-item:${t3.thread}:${String(i).padStart(6, "0")}`;
+    const item =
+      "you" in step
+        ? by("user", "server", oneText(step.you))
+        : "hears" in step
+          ? by("user", "server", step.hears)
+          : itemOf(step, agent, story.folder);
+    return item === undefined ? [] : [[id, i + 1, item]];
+  });
+  if (agent !== "" && steps.length % 2 === 0)
+    entries.push([
+      `history-truncated:${t3.thread}`,
+      0,
+      { type: "system_notice", more: { text: "deploy the pool" } },
+    ]);
+  for (const [id, ordinal, item] of entries) {
+    const time = new Date(
+      Date.parse(story.start) - (steps.length - ordinal) * 60_000,
+    ).toISOString();
+    put(name("turn_items"), {
+      turn_item_id: `${importer}:${id}`,
+      thread_id: t3.thread,
+      ordinal,
+      type: item.type,
+      status: "completed",
+      updated_at: time,
+      payload_json: JSON.stringify({
+        id: `${importer}:${id}`,
+        threadId: t3.thread,
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status: "completed",
+        title: null,
+        startedAt: time,
+        completedAt: time,
+        updatedAt: time,
+        type: item.type,
+        ...item.more,
+      }),
+    });
+  }
 }
 
 /** What T3 Code notes when an app starts a subagent of its own. */
@@ -688,7 +761,7 @@ function putEntries(put: Put, story: Story, t3: InT3, run: number): void {
   for (const { item, number, time, of } of entries.length % 2 === 0
     ? entries
     : entries.toReversed()) {
-    const id = `item:${t3.thread}:${String(number)}`;
+    const id = item.id ?? `item:${t3.thread}:${String(number)}`;
     const status = item.status ?? "completed";
     put(name("turn_items"), {
       turn_item_id: id,

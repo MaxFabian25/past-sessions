@@ -124,6 +124,10 @@ pub fn ask<T>(
 ) -> T needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
     // The log lies beside the file itself, and not beside a link to it.
     let real = try { std.sys.Fs.resolve(path)? } catch { e => fail .Unreadable(e.kind) }
+    // This doesn't open it, because that can wait for someone at the other end of a pipe.
+    let about = try { std.sys.Fs.stat(real)? } catch { e => fail .Unreadable(e.kind) }
+    if about.kind is .Dir { fail .Unreadable(.IsDir) }
+    if !(about.kind is .File) { fail .UnknownDatabase }
     for n in 0..TRIES {
         if n > 0 { std.sys.Clock.sleep(std.time.Duration { ns: WAIT * n.to_i64() }) }
         let files = opened(real)?
@@ -229,7 +233,6 @@ fn Database.look(mut db: Database, path: str, files: Files) needs { std.sys.Fs, 
     db.last = 0
     db.done = 0
     let about = try { std.sys.Fs.stat_fd(files.main)? } catch { e => fail .Unreadable(e.kind) }
-    if !(about.kind is .File) { fail .UnknownDatabase }
     db.modified = about.modified.ns
     db.length = about.len
     let age = std.sys.Clock.wall().ns - db.modified
@@ -545,6 +548,11 @@ pub fn Database.find(mut db: Database, files: Files, root: u64, row: u64, until:
     let at = cell(page, s, k)?
     if varint(page, varint(page, at)?.1)?.0 != row { return .No }
     if db.take(files, wanted, at, true, until)? { .Yes } else { .TooLong }
+}
+
+/// The same for a row that an index leads to. False when it is too long. In a sound database it is there.
+pub fn Database.named(mut db: Database, files: Files, root: u64, row: u64, until: str) -> bool needs { std.sys.Fs } fails { past.reader.Problem } {
+    match db.find(files, root, row, until)? { .Yes => true, .TooLong => false, .No => fail .BadDatabase }
 }
 
 /// The page of the table at `root` that has this row, and how many pages lead there. Of a page that is `most` steps down,

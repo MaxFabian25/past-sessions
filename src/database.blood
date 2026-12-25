@@ -147,7 +147,7 @@ fn last_change(mut d: past.sqlite.Database, files: past.sqlite.Files, id: str, s
         let at = places(t, ["time_updated", "time_created", "id"])
         // Without an index in their order, any of them can be the last.
         for k in if ordered && !deleted { all.len().saturating_sub(1) } else { 0 }..all.len() {
-            if !(d.find(files, t.root, all[k].row, "")? is .Yes) { continue }
+            if !d.named(files, t.root, all[k].row, "")? { continue }
             let changed = d.whole(at[0])
             let (created, own) = (d.whole(at[1]), d.word(at[2]))
             if !first || written(mut d, files, own, created, changed, since)? >= since { out = std.num.max(out, changed) }
@@ -168,7 +168,7 @@ fn written(mut d: past.sqlite.Database, files: past.sqlite.Files, id: str, creat
     let (first, made) = ("", created)
     for k in 0..if ordered { std.num.min(all.len(), 1) } else { all.len() } {
         // The data comes last in a row, and nothing of it is needed.
-        if !(d.find(files, t.root, all[k].row, "\"type\":")? is .Yes) { continue }
+        if !d.named(files, t.root, all[k].row, "\"type\":")? { continue }
         let part = d.word(at[0])
         if first.is_empty() || part < first {
             first = part
@@ -215,7 +215,7 @@ fn times(mut d: past.sqlite.Database, files: past.sqlite.Files, id: str) -> Map<
     for e in d.entries(files, by_time, [id.clone()])? {
         // The two indexes of the app say it all, without the rows.
         if numbered && timed { out.insert(numbers.lookup(e.row) ?? continue, e.order) }
-        else if d.find(files, t.root, e.row, "")? is .Yes { out.insert(d.whole(at[0]), d.whole(at[1])) }
+        else if d.named(files, t.root, e.row, "")? { out.insert(d.whole(at[0]), d.whole(at[1])) }
     }
     out
 }
@@ -240,7 +240,7 @@ fn messages(mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.lo
     let known: Set<str> = Set.new()
     let written: Vec<i64> = []
     for p in mut own {
-        let there = d.find(files, t.root, p.row, "")? is .Yes
+        let there = d.named(files, t.root, p.row, "")?
         if there {
             let id = d.word(at[0])
             p.original = originals.lookup(id)
@@ -289,7 +289,7 @@ fn left_over(
 fn is_readable(mut d: past.sqlite.Database, files: past.sqlite.Files, row: u64) -> bool needs { std.sys.Fs } fails { past.reader.Problem } {
     let t = table(d, message_table(true), ["data"])?
     let at = places(t, ["data"])
-    if d.find(files, t.root, row, "")? is .Yes { !((try past.json.text_in(std.json.Cursor.new(d.text(at[0])), "agent")).ok() ?? "").is_empty() } else { false }
+    if d.named(files, t.root, row, "")? { !((try past.json.text_in(std.json.Cursor.new(d.text(at[0])), "agent")).ok() ?? "").is_empty() } else { false }
 }
 
 /// Where the messages of `file` are in the table of one version.
@@ -303,7 +303,7 @@ fn of_version(mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.
     for e in d.entries(files, root, [file.id.clone()])? {
         let p = Place { first, order: e.order, id: "", row: e.row }
         // The numbers are all different. The times aren't, and then the ID decides.
-        if (order != "seq" || !ordered) && d.find(files, t.root, e.row, "")? is .Yes {
+        if (order != "seq" || !ordered) && d.named(files, t.root, e.row, "")? {
             p.order = d.whole(at[1])
             p.id = d.word(at[0])
             p.written = p.order
@@ -419,11 +419,7 @@ fn one(
     mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.logs.File, first: bool, row: u64, origin: Map<i64, i64>, mut out: std.bytes.Bytes,
 ) -> bool needs { std.sys.Fs } fails { past.reader.Problem } {
     let t = table(d, message_table(first), [])?
-    match d.find(files, t.root, row, "")? {
-        .Yes => (),
-        .No => return true,
-        .TooLong => return false,
-    }
+    if !d.named(files, t.root, row, "")? { return false }
     let at = places(t, ["id", "session_id", "type", "seq", "time_created", "data"])
     if d.word(at[1]) != file.id { return true }
     let id = d.word(at[0])
@@ -471,7 +467,7 @@ fn parts(
     for e in d.entries(files, root, key)? {
         let p = Place { first, order: e.order, id: "", row: e.row }
         // The parts of version 1 have no numbers, and their IDs have the order.
-        if !ordered && d.find(files, t.root, e.row, "")? is .Yes {
+        if !ordered && d.named(files, t.root, e.row, "")? {
             p.order = d.whole(at[2])
             p.id = d.word(at[1])
         }
@@ -483,11 +479,7 @@ fn parts(
     for p in all {
         // This is too much already.
         if out.len() - from > past.reader.LONGEST { return false }
-        match d.find(files, t.root, p.row, "")? {
-            .Yes => (),
-            .No => continue,
-            .TooLong => return false,
-        }
+        if !d.named(files, t.root, p.row, "")? { return false }
         let data = d.text(at[0])
         if data.is_empty() { continue }
         if more { out.push_byte(',') }

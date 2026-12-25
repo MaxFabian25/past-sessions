@@ -6,10 +6,14 @@
 import { zstdCompressSync } from "node:zlib";
 
 export type Step =
-  /** A list stands for a message with a picture between its texts. */
+  /**
+   * A list stands for a message with a picture between its texts. T3 Code put `above` over the message, and the app has
+   * both as one.
+   */
   | {
       readonly you: string | ReadonlyArray<string>;
       readonly queued?: boolean;
+      readonly above?: string;
     }
   /** With `thinks`, Claude thinks that, and says the rest as its next thought. */
   | { readonly agent: string; readonly thinks?: string }
@@ -61,10 +65,15 @@ export type Step =
   | { readonly goes: string }
   /**
    * Antigravity, OpenCode and T3 Code: a message to another agent, and one from another agent. The other apps leave these
-   * out here. In T3 Code the first is a task for an agent on another computer, and `receiver` is its answer.
+   * out here. In T3 Code the first is a task for an agent on another computer, and `receiver` is its answer. With `item`,
+   * T3 Code passed the second one on to any app, and that is the ID of its own entry. Codex gets only the ID.
    */
   | { readonly sends: string; readonly receiver?: string }
-  | { readonly hears: string; readonly sender: string }
+  | {
+      readonly hears: string;
+      readonly sender: string;
+      readonly item?: string;
+    }
   /** A line that is put in the file as it is. */
   | { readonly raw: string };
 
@@ -109,7 +118,25 @@ export interface InT3 {
   readonly earlier?: string;
   /** T3 Code didn't note in which session the run was. */
   readonly unnamed?: boolean;
+  /**
+   * What T3 Code took over from elsewhere before the first run, and with which of its importers. The ID of a thread that
+   * it made for a session of an app is `import:APP:SESSION`, with its own name for the app.
+   */
+  readonly imported?: {
+    readonly by: Importer;
+    readonly steps: ReadonlyArray<Step>;
+  };
+  /** Nobody went on with the thread since then, so nothing of this story is in it. */
+  readonly idle?: boolean;
 }
+
+/** From its own first version, from another computer, and from a session of an app on this one. */
+export const IMPORTERS = [
+  "migration:v1",
+  "thread-import:v1",
+  "agent-session-import:v2",
+] as const;
+export type Importer = (typeof IMPORTERS)[number];
 
 export interface Story {
   readonly app: "claude" | "codex" | "antigravity" | "opencode";
@@ -209,6 +236,31 @@ export const oneText = (texts: string | ReadonlyArray<string>) =>
 
 export const below = (...texts: ReadonlyArray<string>) =>
   texts.filter((text) => text !== "").join("\n");
+
+/** What the app itself has of a session that T3 Code ran. */
+export const asInLog = (story: Story): Story => ({
+  ...story,
+  steps: story.steps.map((step): Step => {
+    if ("you" in step && step.above !== undefined)
+      return {
+        you: `${step.above}\n\nUser message:\n${oneText(step.you)}`,
+        queued: step.queued ?? false,
+      };
+    if (!("hears" in step) || step.item === undefined) return step;
+    const pointer = {
+      threadId: story.t3?.thread ?? "a",
+      itemId: step.item,
+      maxCharsPerItem: 20_000,
+    };
+    return {
+      you: `[T3 Code: the agent in T3 thread ${JSON.stringify(step.sender)} sent this message, not the user.]\n\n${
+        story.app === "codex"
+          ? `Read the message with t3_thread_read ${JSON.stringify(pointer)}`
+          : step.hears
+      }`,
+    };
+  }),
+});
 
 function claudeLines(story: Story): Array<string> {
   const next = clock(story);
@@ -1366,7 +1418,7 @@ export function render(story: Story): LogFile {
     claude: claudeLines,
     codex: codexLines,
     antigravity: antigravityLines,
-  }[story.app](story);
+  }[story.app](asInLog(story));
   const text = encoder.encode(lines.map((line) => `${line}\n`).join(""));
   return {
     path: pathOf(story),

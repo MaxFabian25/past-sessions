@@ -90,6 +90,13 @@ pub struct Pending {
     pub sender: str = ""
 }
 
+/// Codex: a line that only says where T3 Code has a message, and the ID that the message's entry has there.
+pub struct Pointer {
+    pub line: u64
+    pub time: str
+    pub item: str
+}
+
 /// What the lines of one log share.
 pub struct Log {
     /// The folder the session started in. Empty until a line names it.
@@ -102,6 +109,7 @@ pub struct Log {
     pub here: str = ""
     pub pending: Vec<Pending>
     pub found: Vec<Entry>
+    pub pointers: Vec<Pointer>
     /// Codex and T3 Code: whether files, messages and commands come as finished items. Older logs of Codex have them in other
     /// events.
     pub items: bool = false
@@ -119,7 +127,7 @@ pub struct Log {
 pub struct Thought { pub line: u64 = 0, pub id: str = "" }
 
 pub fn Log.new(subagent: bool) -> Log {
-    Log { folder: "", subagent, pending: [], found: [], strange: [] }
+    Log { folder: "", subagent, pending: [], found: [], pointers: [], strange: [] }
 }
 
 /// How many commands wait for their end at a time. An agent starts a few at once. This keeps a log with many that

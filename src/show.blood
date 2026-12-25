@@ -17,6 +17,8 @@ struct Progress {
     before: Vec<past.entry.Entry>
     shown: u64 = 0
     broken: u64 = 0
+    /// The log's own reader has the one of the room.
+    database: past.sqlite.Database
 }
 
 @derive(Copy)
@@ -32,7 +34,7 @@ pub fn session(
     file: past.logs.File, card: past.print.Card, order: Order, mut room: past.reader.Room, mut out: past.out.Out,
 ) -> Outcome
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { past.reader.Problem } {
-    let p = Progress { log: past.entry.Log.new(card.about.subagent), before: [] }
+    let p = Progress { log: past.entry.Log.new(!file.parent.is_empty()), before: [], database: room.database.clone() }
     if !file.app.names_folder() { p.log.parent = file.parent.clone() }
     if !order.style.json { out.say("${past.print.header(order.style, file, card)}\n") }
     let long = file.read(past.threads.Sift { want: .All }, mut room) { bytes, first =>
@@ -54,7 +56,7 @@ pub fn session(
     Outcome { shown: p.shown, skipped: long.len() + p.broken, cleared: p.log.cleared }
 }
 
-fn one(line: [u8], number: u64, last: bool, file: past.logs.File, mut p: Progress) {
+fn one(line: [u8], number: u64, last: bool, file: past.logs.File, mut p: Progress) needs { std.sys.Fs, std.sys.Clock } {
     if line.is_empty() { return }
     let had = p.log.found.len()
     let read = try past.record.read(file.app, line, number, .All, mut p.log)
@@ -62,6 +64,7 @@ fn one(line: [u8], number: u64, last: bool, file: past.logs.File, mut p: Progres
         p.log.found.truncate(had)
         if !last { p.broken += 1 }
     }
+    if !p.log.pointers.is_empty() { p.broken += past.threads.follow(file.messages, mut p.log, mut p.database).len() }
     p.log.strange.clear()
 }
 

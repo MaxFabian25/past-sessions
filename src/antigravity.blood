@@ -52,7 +52,7 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
     let top = std.json.Cursor.new(line)
     let s = step(top)?
     if s.kind == "USER_INPUT" {
-        if want.said() && past.t3.message(typed(s.content), false) is .Some((role, text)) { said(role, text, number, s.time, mut log) }
+        if want.said() { past.t3.add(typed(s.content), false, number, s.time, mut log) }
     } else if s.kind == "SYSTEM_MESSAGE" {
         // The app writes these for the agent. In a subagent's log, one of them is its task.
         let (sender, text) = message(s.content)

@@ -101,6 +101,9 @@ struct State {
     waits: Vec<Wait>
     /// Antigravity: where the next message of the agent is, as long as a command waits that such a message can end.
     calls: Option<u64> = .None
+    /// Codex: whether to look for lines that only point to a message, and where the next one is.
+    points: bool = false
+    pointer: u64 = std.u64.MAX
 }
 
 struct Wait { id: str, place: u64 }
@@ -122,6 +125,7 @@ fn one(
     }
     // T3 Code has what belongs together in one entry, as Codex does in its finished items.
     s.log.items = file.app is .T3
+    s.points = file.app is .Codex && q.want.said()
     let sift = past.threads.Sift { want: q.want, mark: if s.every { "" } else { mark.clone() }, output: q.output }
     let read = try file.read(sift, mut room) { bytes, line =>
         piece(bytes, line, index, file, q, mark, known, limit, mut s)
@@ -140,6 +144,10 @@ fn one(
     s.log.settle()
     take(index, q, limit, mut s)
     if s.elsewhere { return }
+    if !s.log.pointers.is_empty() {
+        for p in past.threads.follow(file.messages, mut s.log, mut room.database) { s.remarks.push(Remark { file: index, line: p.line, note: .Elsewhere }) }
+        take(index, q, limit, mut s)
+    }
     if q.output && s.log.cleared > 0 { s.remarks.push(Remark { file: index, line: 0, note: .Cleared(s.log.cleared) }) }
     for r in move s.remarks { mine.remarks.push(r) }
     // The notes of a log that doesn't name its folder count, and its matches don't.
@@ -167,7 +175,7 @@ fn piece(
         let start = match bytes[at..place].rfind_byte('\n') { .Some(k) => at + k + 1, .None => at }
         line += bytes[at..start].count_byte('\n')
         let end = std.bytes.find_byte(bytes, place, n, '\n')
-        // The end of a command is in a line that needs none of the words.
+        // The end of a command is in a line that needs none of the words, and so is a pointer.
         if every || s.next_end(n) < end || q.may_be_in(bytes[start..end]) {
             if file.app is .Claude && q.want.said() && s.log.thought.line + 1 != line && has_thinking(bytes[start..end]) { s.look_back(bytes, start, line) }
             row(bytes[start..end], line, end == n, index, file, q, known, mut s)
@@ -200,20 +208,21 @@ fn is_spread(q: past.query.Query, file: past.logs.File, log: past.entry.Log) -> 
     !log.items && (q.output || (q.want.touched() && file.app is .Codex))
 }
 
-/// Where the first of those ends is, or `none`.
+/// Where the first of those ends is, or the next pointer, or `none`.
 fn State.next_end(s: State, none: u64) -> u64 {
-    let out = s.calls ?? none
+    let out = std.num.min(s.calls ?? none, s.pointer)
     for w in s.waits { out = std.num.min(out, w.place) }
     out
 }
 
-/// Finds the next line from `at` on for each command whose end is still to come.
+/// Finds the next line from `at` on for each command whose end is still to come, and the next pointer.
 fn look_for_ends(app: past.entry.App, bytes: [u8], at: u64, mut s: State) {
     // At the start of a piece, the old places belong to the piece before.
     if at == 0 {
         s.waits.clear()
         s.calls = .None
     }
+    if s.points && (at == 0 || s.pointer < at) { s.pointer = past.seek.find(bytes, at, past.t3.POINTS) }
     // A later message of Antigravity can take the number that stands for the ID.
     if !(app is .Antigravity) || !s.log.pending.any({ p => p.sender.is_empty() }) { s.calls = .None }
     else if (s.calls ?? 0) < at || s.calls is .None { s.calls = .Some(std.bytes.find(bytes, at, bytes.len(), past.antigravity.CALLS)) }

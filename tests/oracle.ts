@@ -63,6 +63,12 @@ interface Touch {
   readonly file: string;
   readonly how: string;
 }
+/** A line that only names the entry of T3 Code with the message. */
+interface Pointer {
+  readonly line: number;
+  readonly time: string;
+  readonly item: string;
+}
 export interface Session {
   readonly app: string;
   readonly thread?: string | undefined;
@@ -73,6 +79,7 @@ export interface Session {
   readonly messages: ReadonlyArray<Message>;
   readonly commands: ReadonlyArray<Command>;
   readonly touches: ReadonlyArray<Touch>;
+  readonly pointers?: ReadonlyArray<Pointer>;
 }
 
 /** What Codex calls the changes that aren't plain ones. */
@@ -159,23 +166,43 @@ const GOES_ON =
 
 const byApp = (kind: string) => kind !== "" && kind !== "human";
 
-/** What stands above a message, or in its place, when T3 Code itself says something. */
-const T3_NOTES =
-  /^Note: (?:the T3 server restarted, and |the agent runtime process exited, and |Stop on this thread also stopped |T3 Code stopped your previous turn )/;
+/** A message in the log of an app, with who said it, or the entry of T3 Code that has it. */
+type Heard =
+  { readonly role: string; readonly text: string } | { readonly item: string };
+
+/** What can stand above a message, up to its end. */
+const ABOVE = [
+  // Paragraphs.
+  /^(?:Note: (?:the T3 server restarted, and |the agent runtime process exited, and |Stop on this thread also stopped |T3 Code stopped your previous turn )|The preceding assistant response in this thread came from a separate scheduled run\.\n)[^]*?(?:\n\n|$)/,
+  /^You are in a side chat beside the main thread\. [^]*? to see the main thread's live state\./,
+];
+/** What T3 Code writes above the person's own words, when there is anything else above them. */
+const BY_PERSON = /^User message:\n/;
+const NOTED =
+  /^\[T3 Code: [^\n]*?( sent this message, not the user\.\]| sent this prompt, not the user typing in this chat\.\]|, not from the user typing in this chat\.\])[^\S\n]*(?:\n|$)/;
+/** T3 Code's own text for "go on", which the person's button sends as well. */
+const GO_ON = "Continue where you left off.";
 const T3_OWN = [
   /^Delegated tasks? finished\. (?:Read the result with task_status|Call task_status once) /,
   /^Delegated task[^\n]*(?: \[(?:completed|failed|cancelled|interrupted)\]| reached (?:a terminal state|terminal states)| asked a question and is still working| is blocked on a question)/,
-  /^Read the message with t3_thread_read /,
   /^Continue where you left off\. Your last turn was cut short/,
   /^Handoff succeeded\. You're in the new worktree\./,
   /^(?:The thread you launched, |The user accepted moving this thread to |Your steer to thread )/,
 ];
 
-/** A message to the agent in the log of an app, as someone wrote it, and who did. Nothing, when T3 Code wrote it. */
-function heard(
-  written: string,
-  person: string,
-): { readonly role: string; readonly text: string } | undefined {
+/** The words of the person that `text` has below the history of another app's session. */
+function belowHistory(text: string): string {
+  const [head = "", count = "0"] = /^[^]*?\nSelected (\d+)/.exec(text) ?? [];
+  // Each old message can have any line, so as many of them as there are come first.
+  const old = text.slice(head.length).split("\n\n[Historical ");
+  const last = Math.min(Number(count), old.length - 1);
+  const rest = old.slice(last).join("\n\n[Historical ");
+  const end = rest.indexOf("\n\nUser message:\n");
+  return end < 0 ? text : rest.slice(end + 2);
+}
+
+/** The messages to the agent that one in the log of an app has, as someone wrote them. */
+function heard(written: string, person: string): ReadonlyArray<Heard> {
   let text = written;
   const wrapped =
     /^<(t3_code(?:_orchestration)?_instructions)>[^]*?<\/\1>([^]*)$/.exec(text);
@@ -193,24 +220,47 @@ function heard(
     "<runtime_info>In case you're asked: you are running in T3 Code",
   );
   if (info >= 0) text = text.slice(0, info).trimEnd();
-  while (T3_NOTES.test(text)) {
-    const [, rest] = /^[^]*?\n\n([^]*)$/.exec(text) ?? [];
-    if (rest === undefined) return undefined;
-    text = rest.trimStart();
+  if (text.endsWith("\n\nUser message:")) text += "\n";
+  const whole = text;
+  for (let before = ""; before !== text;) {
+    before = text;
+    if (text.startsWith("Context handoff (")) text = belowHistory(text);
+    for (const above of ABOVE)
+      if (above.test(text)) text = text.replace(above, "").trimStart();
   }
-  const note =
-    /^\[T3 Code: [^\n]*?( sent this message, not the user\.\]| sent this prompt, not the user typing in this chat\.\]|, not from the user typing in this chat\.\])\s*(?:\n[^]*)?$/.exec(
-      text,
-    );
-  if (note !== null) {
-    const line = text.indexOf("\n");
-    const rest = line < 0 ? "" : text.slice(line).trimStart();
-    const isPrompt = note[1]?.startsWith(" sent this prompt") === true;
-    return { role: isPrompt ? person : "lead agent", text: rest };
-  }
-  return T3_OWN.some((own) => own.test(text))
-    ? undefined
-    : { role: person, text };
+  if (text !== whole) text = text.replace(BY_PERSON, "");
+  return messagesIn(text, person);
+}
+
+function messagesIn(text: string, person: string): ReadonlyArray<Heard> {
+  if (text.trim() === "") return [];
+  const note = NOTED.exec(text);
+  const isAgents =
+    note !== null && note[1]?.startsWith(" sent this prompt") === false;
+  const own = note === null ? text : text.slice(note[0].length).trimStart();
+  const pointer = /^Read the message with t3_thread_read (.*)/.exec(own);
+  const isT3s = own.trim() === GO_ON || T3_OWN.some((one) => one.test(own));
+  if (!isAgents && !isT3s && pointer === null)
+    return [{ role: person, text: own }];
+  // What someone else says in the same message is marked.
+  const next = [...own.matchAll(/\n\n(?=User message:\n|\[T3 Code: )/g)].find(
+    ({ index }) => {
+      const rest = own.slice(index + 2);
+      return BY_PERSON.test(rest) || NOTED.test(rest);
+    },
+  );
+  const one = next === undefined ? own : own.slice(0, next.index).trimEnd();
+  const first: Heard | undefined =
+    pointer !== null
+      ? { item: parsed(pointer[1] ?? "").get("itemId").text }
+      : isAgents || (person === "lead agent" && one.trim() === GO_ON)
+        ? { role: "lead agent", text: one }
+        : undefined;
+  const rest = next === undefined ? "" : own.slice(next.index + 2);
+  return [
+    ...(first === undefined ? [] : [first]),
+    ...messagesIn(rest.replace(BY_PERSON, ""), person),
+  ];
 }
 
 function claude(
@@ -255,8 +305,8 @@ function claude(
   /** A command that the person ran, whose output is still to come. */
   let byHand: { readonly row: Row; readonly command: string } | undefined;
   const hear = (row: Row, person: string, text: string) => {
-    const said = heard(text, person);
-    if (said !== undefined) say(row, said.role, said.text);
+    for (const said of heard(text, person))
+      if ("role" in said) say(row, said.role, said.text);
   };
   const handOver = (printed: string | undefined) => {
     if (byHand === undefined) return;
@@ -521,6 +571,7 @@ function codex(id: string, all: ReadonlyArray<Row>): Session {
   const messages: Array<Message> = [];
   const commands: Array<Command> = [];
   const touches: Array<Touch> = [];
+  const pointers: Array<Pointer> = [];
   const ends = new Map<string, string>();
   /** Patches with an event of their own. */
   const applied = new Set<string>();
@@ -544,8 +595,9 @@ function codex(id: string, all: ReadonlyArray<Row>): Session {
       if (text.trim() !== "") messages.push({ line, time, role, text });
     };
     const hear = (text: string) => {
-      const said = heard(text, person);
-      if (said !== undefined) say(said.role, said.text);
+      for (const said of heard(text, person))
+        if ("role" in said) say(said.role, said.text);
+        else pointers.push({ line, time, item: said.item });
     };
     const patch = (changes: Any) => {
       for (const [file, change] of changes.fields) {
@@ -670,6 +722,7 @@ function codex(id: string, all: ReadonlyArray<Row>): Session {
     messages,
     commands,
     touches,
+    pointers,
   };
 }
 
@@ -778,10 +831,12 @@ function antigravity(
     const say = (role: string, text: string) => {
       if (text.trim() !== "") messages.push({ line, time, role, text });
     };
-    if (type === "USER_INPUT") {
-      const said = heard(tagged(content, "USER_REQUEST") ?? content, "you");
-      if (said !== undefined) say(said.role, said.text);
-    }
+    if (type === "USER_INPUT")
+      for (const said of heard(
+        tagged(content, "USER_REQUEST") ?? content,
+        "you",
+      ))
+        if ("role" in said) say(said.role, said.text);
     if (type === "SYSTEM_MESSAGE" && parent !== undefined) {
       const { sender, text } = passedOn(content);
       if (sender === parent) say("lead agent", text);
@@ -1258,8 +1313,8 @@ function opencode(
       if (text.trim() !== "") messages.push({ line, time: at, role, text });
     };
     const hear = (text: string) => {
-      const said = heard(text, person);
-      if (said !== undefined) say(said.role, said.text);
+      for (const said of heard(text, person))
+        if ("role" in said) say(said.role, said.text);
     };
     const run = (command: string, state: Any, at: string) => {
       const { shell = "", ...end } = toolEnd(state);
@@ -1653,10 +1708,12 @@ export interface Thread {
   }>;
   /** For each run the sessions that it was in. None when the app never started. */
   readonly runs: ReadonlyMap<string, ReadonlyArray<string>>;
+  /** The session that T3 Code made the thread for, or an empty text when its first messages come from another place. */
+  readonly source?: string | undefined;
 }
 
 const appOf = (driver: string) =>
-  driver === "claudeAgent" ? "claude" : driver.toLowerCase();
+  driver === "claudeAgent" ? "claude" : driver;
 
 function threadsIn(db: Database): Map<string, Thread> {
   const json = (row: Any) => parsed(row.get("payload_json").text);
@@ -1737,29 +1794,60 @@ function threadsIn(db: Database): Map<string, Thread> {
           above: isNative ? from.get("parentThreadId").text : undefined,
           agent: agents.get(id),
           sessions: own,
+          source:
+            about.get("historyOrigin").text === "v1_import"
+              ? (/^import:[^:]*:([^]*)$/.exec(id)?.[1] ?? own[0]?.id ?? "")
+              : undefined,
         },
       ];
     }),
   );
 }
 
+/** How the IDs start of messages that are in the log of a session, too. */
+const OF_SESSION = "agent-session-import:";
+
+/** Who wrote a message to the agent that T3 Code has, and what. */
+function writtenIn(item: Any): { role: string; text: string } | undefined {
+  const by = item.get("createdBy").text;
+  const text = item.get("text").text;
+  if (item.get("idleCompaction").value !== undefined) return undefined;
+  if (by === "user" || item.get("scheduledTaskId").value !== undefined)
+    return text.trim() === GO_ON ? undefined : { role: "you", text };
+  return by === "agent" && item.get("creationSource").text === "server"
+    ? undefined
+    : { role: "lead agent", text };
+}
+
+const entryIn = (db: Database, id: string) =>
+  select(
+    db,
+    `SELECT payload_json FROM ${T3}turn_items WHERE turn_item_id = ?`,
+    id,
+  )
+    .map((row) => writtenIn(parsed(row.get("payload_json").text)))
+    .at(0);
+
 /** What someone said, ran or touched in a thread, as T3 Code has it. The number of an entry is its place in the thread. */
 function threadIn(
   db: Database,
   thread: Thread,
   app: string,
-  isLogged: (part: string, run: string) => boolean,
+  isLogged: (part: string, run: string, item: string) => boolean,
 ): Session {
   const messages: Array<Message> = [];
   const commands: Array<Command> = [];
   const touches: Array<Touch> = [];
   const all = select(
     db,
-    `SELECT provider_thread_id, run_id, ordinal, payload_json FROM ${T3}turn_items WHERE thread_id = ? AND type NOT IN ('reasoning', 'checkpoint') ORDER BY ordinal`,
+    `SELECT turn_item_id, provider_thread_id, run_id, ordinal, payload_json FROM ${T3}turn_items WHERE thread_id = ? AND type NOT IN ('reasoning', 'checkpoint') ORDER BY ordinal`,
     thread.id,
   );
   for (const row of all) {
-    if (isLogged(row.get("provider_thread_id").text, row.get("run_id").text))
+    const id = row.get("turn_item_id").text;
+    if (
+      isLogged(row.get("provider_thread_id").text, row.get("run_id").text, id)
+    )
       continue;
     const line = Math.max(1, row.get("ordinal").number ?? 0);
     const item = parsed(row.get("payload_json").text);
@@ -1776,15 +1864,14 @@ function threadIn(
         touches.push({ line, time, file, how });
     };
     switch (item.get("type").text) {
-      case "user_message": {
-        const by = item.get("createdBy").text;
-        if (item.get("idleCompaction").value !== undefined) break;
-        if (by === "user" || item.get("scheduledTaskId").value !== undefined)
-          say("you", item.get("text").text);
-        else if (by !== "agent" || item.get("creationSource").text !== "server")
-          say("lead agent", item.get("text").text);
+      case "user_message":
+        for (const said of id.startsWith(OF_SESSION)
+          ? heard(item.get("text").text, "you").map((one) =>
+              "item" in one ? entryIn(db, one.item) : one,
+            )
+          : [writtenIn(item)])
+          if (said !== undefined) say(said.role, said.text);
         break;
-      }
       case "assistant_message":
         say("agent", item.get("text").text);
         break;
@@ -1934,6 +2021,7 @@ function threadsOf(
   isThere: boolean,
   read: (
     thread: (id: string, above: ReadonlyArray<string>) => string | undefined,
+    entry: (id: string) => ReturnType<typeof writtenIn>,
   ) => void,
   f: (session: Session) => void,
   wanted: (thread: Thread) => boolean = () => true,
@@ -1941,7 +2029,10 @@ function threadsOf(
 ): void {
   const file = path.join(home, ".t3/userdata/statev2.sqlite");
   if (!fs.existsSync(file)) {
-    read(() => undefined);
+    read(
+      () => undefined,
+      () => undefined,
+    );
     return;
   }
   const work = (db: Database) => {
@@ -1953,17 +2044,20 @@ function threadsOf(
       if (agent?.app === "claudeAgent" && sessions.length === 0)
         byId.set(`agent-${agent.id}`, id);
     }
-    // The app can have gone on under another ID, and only the runs have the old one.
-    for (const { id, runs } of threads.values())
-      for (const session of [...runs.values()].flat())
-        if (!byId.has(session)) byId.set(session, id);
+    // The app can have gone on under another ID, and only the runs have the old one, or the ID of the thread.
+    for (const { id, runs, source = "" } of threads.values())
+      for (const session of [...runs.values()].flat().concat(source))
+        if (session !== "" && !byId.has(session)) byId.set(session, id);
     const known = new Set<string>();
-    read((id, above) => {
-      known.add(id);
-      return [id, ...above]
-        .map((one) => byId.get(one))
-        .find((t) => t !== undefined);
-    });
+    read(
+      (id, above) => {
+        known.add(id);
+        return [id, ...above]
+          .map((one) => byId.get(one))
+          .find((t) => t !== undefined);
+      },
+      (id) => entryIn(db, id),
+    );
     for (const thread of threads.values()) {
       let top = thread;
       for (let i = 0; i < 16; i++) {
@@ -1978,11 +2072,23 @@ function threadsOf(
         missing.at(-1)?.app ??
         top.sessions.at(-1)?.app ??
         "";
+      // Messages from elsewhere are in no log, unless they come from one.
+      const isFromLog = (item: string) =>
+        item.startsWith(OF_SESSION) && known.has(thread.source ?? "");
+      const [first] =
+        thread.source === undefined
+          ? []
+          : select(
+              db,
+              `SELECT turn_item_id id FROM ${T3}turn_items WHERE thread_id = ? ORDER BY ordinal LIMIT 1`,
+              thread.id,
+            );
+      const isAlone = first !== undefined && !isFromLog(first.get("id").text);
       // Only Claude Code tells which log a subagent has.
       const isLogged =
         isInner && thread.above !== undefined && app === "claudeAgent"
           ? known.has(`agent-${thread.agent?.id ?? ""}`)
-          : top.sessions.length > 0 && missing.length === 0;
+          : top.sessions.length > 0 && missing.length === 0 && !isAlone;
       const hasLog = (run: ReadonlyArray<string>) =>
         run.some((id) => known.has(id));
       const all = [...thread.runs.values()];
@@ -1992,13 +2098,22 @@ function threadsOf(
       const isOpen = isInLogs && !all.every(hasLog);
       if ((isLogged && !isOpen) || !wanted(thread)) continue;
       f(
-        threadIn(db, thread, app === "" ? "t3" : appOf(app), (part, id) => {
-          const run = thread.runs.get(id);
-          return run === undefined
-            ? isLogged ||
-                thread.sessions.some((s) => s.part === part && known.has(s.id))
-            : hasLog(run);
-        }),
+        threadIn(
+          db,
+          thread,
+          app === "" ? "t3" : appOf(app),
+          (part, id, item) => {
+            const run = thread.runs.get(id);
+            if (thread.source !== undefined && part === "" && id === "")
+              return isFromLog(item);
+            return run === undefined
+              ? isLogged ||
+                  thread.sessions.some(
+                    (s) => s.part === part && known.has(s.id),
+                  )
+              : hasLog(run);
+          },
+        ),
       );
     }
   };
@@ -2020,9 +2135,18 @@ export function readEach(home: string, f: (session: Session) => void): void {
   threadsOf(
     home,
     false,
-    (threadOf) => {
+    (threadOf, entryOf) => {
       readLogs(home, (session, above) => {
-        f({ ...session, thread: threadOf(ownId(session.id), above) });
+        const { pointers = [], messages } = session;
+        const passed = pointers.flatMap(({ item, ...at }) => {
+          const said = entryOf(item);
+          return said === undefined ? [] : [{ ...at, ...said }];
+        });
+        f({
+          ...session,
+          messages: [...messages, ...passed],
+          thread: threadOf(ownId(session.id), above),
+        });
       });
     },
     f,
@@ -2047,12 +2171,12 @@ export function readThreads(
       const thread = threadOf(ownId(id), above);
       if (thread !== undefined) out.set(id, thread);
     };
-    for (const file of filesIn(home, ".claude/projects"))
+    for (const file of logsIn(home, ".claude/projects"))
       if (file.endsWith(".jsonl"))
         add(path.basename(file, ".jsonl"), aboveIn(file));
     for (const file of [
-      ...filesIn(home, ".codex/sessions"),
-      ...filesIn(home, ".codex/archived_sessions"),
+      ...logsIn(home, ".codex/sessions"),
+      ...logsIn(home, ".codex/archived_sessions"),
     ]) {
       const id = /rollout-.{19}-(.+?)\.jsonl(\.zst)?$/.exec(file)?.[1];
       if (id !== undefined) add(id, []);
@@ -2063,7 +2187,7 @@ export function readThreads(
       // The folder of a session can have hundreds of other files.
       for (const id of fs.existsSync(brain) ? fs.readdirSync(brain) : [])
         if (
-          filesIn(brain, path.join(id, ".system_generated/logs")).some((file) =>
+          logsIn(brain, path.join(id, ".system_generated/logs")).some((file) =>
             path.basename(file).startsWith("transcript_full"),
           )
         )
@@ -2087,6 +2211,14 @@ function filesIn(home: string, folder: string): Array<string> {
     .readdirSync(root, { recursive: true, encoding: "utf8" })
     .map((name) => path.join(root, name));
 }
+
+/** The logs there. An empty one is none. */
+const logsIn = (home: string, folder: string) =>
+  filesIn(home, folder).filter(
+    (file) =>
+      file.endsWith(".jsonl.zst") ||
+      (file.endsWith(".jsonl") && fs.statSync(file).size > 0),
+  );
 
 /** The log of a continued session of Codex has both IDs in its name. */
 const ownId = (id: string) =>
@@ -2112,7 +2244,7 @@ const aboveIn = (file: string) =>
   /([^/]+)\/subagents\//.exec(file)?.slice(1) ?? [];
 
 function readLogs(home: string, f: Each): void {
-  const claudes = filesIn(home, ".claude/projects").filter((f) =>
+  const claudes = logsIn(home, ".claude/projects").filter((f) =>
     f.endsWith(".jsonl"),
   );
   const ids = new Set(claudes.map((f) => path.basename(f, ".jsonl")));
@@ -2129,8 +2261,8 @@ function readLogs(home: string, f: Each): void {
     );
   }
   const codexes = [
-    ...filesIn(home, ".codex/sessions"),
-    ...filesIn(home, ".codex/archived_sessions"),
+    ...logsIn(home, ".codex/sessions"),
+    ...logsIn(home, ".codex/archived_sessions"),
   ];
   for (const file of codexes) {
     const name = /rollout-.{19}-(.+?)\.jsonl(\.zst)?$/.exec(file);
@@ -2158,7 +2290,7 @@ function readLogs(home: string, f: Each): void {
     const parents = subagentsIn(brain);
     for (const id of ids) {
       const file = inside(id, "logs/transcript_full.jsonl");
-      if (fs.existsSync(file))
+      if (fs.existsSync(file) && fs.statSync(file).size > 0)
         f(
           {
             ...antigravity(
@@ -2270,7 +2402,7 @@ export function answer(
     if (
       q.app === "t3"
         ? s.thread === undefined && s.inT3 !== true
-        : (q.app ?? s.app) !== s.app
+        : (q.app ?? s.app).toLowerCase() !== s.app.toLowerCase()
     )
       continue;
     if (

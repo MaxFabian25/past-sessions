@@ -82,7 +82,7 @@ fn app_name(file: past.logs.File) -> str {
         "codex" => "Codex",
         "antigravity" => "Antigravity",
         "opencode" => "OpenCode",
-        "githubcopilot" => "GitHub Copilot",
+        "githubCopilot" => "GitHub Copilot",
         "cursor" => "Cursor",
         "grok" => "Grok",
         "kiro" => "Kiro",
