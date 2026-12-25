@@ -18,13 +18,14 @@ Verify changes with `bun run verify`. The first run downloads the pinned compile
 | `src/opencode.blood`                                           | The same for a message of OpenCode                                                           |
 | `src/sqlite.blood`                                             | Reads a SQLite database that an app writes to, without a lock and without changing it        |
 | `src/database.blood`                                           | Takes OpenCode's sessions, and the folders of Antigravity's, out of their databases          |
-| `src/patch.blood`                                              | Reads the files in a patch, for older logs of Codex                                          |
+| `src/patch.blood`                                              | Reads the files in a patch, for older logs of Codex and for files that OpenCode renamed      |
 | `src/text.blood`                                               | Finds and folds text, and makes it safe to print and to paste                                |
 | `src/query.blood`                                              | Decides whether one of those is a match                                                      |
 | `src/print.blood`, `src/show.blood`                            | The output                                                                                   |
 | `src/out.blood`                                                | Writes it, and the notes, and gives the exit status when that fails                          |
 | `tests/oracle.ts`                                              | A second, simple reader. Its answers have to be the same as the program's                    |
 | `scripts/mistakes.ts`                                          | Plants mistakes in copies of the source and names those that the tests miss                  |
+| `scripts/record-opencode.ts`                                   | Lets OpenCode itself write `tests/opencode-rows.json`, with a stand-in for the model         |
 
 A change in what counts as a match goes into the README, the program and `tests/oracle.ts`. Write the last one from the README and not from the Blood code, because a copied mistake would go unnoticed.
 
@@ -32,7 +33,7 @@ A change in what counts as a match goes into the README, the program and `tests/
 
 A new record type of an app goes into the list `SILENT` when it holds nothing new, or gets a case of its own. The parts of records have lists too: `BLOCKS` in `src/claude.blood`, `EVENTS`, `ITEMS` and `RESPONSES` in `src/codex.blood`, and `PARTS` in `src/opencode.blood`. Until then, `past` names the line that has it.
 
-When Codex's logs get a new form, add the version that wrote it to `VERSIONS` in `tests/made-up-logs.ts` and a row to [docs/codex-logs.md](docs/codex-logs.md). [docs/antigravity-logs.md](docs/antigravity-logs.md) has the forms of Antigravity's, and [docs/opencode-logs.md](docs/opencode-logs.md) those of OpenCode's.
+When Codex's logs get a new form, add the version that wrote it to `VERSIONS` in `tests/made-up-logs.ts` and a row to [docs/codex-logs.md](docs/codex-logs.md). [docs/antigravity-logs.md](docs/antigravity-logs.md) has the forms of Antigravity's, and [docs/opencode-logs.md](docs/opencode-logs.md) those of OpenCode's. Record OpenCode's rows again with `bun scripts/record-opencode.ts` before you change the made-up ones, because a form that both the program and its tests guess wrongly goes unnoticed.
 
 **Read a database through `past.sqlite.ask` only.** It checks that the answer comes from one state of the database, as [docs/sqlite.md](docs/sqlite.md) says. What you give it can run more than once, so it has to start from nothing each time.
 
