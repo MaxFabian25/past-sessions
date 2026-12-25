@@ -50,6 +50,8 @@ pub struct Found {
     pub names: Map<str, str>
     /// How the address of each thread of T3 Code starts, or empty.
     pub address: str = ""
+    /// The database that was read last, as it was then. A search can start from that.
+    pub database: past.sqlite.Database
 }
 
 fn home_of(variable: str, folder: str) -> str needs { std.sys.Env } {
@@ -82,7 +84,7 @@ pub fn all() -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let gemini = home_of("GEMINI_HOME", ".gemini")
     if gemini.starts_with("$accounts/") { gemini = in_home(".gemini") }
     let opencode = std.path.join(home_of("XDG_DATA_HOME", ".local/share"), "opencode")
-    let found = Found { files: [], troubles: [], roots: [claude.clone(), codex.clone(), gemini.clone(), opencode.clone(), t3.clone()], names: Map.new() }
+    let found = Found { files: [], troubles: [], roots: [claude.clone(), codex.clone(), gemini.clone(), opencode.clone(), t3.clone()], names: Map.new(), database: past.sqlite.Database.new() }
     let projects = std.path.join(claude, "projects")
     for project in names_in(projects, mut found.troubles) {
         let folder = std.path.join(projects, project)
@@ -104,7 +106,7 @@ pub fn all() -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     }
     rollouts(std.path.join(codex, "archived_sessions"), true, mut found)
     found.names = codex_names(std.path.join(codex, "session_index.jsonl"))
-    let db = past.sqlite.Database.new()
+    let db = std.mem.replace(mut found.database, past.sqlite.Database.new())
     antigravity(gemini, false, mut db, mut found)
     for account in names_in(accounts, mut found.troubles) { antigravity(std.path.join(accounts, account), true, mut db, mut found) }
     let set = std.sys.Env.var("OPENCODE_DB") ?? ""
@@ -118,6 +120,7 @@ pub fn all() -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     }
     found.files.append_move(without_copies(move sessions))
     threads(std.path.join(t3, "userdata"), mut db, mut found)
+    found.database = move db
     found
 }
 

@@ -279,15 +279,20 @@ fn piece(
             lines.truncate(from)
             long.push(k + 1)
         }
-        let at = lines.view_of().find_byte(from, lines.len(), '\n')
-        while at < lines.len() {
-            lines.set(at, ' ')
-            at = lines.view_of().find_byte(at, lines.len(), '\n')
-        }
+        join(mut lines, from)
         lines.push_byte('\n')
         k += 1
     }
     k
+}
+
+/// Makes one line of what comes after `from`.
+pub fn join(mut lines: std.bytes.Bytes, from: u64) {
+    let at = lines.view_of().find_byte(from, lines.len(), '\n')
+    while at < lines.len() {
+        lines.set(at, ' ')
+        at = lines.view_of().find_byte(at, lines.len(), '\n')
+    }
 }
 
 /// Writes one message as JSON: what the row says about it, its data, and the parts that have rows of their own. False when

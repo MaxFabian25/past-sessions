@@ -166,9 +166,9 @@ fn search(q: past.query.Query, which: Which) -> u8
     for i in 0..found.files.len() {
         if found.files[i].modified >= from.ns && found.files[i].is_of(app) { recent.push(i) }
     }
-    let tally = past.scan.all(found.files, recent, q, which.limit)
+    let tally = past.scan.all(found.files, found.database, recent, q, which.limit)
     let style = style(which.json)
-    let room = past.reader.Room.new()
+    let room = past.reader.Room.at(found.database)
     let out = past.out.Out.new()
     let done: Set<u64> = Set.new()
     for i in 0..tally.hits.len() {
@@ -252,7 +252,7 @@ fn sessions(which: Which) -> u8
     order.sort_by { a, b => found.files[b].modified.cmp(found.files[a].modified) }
     let style = style(which.json)
     let project = std.text.lower(which.project ?? "")
-    let room = past.reader.Room.new()
+    let room = past.reader.Room.at(found.database)
     let shown: u64 = 0
     let out = past.out.Out.new()
     let troubles: Vec<str> = []
@@ -357,7 +357,7 @@ fn show(of: Show) -> u8
         return 2
     }
     let file = found.files[all[0]].clone()
-    let room = past.reader.Room.new()
+    let room = past.reader.Room.at(found.database)
     let card = past.print.card(found, all[0], mut room)
     let order = past.show.Order { style: style(of.json), output: of.output, line }
     let out = past.out.Out.new()

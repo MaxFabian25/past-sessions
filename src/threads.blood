@@ -286,7 +286,7 @@ fn piece(
         if !sift.mark.is_empty() && past.seek.find(payload, 0, sift.mark) == payload.len() { continue }
         let from = bytes.len()
         bytes.push_bytes(payload)
-        for i in from..bytes.len() { if bytes.byte(i) == '\n' { bytes.set(i, ' ') } }
+        past.database.join(mut bytes, from)
         bytes.push_byte('\n')
         lines.starts.push((from, line))
     }
