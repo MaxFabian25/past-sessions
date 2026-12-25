@@ -237,7 +237,7 @@ fn left_over(
     mut d: past.sqlite.Database, files: past.sqlite.Files, all: Vec<Place>, known: Set<str>, since: i64,
 ) -> Vec<Place> needs { std.sys.Fs } fails { past.reader.Problem } {
     let end: u64 = 0
-    for k in 0..all.len() { if known.contains(all[k].id) { end = k + 1 } }
+    for k in 0..all.len() { if known.contains(all[k].id) { end = k } }
     let out: Vec<Place> = []
     let gone = false
     for k in 0..all.len() {

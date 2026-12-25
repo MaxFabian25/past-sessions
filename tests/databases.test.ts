@@ -258,6 +258,7 @@ describe("OpenCode", () => {
       command: string,
       output: string,
       exit: number | null = null,
+      more: object = {},
     ) => ({
       type: "tool",
       tool: "bash",
@@ -265,7 +266,7 @@ describe("OpenCode", () => {
         status: "completed",
         input: { command },
         output,
-        metadata: { exit },
+        metadata: { exit, ...more },
         time: { start: 1 },
       },
     });
@@ -287,6 +288,8 @@ describe("OpenCode", () => {
         "x\n\n(Output was truncated due to length limit)\n\n(Command was aborted)",
       ),
       ran("e", "x\n\n(Command was aborted)\ny", 0),
+      // Later ones don't, so the command itself printed that.
+      ran("e", "x\n\n(Command was aborted)", 0, { truncated: false }),
       // The command itself printed this one.
       ran("d", `${note("metadata", "a")}\n\n${note("metadata", "b")}\nend`, 0),
       ran("e", "(no output)", 0),
@@ -310,7 +313,7 @@ describe("OpenCode", () => {
     );
     for (const [i, part] of parts.entries())
       db.query("INSERT INTO part VALUES (?, 'msg_1', ?, 1, 1, ?)").run(
-        `prt_${String(i)}`,
+        `prt_${String(i).padStart(2, "0")}`,
         ses(1),
         JSON.stringify(part),
       );
@@ -323,6 +326,7 @@ describe("OpenCode", () => {
       ["a", "failed", "x"],
       ["c", "ended", "x"],
       ["e", "ok", 0, "x\n\n(Command was aborted)\ny"],
+      ["e", "ok", 0, "x\n\n(Command was aborted)"],
       [
         "d",
         "ok",
@@ -331,6 +335,23 @@ describe("OpenCode", () => {
       ],
       ["e", "ok", 0],
       ["f", "unknown", "x\n"],
+    ]);
+  });
+
+  test("a file that version 2 couldn't take over is no word of yours", () => {
+    const lost = "[Attachment unavailable after migration: a.txt (text/plain)]";
+    const own1 = "See this\n\n\n\n[or (that)]";
+    const own2 = "[Attachment unavailable after migration: is what it says";
+    const home = homeOf(
+      own([
+        raw({ type: "user", text: own1 }),
+        raw({ type: "user", text: `One\n\n${lost}\n\n${own2}\n\n[or (that)]` }),
+        raw({ type: "user", text: lost }),
+      ]),
+    );
+    expect(shown(home, ses(1)).map(({ text }) => text)).toEqual([
+      own1,
+      `One\n\n${own2}\n\n[or (that)]`,
     ]);
   });
 
@@ -375,6 +396,8 @@ describe("OpenCode", () => {
     expect(about("show", ses(1), "--json")).toBe(note(session));
     expect(about("ran", "fail", "--output")).toBe(note(session));
     expect(about("show", ses(1))).toBe("");
+    const other = homeOf(own([{ run: "a", prints: "x", exit: 0 }]));
+    expect(run(other, ["show", ses(1), "--output"]).stderr).toBe("");
     expect(about("ran", "a")).toBe("");
   });
 
