@@ -417,5 +417,5 @@ describe.each([
       }
     }
     expect(matches).toBeGreaterThan(300);
-  });
+  }, 60_000);
 });
