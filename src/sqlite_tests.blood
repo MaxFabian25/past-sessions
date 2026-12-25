@@ -268,7 +268,7 @@ test "the part of the log that is in the database isn't read again" {
                 let of = [d.frames.lookup(1) ?? 0, d.frames.lookup(2) ?? 0, d.frames.lookup(3) ?? 0]
                 .Ok("${d.last}: ${of[0]}, ${of[1]}, ${of[2]}")
             }
-            assert "$what: ${(try seen).ok() ?? "no answer"}" == "$what: $wanted"
+            assert "$what: ${seen.ok() ?? "no answer"}" == "$what: $wanted"
         }
     }
     // Its first frames count as copied only until the app starts the log again.
