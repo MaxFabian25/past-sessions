@@ -1463,8 +1463,8 @@ describe("the databases that apps write to", () => {
         ].map(([, line, text]) => [Number(line), Number(text)] as const);
         const numbers = lines.map(([, text]) => text).toSorted((a, b) => a - b);
         expect(numbers).toEqual(numbers.map((_, i) => i));
-        // The made-up session of version 1 has a summary as its second message.
-        const more = written === "inside" ? 1 : 2;
+        // The made-up session that only version 1 has gets a summary as its second message.
+        const more = written === "first" ? 2 : 1;
         expect(
           lines.every(
             ([line, text]) => line === text + (text === 0 ? 1 : more),
