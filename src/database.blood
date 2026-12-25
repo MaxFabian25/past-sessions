@@ -18,21 +18,21 @@ pub struct Session {
 }
 
 /// The columns of a table, each as its place in a row. A column that isn't there has no value in any row.
-fn places(table: past.sqlite.Table, names: [str]) -> Vec<u64> {
+pub fn places(table: past.sqlite.Table, names: [str]) -> Vec<u64> {
     let out: Vec<u64> = []
     for name in names { out.push(table.columns.find_index({ c => c == name }) ?? std.u64.MAX) }
     out
 }
 
 /// The table `name`, or a failure when it isn't there or lacks one of `needed`.
-fn table(d: past.sqlite.Database, name: str, needed: [str]) -> past.sqlite.Table fails { past.reader.Problem } {
+pub fn table(d: past.sqlite.Database, name: str, needed: [str]) -> past.sqlite.Table fails { past.reader.Problem } {
     let found = d.tables.lookup(name) ?? fail .UnknownDatabase
     for column in needed { if !past.entry.is_among(column, found.columns) { fail .UnknownDatabase } }
     found
 }
 
 /// The index of table `name` that starts with the columns `key`, and whether `next` comes after them.
-fn index(d: past.sqlite.Database, name: str, key: [str], next: str) -> (u64, bool) fails { past.reader.Problem } {
+pub fn index(d: past.sqlite.Database, name: str, key: [str], next: str) -> (u64, bool) fails { past.reader.Problem } {
     let other: Option<u64> = .None
     for i in d.indexes {
         if i.table != name || i.columns.len() < key.len() { continue }
@@ -61,7 +61,7 @@ fn sessions_in(mut d: past.sqlite.Database, files: past.sqlite.Files) -> Vec<Ses
         let t = table(d, name, ["id", "directory", "time_updated"])?
         let at = places(t, ["id", "parent_id", "fork_session_id", "directory", "title", "time_updated"])
         let all: Vec<Session> = []
-        d.walk(files, t.root) { r =>
+        d.walk(files, t.root, "") { r =>
             all.push(Session {
                 id: r.word(at[0]), parent: r.word(at[1]), origin: r.word(at[2]), folder: r.word(at[3]), title: r.word(at[4])
                 changed: r.whole(at[5]), first
@@ -92,7 +92,7 @@ fn last_change(mut d: past.sqlite.Database, files: past.sqlite.Files, id: str, f
     let out: i64 = 0
     // Without an index in their order, any of them can be the last.
     for k in if ordered { all.len().saturating_sub(1) } else { 0 }..all.len() {
-        if d.find(files, t.root, all[k].row)? is .Yes { out = std.num.max(out, d.whole(at)) }
+        if d.find(files, t.root, all[k].row, "")? is .Yes { out = std.num.max(out, d.whole(at)) }
     }
     out
 }
@@ -120,7 +120,7 @@ fn messages(mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.lo
     for e in d.entries(files, root, [file.id.clone()])? {
         let p = Place { order: e.order, id: "", row: e.row }
         // The numbers of version 2 are all different. The times of version 1 aren't, and then the ID decides.
-        if (file.first || !ordered) && d.find(files, t.root, e.row)? is .Yes {
+        if (file.first || !ordered) && d.find(files, t.root, e.row, "")? is .Yes {
             p.order = d.whole(at[1])
             p.id = d.word(at[0])
         }
@@ -205,7 +205,7 @@ fn line(
     mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.logs.File, row: u64, mut out: std.bytes.Bytes,
 ) -> bool needs { std.sys.Fs } fails { past.reader.Problem } {
     let t = table(d, message_table(file.first).0, [])?
-    match d.find(files, t.root, row)? {
+    match d.find(files, t.root, row, "")? {
         .Yes => (),
         .No => return true,
         .TooLong => return false,
@@ -253,7 +253,7 @@ fn parts(
     for e in d.entries(files, root, key)? {
         let p = Place { order: e.order, id: "", row: e.row }
         // The parts of version 1 have no numbers, and their IDs have the order.
-        if !ordered && d.find(files, t.root, e.row)? is .Yes {
+        if !ordered && d.find(files, t.root, e.row, "")? is .Yes {
             p.order = d.whole(at[2])
             p.id = d.word(at[1])
         }
@@ -262,7 +262,7 @@ fn parts(
     if !ordered { all.sort_by { a, b => if a.order == b.order { a.id.cmp(b.id) } else { a.order.cmp(b.order) } } }
     let more = false
     for p in all {
-        match d.find(files, t.root, p.row)? {
+        match d.find(files, t.root, p.row, "")? {
             .Yes => (),
             .No => continue,
             .TooLong => return false,
@@ -286,7 +286,7 @@ fn folders_in(mut d: past.sqlite.Database, files: past.sqlite.Files) -> Map<str,
     if d.tables.is_empty() { return out }
     let t = table(d, "conversation_summaries", ["conversation_id", "workspace_uris"])?
     let at = places(t, ["conversation_id", "workspace_uris"])
-    d.walk(files, t.root) { r =>
+    d.walk(files, t.root, "") { r =>
         let folder = (try first_folder(r.text(at[1]))).ok() ?? ""
         if !folder.is_empty() { out.insert(r.word(at[0]), folder) }
     }?

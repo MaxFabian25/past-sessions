@@ -117,7 +117,10 @@ fn one(
         s.log.folder = file.folder.clone()
         s.every = !file.folder.is_empty() && q.needs_all_of(file.folder)
     }
-    let read = try file.read(mut room) { bytes, line =>
+    // T3 Code has what belongs together in one entry, as Codex does in its finished items.
+    s.log.items = file.app is .T3
+    let sift = past.threads.Sift { want: q.want, mark: if s.every { "" } else { mark.clone() }, output: q.output }
+    let read = try file.read(sift, mut room) { bytes, line =>
         piece(bytes, line, index, file, q, mark, known, limit, mut s)
         !s.elsewhere
     }

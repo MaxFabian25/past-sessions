@@ -30,7 +30,7 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
         "user" => {
             // Another session can write to this one, too.
             if past.json.field(data, "metadata")? is .Some(about) && past.json.field(about, "sessionOrigin")? is .Some(_) { m.role = .LeadAgent }
-            m.said(m.role, past.json.text_in(data, "text")?, mut log)
+            m.by_person(past.json.text_in(data, "text")?, mut log)
         }
         "assistant" => {
             if past.json.field(top, "parts")? is .Some(parts) { past.json.each(parts) { p => m.part(p, mut log)? }? }
@@ -45,7 +45,7 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
             if agent {
                 past.json.each(parts) { p => m.part(p, mut log)? }?
             } else {
-                m.said(m.role, words(parts, mut log)?, mut log)
+                m.by_person(words(parts, mut log)?, mut log)
             }
         }
         "" => (),
@@ -56,6 +56,11 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
 fn Message.said(m: Message, role: past.entry.Role, text: str, mut log: past.entry.Log) {
     if !m.want.said() || text.trim_view().is_empty() { return }
     log.found.push(past.entry.Entry { line: m.number, time: m.time.clone(), what: .Said { role, text: text.clone() } })
+}
+
+/// A message to the agent. T3 Code passes on those of other agents, too.
+fn Message.by_person(m: Message, text: str, mut log: past.entry.Log) {
+    if past.t3.message(text, m.role is .LeadAgent) is .Some((role, own)) { m.said(role, own, mut log) }
 }
 
 /// What the person wrote in a message of version 1. The app adds texts of its own, which it calls synthetic.

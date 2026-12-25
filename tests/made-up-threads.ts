@@ -1,0 +1,575 @@
+/**
+ * Made-up threads in the database of T3 Code. Its tables are those of the app, as far as they matter here, and every row was
+ * written for these tests.
+ */
+import { database } from "./made-up-databases.ts";
+import type { Kept, Put } from "./made-up-databases.ts";
+import { below, oneText } from "./made-up-logs.ts";
+import type { InT3, LogFile, Step, Story } from "./made-up-logs.ts";
+
+type Json = Readonly<Record<string, unknown>>;
+
+const name = (table: string) => `orchestration_v2_projection_${table}`;
+/** The tables of the first version that had these. */
+const TABLES = [
+  `CREATE TABLE ${name("threads")} (
+      thread_id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      default_provider TEXT NOT NULL,
+      runtime_mode TEXT NOT NULL,
+      interaction_mode TEXT NOT NULL,
+      active_provider_thread_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      archived_at TEXT,
+      deleted_at TEXT,
+      payload_json TEXT NOT NULL
+    )`,
+  `CREATE TABLE ${name("provider_threads")} (
+      provider_thread_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      owner_node_id TEXT,
+      provider TEXT NOT NULL,
+      provider_session_id TEXT,
+      status TEXT NOT NULL,
+      first_run_ordinal INTEGER,
+      last_run_ordinal INTEGER,
+      updated_at TEXT NOT NULL,
+      payload_json TEXT NOT NULL
+    )`,
+  `CREATE TABLE ${name("turn_items")} (
+      turn_item_id TEXT PRIMARY KEY,
+      thread_id TEXT NOT NULL,
+      run_id TEXT,
+      node_id TEXT,
+      provider_thread_id TEXT,
+      provider_turn_id TEXT,
+      parent_item_id TEXT,
+      ordinal INTEGER NOT NULL,
+      type TEXT NOT NULL,
+      status TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      payload_json TEXT NOT NULL
+    )`,
+  `CREATE INDEX ${name("turn_items_thread_ordinal_idx")} ON ${name("turn_items")}(thread_id, ordinal, turn_item_id)`,
+  `CREATE INDEX ${name("turn_items_run_ordinal_idx")} ON ${name("turn_items")}(run_id, ordinal)`,
+  `CREATE TABLE ${name("subagents")} (
+      subagent_id TEXT PRIMARY KEY,
+      thread_id TEXT NOT NULL,
+      run_id TEXT,
+      parent_node_id TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      provider_thread_id TEXT,
+      child_thread_id TEXT,
+      origin TEXT NOT NULL,
+      status TEXT NOT NULL,
+      started_at TEXT,
+      completed_at TEXT,
+      updated_at TEXT NOT NULL,
+      payload_json TEXT NOT NULL
+    )`,
+  `CREATE INDEX ${name("subagents_child_thread_idx")} ON ${name("subagents")}(child_thread_id)`,
+  `CREATE TABLE projection_projects (
+      project_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      workspace_root TEXT NOT NULL,
+      scripts_json TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      deleted_at TEXT
+    )`,
+];
+/** What later versions added. */
+const LATER = [
+  `ALTER TABLE ${name("provider_threads")} ADD COLUMN driver TEXT`,
+  `ALTER TABLE ${name("turn_items")} ADD COLUMN inline_work_output INTEGER NOT NULL DEFAULT 0`,
+  // These lack rows.
+  `CREATE INDEX ${name("turn_items_stop_request_idx")} ON ${name("turn_items")}(thread_id, type, status) WHERE type = 'run_interrupt_request'`,
+  `CREATE INDEX ${name("turn_items_user_message_idx")} ON ${name("turn_items")}(thread_id, ordinal, turn_item_id) WHERE type = 'user_message'`,
+  `CREATE INDEX ${name("turn_items_thread_type_idx")} ON ${name("turn_items")}(thread_id, type, status)`,
+];
+
+/** What T3 Code calls the apps. */
+const DRIVERS = {
+  claude: "claudeAgent",
+  codex: "codex",
+  antigravity: "antigravity",
+  opencode: "opencode",
+};
+
+/** An entry without what all of them have. */
+interface Item {
+  readonly type: string;
+  readonly status?: string;
+  readonly more: Json;
+  /** The data as it stands in the row, when that isn't the entry. */
+  readonly raw?: string;
+}
+
+const by = (
+  createdBy: string,
+  creationSource: string,
+  text: string,
+  more = {},
+): Item => ({
+  type: "user_message",
+  more: {
+    createdBy,
+    creationSource,
+    messageId: "message:1",
+    inputIntent: "turn_start",
+    text,
+    attachments: [],
+    ...more,
+  },
+});
+
+/** What T3 Code writes itself, between the steps. None of it counts. */
+const NOISE: ReadonlyArray<Item> = [
+  by(
+    "agent",
+    "server",
+    'Delegated task "deploy the pool" [completed] (…a1b2):\nThe pool is deployed',
+  ),
+  by("agent", "server", "/compact", { idleCompaction: "beforeCacheExpires" }),
+  { type: "reasoning", more: { text: "deploy the pool", streaming: false } },
+  {
+    type: "notification",
+    more: {
+      source: { kind: "system" },
+      outcome: "updated",
+      summary: "deploy the pool",
+    },
+  },
+  {
+    type: "checkpoint",
+    more: {
+      checkpointId: "c",
+      scopeId: "s",
+      files: [{ path: "/home/ada/web/src/pool.ts", kind: "modified" }],
+    },
+  },
+  {
+    type: "subagent",
+    more: {
+      subagentId: "node:1",
+      origin: "app_owned",
+      driver: "codex",
+      providerInstanceId: "codex",
+      childThreadId: "thread:delegated-task:1",
+      prompt: "deploy the pool",
+      result: "The pool is deployed",
+    },
+  },
+  {
+    type: "command_execution",
+    more: { input: "Preparing workspace", output: "deploy" },
+  },
+  { type: "brand_new", more: { text: "deploy the pool" } },
+  {
+    type: "dynamic_tool",
+    more: {
+      toolName: "ToolSearch",
+      input: { query: "deploy", path: "/home/ada/web/src/pool.ts" },
+      output: "deploy",
+    },
+  },
+];
+
+/** One step as T3 Code keeps it, or nothing when it has no such thing. */
+function itemOf(step: Step, driver: string, folder: string): Item | undefined {
+  const isCodex = driver === "codex";
+  const change = (file: string, more: Json, status = "completed"): Item => ({
+    type: "file_change",
+    status,
+    more: { fileName: file, diffStr: "@@ deploy @@", ...more },
+  });
+  if ("raw" in step)
+    return { type: "assistant_message", more: {}, raw: step.raw };
+  if ("you" in step)
+    return by(
+      "user",
+      "web",
+      oneText(step.you),
+      step.queued === true ? { inputIntent: "queued_turn" } : {},
+    );
+  if ("slash" in step)
+    return by("user", "web", `${step.slash} ${step.args ?? ""}`.trim());
+  if ("hears" in step)
+    return by("agent", "mcp", step.hears, { senderThreadId: step.sender });
+  if ("sends" in step)
+    return {
+      type: "subagent",
+      more: {
+        subagentId: "node:2",
+        origin: "app_owned",
+        driver: "remote",
+        providerInstanceId: "codex",
+        childThreadId: null,
+        remoteChild: { environmentId: "e", threadId: "t" },
+        prompt: step.sends,
+        result: step.receiver ?? null,
+      },
+    };
+  if ("agent" in step)
+    return {
+      type: "assistant_message",
+      more: { messageId: "message:2", text: step.agent, streaming: false },
+    };
+  if ("plans" in step)
+    return {
+      type: "proposed_plan",
+      more: { planId: "p", markdown: step.plans, streaming: false },
+    };
+  if ("thinks" in step)
+    return { type: "reasoning", more: { text: step.thinks, streaming: false } };
+  if ("asks" in step)
+    return {
+      type: "user_input_request",
+      status: step.answer === undefined ? "cancelled" : "completed",
+      more: {
+        requestId: "r",
+        questions: [
+          {
+            id: "q",
+            header: "Choice",
+            question: step.asks,
+            options: step.options.map(([label, description = "A choice"]) => ({
+              label,
+              description,
+            })),
+          },
+        ],
+        ...(step.answer === undefined
+          ? {}
+          : {
+              questionAnswer: {
+                requestId: "r",
+                questionTextById: { q: step.asks },
+                answers: {
+                  q:
+                    step.answer.length % 2 === 0
+                      ? step.answer
+                      : [step.answer, "deploy"],
+                },
+                attachmentsByQuestionId: {},
+              },
+            }),
+      },
+    };
+  if ("run" in step || "monitors" in step) {
+    const {
+      run,
+      prints,
+      complains = "",
+      exit,
+      background,
+      refused,
+    } = "run" in step ? step : { run: step.monitors, prints: "", exit: 0 };
+    const output = below(prints, complains);
+    const isDone = exit !== undefined && background !== true;
+    const status =
+      refused !== undefined
+        ? "failed"
+        : isDone
+          ? exit === 0 || driver === "antigravity"
+            ? "completed"
+            : "failed"
+          : exit === undefined
+            ? "interrupted"
+            : "running";
+    return {
+      type: "command_execution",
+      status,
+      more: {
+        ...(refused === undefined
+          ? {}
+          : { toolNonExecutionKind: isCodex ? "declined" : "permission-rule" }),
+        input: isCodex
+          ? `/usr/bin/bash -lc '${run.replaceAll("'", `'"'"'`)}'`
+          : run,
+        ...(complains === "" ? {} : { description: "deploy" }),
+        ...(output === "" ? {} : { output }),
+        // Claude Code doesn't say it to T3 Code.
+        ...(driver === "claudeAgent" || !isDone || refused !== undefined
+          ? {}
+          : { exitCode: exit, completionWake: "always" }),
+      },
+    };
+  }
+  if ("deletes" in step)
+    return change(
+      step.deletes,
+      isCodex
+        ? { changes: [{ operation: "delete", path: step.deletes }] }
+        : { operation: "delete" },
+    );
+  if ("edits" in step) {
+    if (step.fails === true) return change(step.edits, {}, "failed");
+    if (step.renamed !== undefined)
+      return change(step.renamed, {
+        changes: [
+          { operation: "update", path: step.renamed, oldPath: step.edits },
+        ],
+      });
+    return change(
+      step.edits,
+      isCodex
+        ? { changes: [{ operation: "update", path: step.edits }] }
+        : step.to === undefined
+          ? {}
+          : { operation: "edit" },
+    );
+  }
+  if ("writes" in step)
+    return change(
+      step.writes,
+      step.adds === true
+        ? {}
+        : isCodex
+          ? { changes: [{ operation: "add", path: step.writes }] }
+          : { operation: "create" },
+    );
+  if ("reads" in step) {
+    // Most have a whole path, and some have one from the folder on.
+    const file =
+      step.reads.length % 3 === 0 && step.reads.startsWith(`${folder}/`)
+        ? step.reads.slice(folder.length + 1)
+        : step.reads;
+    const input =
+      driver === "antigravity"
+        ? { Path: file, path: file }
+        : driver === "opencode"
+          ? { path: file }
+          : { output: "none", file_path: file };
+    return {
+      type: "dynamic_tool",
+      more: {
+        toolName: driver === "opencode" ? "read" : "Read",
+        input,
+        output: step.prints ?? "a",
+      },
+    };
+  }
+  if ("views" in step)
+    return {
+      type: "dynamic_tool",
+      status: step.fails === true ? "failed" : "completed",
+      more: {
+        toolName: isCodex ? "view_image" : "Preview",
+        viewedImagePath: step.views,
+        input: isCodex ? { path: step.views } : {},
+      },
+    };
+  return undefined;
+}
+
+/** The files of T3 Code for the sessions that it ran. */
+export function threadsOf(
+  stories: ReadonlyArray<Story>,
+  kept: Kept,
+): Array<LogFile> {
+  const all = stories.flatMap((story) =>
+    story.t3 === undefined ? [] : [{ story, t3: story.t3 }],
+  );
+  if (all.length === 0) return [];
+  const isLater = all.length % 3 !== 0;
+  return [
+    {
+      path: ".t3/userdata/environment-id",
+      bytes: new TextEncoder().encode("0f6b2c4e-9d1a-4a77-8b25-61c3d5e7f901\n"),
+    },
+    ...database(
+      ".t3/userdata/statev2.sqlite",
+      [...TABLES, ...(isLater ? LATER : [])],
+      (put) => {
+        put("projection_projects", {
+          project_id: "project:web",
+          title: "web",
+          workspace_root: "/home/ada/web",
+          scripts_json: "[]",
+          created_at: "a",
+          updated_at: "a",
+        });
+        const seen = new Map<string, number>();
+        for (const { story, t3 } of all) {
+          const run = (seen.get(t3.thread) ?? 0) + 1;
+          if (run === 1) putThread(put, story, t3);
+          seen.set(t3.thread, run);
+          putSession(put, story, t3, run);
+        }
+      },
+      kept,
+    ),
+  ];
+}
+
+const driverOf = (story: Story, t3: InT3) => t3.agent ?? DRIVERS[story.app];
+
+const endOf = (story: Story) =>
+  new Date(
+    Date.parse(story.start) +
+      story.steps.length * (story.pace ?? 20) * 1000 +
+      60_000,
+  ).toISOString();
+
+function putThread(put: Put, story: Story, t3: InT3): void {
+  const title = t3.title ?? "New thread";
+  // The folder of a thread is its worktree, or that of its project.
+  const worktreePath = story.folder === "/home/ada/web" ? null : story.folder;
+  const padding =
+    t3.thread.length % 2 === 0 ? "deploy the pool ".repeat(400) : "";
+  put(name("threads"), {
+    thread_id: t3.thread,
+    project_id: "project:web",
+    title,
+    default_provider: "mine",
+    runtime_mode: "full-access",
+    interaction_mode: "default",
+    created_at: story.start,
+    updated_at: endOf(story),
+    archived_at: t3.state === "archived" ? story.start : null,
+    deleted_at: t3.state === "deleted" ? story.start : null,
+    payload_json: JSON.stringify({
+      createdBy: "user",
+      creationSource: t3.native === true ? "provider" : "web",
+      id: t3.thread,
+      projectId: "project:web",
+      title,
+      branch: null,
+      worktreePath,
+      // These can be long, and a field that comes later has a name that is in here, too.
+      pullRequests:
+        padding === "" ? [] : [{ title: padding, createdAt: story.start }],
+      ...(t3.far === true
+        ? {
+            delegatedFrom: {
+              environmentId: "e",
+              threadId: "t",
+              title: "deploy",
+            },
+          }
+        : {}),
+      lineage: {
+        parentThreadId: t3.parent ?? null,
+        relationshipToParent:
+          t3.parent === undefined ? null : (t3.relation ?? "subagent"),
+        rootThreadId: t3.parent ?? t3.thread,
+      },
+      forkedFrom: null,
+      createdAt: story.start,
+      updatedAt: endOf(story),
+    }),
+  });
+}
+
+function putSession(put: Put, story: Story, t3: InT3, run: number): void {
+  const driver = driverOf(story, t3);
+  const part = `provider-thread:${driver}:${story.id}`;
+  const agentId = story.id.replace(/^agent-/, "");
+  if (t3.native === true && driver !== "codex")
+    put(name("subagents"), {
+      subagent_id: `node:${t3.thread}`,
+      thread_id: t3.parent ?? "",
+      parent_node_id: "node:root",
+      provider: "mine",
+      child_thread_id: t3.thread,
+      origin: "provider_native",
+      status: "completed",
+      updated_at: story.start,
+      payload_json: JSON.stringify({
+        id: `node:${t3.thread}`,
+        threadId: t3.parent,
+        origin: "provider_native",
+        driver,
+        providerThreadId: null,
+        childThreadId: t3.thread,
+        nativeTaskRef: {
+          driver,
+          nativeId: driver === "claudeAgent" ? agentId : "call_1",
+          strength: "strong",
+        },
+        prompt: "deploy the pool ".repeat(run * 300),
+        result: "deploy",
+      }),
+    });
+  else
+    put(name("provider_threads"), {
+      provider_thread_id: part,
+      thread_id: t3.thread,
+      provider: "mine",
+      status: "idle",
+      updated_at: story.start,
+      payload_json: JSON.stringify({
+        id: part,
+        driver,
+        providerInstanceId: "mine",
+        appThreadId: t3.thread,
+        ownerNodeId: null,
+        nativeThreadRef:
+          story.id === ""
+            ? null
+            : { driver, nativeId: story.id, strength: "strong" },
+        nativeConversationHeadRef: null,
+        status: "idle",
+      }),
+    });
+  let at = Date.parse(story.start);
+  let ordinal = run * 1_000_000;
+  const entries: Array<{
+    readonly item: Item;
+    readonly number: number;
+    readonly time: string;
+  }> = [];
+  const add = (item: Item) => {
+    ordinal += 1;
+    entries.push({ item, number: ordinal, time: new Date(at).toISOString() });
+  };
+  for (const [i, step] of story.steps.entries()) {
+    const noise = NOISE[(i + story.id.length) % (NOISE.length * 2)];
+    if (noise !== undefined) add(noise);
+    const item = itemOf(step, driver, story.folder);
+    if (item !== undefined) add(item);
+    at += (story.pace ?? 20) * 1000;
+  }
+  // The rows don't stand in the order of the thread.
+  for (const { item, number, time } of entries.length % 2 === 0
+    ? entries
+    : entries.toReversed()) {
+    const id = `item:${t3.thread}:${String(number)}`;
+    const status = item.status ?? "completed";
+    put(name("turn_items"), {
+      turn_item_id: id,
+      thread_id: t3.thread,
+      run_id: `run:${String(run)}`,
+      provider_thread_id:
+        t3.native === true && driver !== "codex" ? null : part,
+      ordinal: number,
+      type: item.type,
+      status,
+      updated_at: time,
+      payload_json:
+        item.raw ??
+        JSON.stringify({
+          id,
+          threadId: t3.thread,
+          runId: `run:${String(run)}`,
+          nodeId: null,
+          providerThreadId: part,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: number,
+          status,
+          title: null,
+          ...(number % 5 === 0
+            ? { startedAt: null, completedAt: time }
+            : { startedAt: time, completedAt: null }),
+          updatedAt: number % 5 === 0 ? endOf(story) : time,
+          type: item.type,
+          ...item.more,
+        }),
+    });
+  }
+}

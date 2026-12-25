@@ -1,8 +1,9 @@
 /**
  * A second reader of the same logs, to check the program's answers against. It was written from the README, its part for
- * the older logs of Codex from Codex's source, and its parts for Antigravity and OpenCode from `docs/antigravity-logs.md`
- * and `docs/opencode-logs.md`. It is as simple as it can be: it reads whole files, parses every line and looks through all
- * entries. It lets SQLite itself read the databases, in a copy, because opening one can change its files.
+ * the older logs of Codex from Codex's source, and its parts for Antigravity, OpenCode and T3 Code from
+ * `docs/antigravity-logs.md`, `docs/opencode-logs.md` and `docs/t3-code-logs.md`. It is as simple as it can be: it reads
+ * whole files, parses every line and looks through all entries. It lets SQLite itself read the databases, in a copy,
+ * because opening one can change its files. T3 Code's real one is too large for that: see `Way`.
  */
 import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
@@ -12,6 +13,9 @@ import { fileURLToPath } from "node:url";
 import { zstdDecompressSync } from "node:zlib";
 
 export interface Found {
+  readonly app?: string | undefined;
+  /** The thread of T3 Code. */
+  readonly thread?: string | undefined;
   readonly session: string;
   readonly line: number;
   readonly time: string;
@@ -33,6 +37,7 @@ export interface Question {
   readonly here?: string;
   readonly failed?: boolean;
   readonly output?: boolean;
+  readonly app?: string;
   readonly project?: string;
   /** Midnight UTC of a day, as the logs have it. */
   readonly since?: string;
@@ -59,6 +64,10 @@ interface Touch {
   readonly how: string;
 }
 export interface Session {
+  readonly app: string;
+  readonly thread?: string | undefined;
+  /** T3 Code ran it, also when no thread says so. */
+  readonly inT3?: boolean;
   readonly id: string;
   readonly folder: string;
   readonly messages: ReadonlyArray<Message>;
@@ -150,6 +159,60 @@ const GOES_ON =
 
 const byApp = (kind: string) => kind !== "" && kind !== "human";
 
+/** What stands above a message, or in its place, when T3 Code itself says something. */
+const T3_NOTES =
+  /^Note: (?:the T3 server restarted, and |the agent runtime process exited, and |Stop on this thread also stopped |T3 Code stopped your previous turn )/;
+const T3_OWN = [
+  /^Delegated tasks? finished\. (?:Read the result with task_status|Call task_status once) /,
+  /^Delegated task[^\n]*(?: \[(?:completed|failed|cancelled|interrupted)\]| reached (?:a terminal state|terminal states)| asked a question and is still working| is blocked on a question)/,
+  /^Read the message with t3_thread_read /,
+  /^Continue where you left off\. Your last turn was cut short/,
+  /^Handoff succeeded\. You're in the new worktree\./,
+  /^(?:The thread you launched, |The user accepted moving this thread to |Your steer to thread )/,
+];
+
+/** A message to the agent in the log of an app, as someone wrote it, and who did. Nothing, when T3 Code wrote it. */
+function heard(
+  written: string,
+  person: string,
+): { readonly role: string; readonly text: string } | undefined {
+  let text = written;
+  const wrapped =
+    /^<(t3_code(?:_orchestration)?_instructions)>[^]*?<\/\1>([^]*)$/.exec(text);
+  if (wrapped !== null) {
+    text = wrapped[2] ?? "";
+    const from = text.indexOf("<user_request>\n");
+    const to = text.lastIndexOf("\n</user_request>");
+    if (from >= 0)
+      text = text.slice(
+        from + 15,
+        to < 0 ? undefined : Math.max(to, from + 15),
+      );
+  }
+  const info = text.lastIndexOf(
+    "<runtime_info>In case you're asked: you are running in T3 Code",
+  );
+  if (info >= 0) text = text.slice(0, info).trimEnd();
+  while (T3_NOTES.test(text)) {
+    const [, rest] = /^[^]*?\n\n([^]*)$/.exec(text) ?? [];
+    if (rest === undefined) return undefined;
+    text = rest.trimStart();
+  }
+  const note =
+    /^\[T3 Code: [^\n]*?( sent this message, not the user\.\]| sent this prompt, not the user typing in this chat\.\]|, not from the user typing in this chat\.\])\s*(?:\n[^]*)?$/.exec(
+      text,
+    );
+  if (note !== null) {
+    const line = text.indexOf("\n");
+    const rest = line < 0 ? "" : text.slice(line).trimStart();
+    const isPrompt = note[1]?.startsWith(" sent this prompt") === true;
+    return { role: isPrompt ? person : "lead agent", text: rest };
+  }
+  return T3_OWN.some((own) => own.test(text))
+    ? undefined
+    : { role: person, text };
+}
+
 function claude(
   id: string,
   isSubagent: boolean,
@@ -191,6 +254,10 @@ function claude(
   };
   /** A command that the person ran, whose output is still to come. */
   let byHand: { readonly row: Row; readonly command: string } | undefined;
+  const hear = (row: Row, person: string, text: string) => {
+    const said = heard(text, person);
+    if (said !== undefined) say(row, said.role, said.text);
+  };
   const handOver = (printed: string | undefined) => {
     if (byHand === undefined) return;
     const { row, command } = byHand;
@@ -230,7 +297,7 @@ function claude(
         a.get("isMeta").value !== true &&
         !byApp(a.get("origin").get("kind").text)
       )
-        say(row, "you", typed(a.get("prompt").message));
+        hear(row, "you", typed(a.get("prompt").message));
       continue;
     }
     const content = json.get("message").get("content");
@@ -245,7 +312,7 @@ function claude(
       if (text.startsWith("<bash-") && /<bash-std(out|err)>/.test(text))
         handOver(joined("\n", [tag("bash-stdout"), tag("bash-stderr")]));
       if (!written)
-        say(row, isSubagent ? "lead agent" : "you", typed(content.message));
+        hear(row, isSubagent ? "lead agent" : "you", typed(content.message));
       if (!content.list.some((b) => b.get("type").text === "tool_result"))
         continue;
       const result = json.get("toolUseResult");
@@ -362,7 +429,7 @@ function claude(
     }
   }
   handOver(undefined);
-  return { id, folder, messages, commands, touches };
+  return { app: "claude", id, folder, messages, commands, touches };
 }
 
 /** Words as someone would type them. */
@@ -452,6 +519,10 @@ function codex(id: string, all: ReadonlyArray<Row>): Session {
     const say = (role: string, text: string) => {
       if (text.trim() !== "") messages.push({ line, time, role, text });
     };
+    const hear = (text: string) => {
+      const said = heard(text, person);
+      if (said !== undefined) say(said.role, said.text);
+    };
     const patch = (changes: Any) => {
       for (const [file, change] of changes.fields) {
         const kind = change.get("type").text;
@@ -470,7 +541,7 @@ function codex(id: string, all: ReadonlyArray<Row>): Session {
       const item = p.get("item");
       const kind = item.get("type").text;
       const status = item.get("status").text;
-      if (kind === "UserMessage") say(person, item.get("content").message);
+      if (kind === "UserMessage") hear(item.get("content").message);
       if (kind === "AgentMessage") say("agent", item.get("content").message);
       if (kind === "Plan") say("agent", item.get("text").text);
       if (kind === "ImageView")
@@ -496,7 +567,7 @@ function codex(id: string, all: ReadonlyArray<Row>): Session {
     }
     if (items) continue;
     if (json.get("type").text === "event_msg") {
-      if (type === "user_message") say(person, p.get("message").text);
+      if (type === "user_message") hear(p.get("message").text);
       if (type === "agent_message") say("agent", p.get("message").text);
       if (type === "patch_apply_end" && p.get("success").value === true)
         patch(p.get("changes"));
@@ -568,7 +639,14 @@ function codex(id: string, all: ReadonlyArray<Row>): Session {
         how: "read",
       });
   }
-  return { id, folder: meta.get("cwd").text, messages, commands, touches };
+  return {
+    app: "codex",
+    id,
+    folder: meta.get("cwd").text,
+    messages,
+    commands,
+    touches,
+  };
 }
 
 /** The text of the last of these tags, which stands on lines of its own, without the tags. */
@@ -578,17 +656,6 @@ function tagged(text: string, name: string): string | undefined {
   if (from < 0) return undefined;
   const to = lines.findLastIndex((line) => line.startsWith(`</${name}>`));
   return lines.slice(from + 1, to > from ? to : undefined).join("\n");
-}
-
-/** What a person typed into Antigravity, without what the app and T3 Code put around it. */
-function requested(content: string): string {
-  const own = tagged(content, "USER_REQUEST") ?? content;
-  const added = /^<(t3_code(?:_orchestration)?_instructions)>[^]*?<\/\1>/.exec(
-    own,
-  );
-  if (added === null) return own;
-  const rest = own.slice(added[0].length);
-  return tagged(rest, "user_request") ?? rest;
 }
 
 /** Antigravity starts each result with when it began and ended, and does so twice in some versions. */
@@ -687,7 +754,10 @@ function antigravity(
     const say = (role: string, text: string) => {
       if (text.trim() !== "") messages.push({ line, time, role, text });
     };
-    if (type === "USER_INPUT") say("you", requested(content));
+    if (type === "USER_INPUT") {
+      const said = heard(tagged(content, "USER_REQUEST") ?? content, "you");
+      if (said !== undefined) say(said.role, said.text);
+    }
     if (type === "SYSTEM_MESSAGE" && parent !== undefined) {
       const { sender, text } = passedOn(content);
       if (sender === parent) say("lead agent", text);
@@ -773,7 +843,7 @@ function antigravity(
         });
     }
   }
-  return { id, folder, messages, commands, touches };
+  return { app: "antigravity", id, folder, messages, commands, touches };
 }
 
 /** Calls `f` with a copy of the database, which has what the app has put into its log, too. */
@@ -989,6 +1059,10 @@ function opencode(
     const say = (role: string, text: string, at = time) => {
       if (text.trim() !== "") messages.push({ line, time: at, role, text });
     };
+    const hear = (text: string) => {
+      const said = heard(text, person);
+      if (said !== undefined) say(said.role, said.text);
+    };
     const run = (command: string, state: Any, at: string) => {
       const { shell = "", ...end } = toolEnd(state);
       const later =
@@ -1085,8 +1159,7 @@ function opencode(
         touch(input.get("path").text, "deleted");
     };
     if (kind === "user" && isFirst)
-      say(
-        person,
+      hear(
         joined(
           "\n",
           parts
@@ -1099,7 +1172,7 @@ function opencode(
             .map((p) => p.get("text").text),
         ),
       );
-    else if (kind === "user") say(person, data.get("text").text);
+    else if (kind === "user") hear(data.get("text").text);
     if (kind === "shell" && data.get("command").text !== "") {
       const exit = data.get("exit").number;
       const status = data.get("status").text;
@@ -1142,6 +1215,7 @@ function opencode(
     }
   }
   return {
+    app: "opencode",
     id,
     folder: about.get("directory").text,
     messages,
@@ -1151,7 +1225,10 @@ function opencode(
 }
 
 /** The sessions of a database of OpenCode. One that is in the tables of both versions counts once. */
-function opencodeIn(db: Database, f: (session: Session) => void): void {
+function opencodeIn(
+  db: Database,
+  f: (session: Session, parent?: string) => void,
+): void {
   const news = hasTable(db, "session_v2")
     ? select(db, "SELECT * FROM session_v2")
     : [];
@@ -1162,8 +1239,10 @@ function opencodeIn(db: Database, f: (session: Session) => void): void {
       )
     : [];
   for (const row of olds) ids.add(row.get("id").text);
-  for (const row of news) f(opencode(db, row, false, ids));
-  for (const row of olds) f(opencode(db, row, true, ids));
+  for (const row of news)
+    f(opencode(db, row, false, ids), row.get("parent_id").text);
+  for (const row of olds)
+    f(opencode(db, row, true, ids), row.get("parent_id").text);
 }
 
 const STATUS = new Map([
@@ -1231,8 +1310,361 @@ function oldEnd(
   };
 }
 
+/** The tables of T3 Code. */
+const T3 = "orchestration_v2_projection_";
+
+/** A thread of T3 Code, with the app's own ID of each session that ran in it. */
+interface Thread {
+  readonly id: string;
+  readonly folder: string;
+  /** The app made it for a subagent of its own, and this one is above it. */
+  readonly above?: string | undefined;
+  /** The subagent of Claude Code that it is. */
+  readonly agent?: string | undefined;
+  readonly sessions: ReadonlyArray<{
+    readonly part: string;
+    readonly id: string;
+    readonly app: string;
+  }>;
+}
+
+const appOf = (driver: string) =>
+  driver === "claudeAgent" ? "claude" : driver.toLowerCase();
+
+function threadsIn(db: Database): Map<string, Thread> {
+  const json = (row: Any) => parsed(row.get("payload_json").text);
+  const roots = new Map(
+    select(db, "SELECT * FROM projection_projects").map((row) => [
+      row.get("project_id").text,
+      row.get("workspace_root").text,
+    ]),
+  );
+  const sessions = Map.groupBy(
+    select(
+      db,
+      `SELECT thread_id, provider_thread_id, payload_json FROM ${T3}provider_threads ORDER BY rowid`,
+    ),
+    (row) => row.get("thread_id").text,
+  );
+  const agents = new Map(
+    select(
+      db,
+      `SELECT child_thread_id, payload_json FROM ${T3}subagents WHERE origin = 'provider_native'`,
+    ).flatMap((row) => {
+      const about = json(row);
+      return about.get("driver").text === "claudeAgent"
+        ? [
+            [
+              row.get("child_thread_id").text,
+              about.get("nativeTaskRef").get("nativeId").text,
+            ] as const,
+          ]
+        : [];
+    }),
+  );
+  return new Map(
+    select(
+      db,
+      `SELECT thread_id, project_id, payload_json FROM ${T3}threads WHERE deleted_at IS NULL`,
+    ).map((row) => {
+      const id = row.get("thread_id").text;
+      const about = json(row);
+      const from = about.get("lineage");
+      const isNative =
+        from.get("relationshipToParent").text === "subagent" &&
+        about.get("creationSource").text === "provider";
+      return [
+        id,
+        {
+          id,
+          folder:
+            about.get("worktreePath").text ||
+            (roots.get(row.get("project_id").text) ?? ""),
+          above: isNative ? from.get("parentThreadId").text : undefined,
+          agent: agents.get(id),
+          sessions: (sessions.get(id) ?? []).map((s) => ({
+            part: s.get("provider_thread_id").text,
+            id: json(s).get("nativeThreadRef").get("nativeId").text,
+            app: json(s).get("driver").text,
+          })),
+        },
+      ];
+    }),
+  );
+}
+
+/** What someone said, ran or touched in a thread, as T3 Code has it. The number of an entry is its place in the thread. */
+function threadIn(
+  db: Database,
+  thread: Thread,
+  app: string,
+  isLogged: (part: string) => boolean,
+): Session {
+  const messages: Array<Message> = [];
+  const commands: Array<Command> = [];
+  const touches: Array<Touch> = [];
+  const all = select(
+    db,
+    `SELECT provider_thread_id, ordinal, payload_json FROM ${T3}turn_items WHERE thread_id = ? AND type NOT IN ('reasoning', 'checkpoint') ORDER BY ordinal`,
+    thread.id,
+  );
+  for (const row of all) {
+    if (isLogged(row.get("provider_thread_id").text)) continue;
+    const line = Math.max(1, row.get("ordinal").number ?? 0);
+    const item = parsed(row.get("payload_json").text);
+    const time =
+      ["startedAt", "completedAt", "updatedAt"]
+        .map((key) => item.get(key).text)
+        .find((at) => at !== "") ?? "";
+    const status = item.get("status").text;
+    const say = (role: string, text: string) => {
+      if (text.trim() !== "") messages.push({ line, time, role, text });
+    };
+    const touch = (file: string, how: string) => {
+      if (file !== "" && status === "completed")
+        touches.push({ line, time, file, how });
+    };
+    switch (item.get("type").text) {
+      case "user_message": {
+        const by = item.get("createdBy").text;
+        if (item.get("idleCompaction").value !== undefined) break;
+        if (by === "user" || item.get("scheduledTaskId").value !== undefined)
+          say("you", item.get("text").text);
+        else if (by !== "agent" || item.get("creationSource").text !== "server")
+          say("lead agent", item.get("text").text);
+        break;
+      }
+      case "assistant_message":
+        say("agent", item.get("text").text);
+        break;
+      case "proposed_plan":
+        say("agent", item.get("markdown").text);
+        break;
+      case "subagent":
+        if (item.get("childThreadId").text !== "") break;
+        say("agent", item.get("prompt").text);
+        say("agent", item.get("result").text);
+        break;
+      case "user_input_request":
+        for (const q of item.get("questions").list)
+          say(
+            "agent",
+            joined("\n- ", [
+              q.get("question").text,
+              ...q
+                .get("options")
+                .list.map((o) =>
+                  joined(": ", [
+                    o.get("label").text,
+                    o.get("description").text,
+                  ]),
+                ),
+            ]),
+          );
+        for (const [, words] of item.get("questionAnswer").get("answers")
+          .fields)
+          say(
+            item.get("answeredBy").value === undefined ? "you" : "lead agent",
+            words.text ||
+              joined(
+                "\n",
+                words.list.map((w) => w.text),
+              ),
+          );
+        break;
+      case "command_execution": {
+        const command = scriptIn(item.get("input").text);
+        if (command === "" || command === "Preparing workspace") break;
+        const exit = item.get("exitCode").number;
+        const isRefused =
+          status === "failed" &&
+          item.get("toolNonExecutionKind").value !== undefined;
+        const result =
+          { cancelled: "ended", interrupted: "ended" }[status] ??
+          (status === "failed"
+            ? isRefused
+              ? "refused"
+              : "failed"
+            : status !== "completed"
+              ? "unknown"
+              : (exit ?? 0) !== 0 ||
+                  (exit === undefined &&
+                    item.get("outputIndicatesFailure").value === true)
+                ? "failed"
+                : "ok");
+        const isKnown =
+          (status === "completed" && exit !== undefined) ||
+          (result === "failed" && exit !== undefined && exit !== 0);
+        commands.push({
+          line,
+          time,
+          command,
+          result,
+          ...(isKnown ? { exit } : {}),
+          output: item.get("output").text,
+        });
+        break;
+      }
+      case "file_change": {
+        const changes = item.get("changes").list;
+        for (const c of changes.length > 0 ? changes : [item]) {
+          const what = c.get("operation").text;
+          const file = c.get(changes.length > 0 ? "path" : "fileName").text;
+          const old = changes.length > 0 ? c.get("oldPath").text : "";
+          if (old !== file) touch(old, "changed");
+          touch(
+            file,
+            what === "create" ||
+              what === "add" ||
+              (what === "move" && old !== "")
+              ? "created"
+              : what === "delete"
+                ? "deleted"
+                : "changed",
+          );
+        }
+        break;
+      }
+      case "dynamic_tool": {
+        const isReader = /^(read|read_file|view|view_image)$/i.test(
+          item.get("toolName").text,
+        );
+        const input = item.get("input");
+        const [file = item.get("viewedImagePath").text] = isReader
+          ? ["file_path", "filePath", "path", "Path", "target_file"]
+              .map((key) => input.get(key).text)
+              .filter((name) => name !== "")
+          : [];
+        touch(file, "read");
+        break;
+      }
+    }
+  }
+  return {
+    app,
+    thread: thread.id,
+    id: thread.id,
+    folder: thread.folder,
+    messages,
+    commands,
+    touches,
+  };
+}
+
+/** The command that a shell was started for, as in `/bin/bash -lc 'bun test'`, or all of the line. */
+function scriptIn(line: string): string {
+  const rest = /^(?:[^ ]*\/)?(?:bash|zsh|sh) -l?c ([^]*)$/.exec(line)?.[1];
+  if (rest === undefined) return line;
+  const part =
+    /'([^']*)'|"((?:[^"\\]|\\[^])*)"|\\([^])|([^'"\\\s;|&<>()$`]+)/gy;
+  let out = "";
+  while (part.lastIndex < rest.length) {
+    const found = part.exec(rest);
+    if (found === null) return line;
+    const [, single, double, escaped, bare] = found;
+    out +=
+      single ??
+      double?.replaceAll(/\\(["\\$`])/g, "$1") ??
+      escaped ??
+      bare ??
+      "";
+  }
+  return out;
+}
+
+/** The database of T3 Code, and which threads of it no log has. */
+function threadsOf(
+  home: string,
+  isThere: boolean,
+  read: (thread: (id: string, parent?: string) => string | undefined) => void,
+  f: (session: Session) => void,
+): void {
+  const file = path.join(home, ".t3/userdata/statev2.sqlite");
+  if (!fs.existsSync(file)) {
+    read(() => undefined);
+    return;
+  }
+  const work = (db: Database) => {
+    const threads = threadsIn(db);
+    const byId = new Map<string, string>();
+    for (const { id, agent, sessions } of threads.values()) {
+      for (const s of sessions)
+        if (s.id !== "" && !byId.has(s.id)) byId.set(s.id, id);
+      if (agent !== undefined && sessions.length === 0)
+        byId.set(`agent-${agent}`, id);
+    }
+    const known = new Set<string>();
+    read((id, parent = "") => {
+      known.add(id);
+      return byId.get(id) ?? (parent === "" ? undefined : byId.get(parent));
+    });
+    for (const thread of threads.values()) {
+      const own = thread.sessions.length === 0 ? (thread.agent ?? "") : "";
+      if (own !== "" && known.has(`agent-${own}`)) continue;
+      let top = thread;
+      for (let i = 0; i < 16; i++) {
+        const above = threads.get(top.above ?? "");
+        if (above === undefined || top.sessions.length > 0) break;
+        top = above;
+      }
+      const missing = top.sessions.filter((s) => !known.has(s.id));
+      if (own === "" && top.sessions.length > 0 && missing.length === 0)
+        continue;
+      const app =
+        own === ""
+          ? (missing.at(-1)?.app ?? top.sessions.at(-1)?.app ?? "")
+          : "claudeAgent";
+      f(
+        threadIn(db, thread, app === "" ? "t3" : appOf(app), (part) =>
+          thread.sessions.some((s) => s.part === part && known.has(s.id)),
+        ),
+      );
+    }
+  };
+  if (!isThere) {
+    copied(file, work);
+    return;
+  }
+  const db = new Database(file, { readonly: true });
+  try {
+    db.run("PRAGMA query_only = 1");
+    work(db);
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * How the second reader gets at the database of T3 Code: from a copy, or as another program that reads it where it is. The
+ * real one can have many gigabytes and is never copied.
+ */
+export type Way = "copy" | "in place";
+
 /** Calls `f` with each session in the logs of `home`, one at a time. */
-export function readEach(home: string, f: (session: Session) => void): void {
+export function readEach(
+  home: string,
+  f: (session: Session) => void,
+  way: Way = "copy",
+): void {
+  threadsOf(
+    home,
+    way === "in place",
+    (threadOf) => {
+      readLogs(home, (session, parent) => {
+        // The log of a continued session of Codex has both IDs in its name.
+        const own =
+          session.app === "codex" ? session.id.replace(/_.*/, "") : session.id;
+        f({ ...session, thread: threadOf(own, parent) });
+      });
+    },
+    f,
+  );
+}
+
+function readLogs(
+  home: string,
+  f: (session: Session, parent?: string) => void,
+): void {
   const files = (folder: string): Array<string> => {
     const root = path.join(home, folder);
     if (!fs.existsSync(root)) return [];
@@ -1251,6 +1683,7 @@ export function readEach(home: string, f: (session: Session) => void): void {
         rows(fs.readFileSync(file)),
         ids,
       ),
+      /([^/]+)\/subagents\//.exec(file)?.[1],
     );
   }
   const codexes = [
@@ -1292,12 +1725,16 @@ export function readEach(home: string, f: (session: Session) => void): void {
       const file = inside(id, "logs/transcript_full.jsonl");
       if (fs.existsSync(file))
         f(
-          antigravity(
-            id,
-            parents.get(id),
-            places.get(id) ?? "",
-            rows(fs.readFileSync(file)),
-          ),
+          {
+            ...antigravity(
+              id,
+              parents.get(id),
+              places.get(id) ?? "",
+              rows(fs.readFileSync(file)),
+            ),
+            inT3: file.startsWith(path.join(home, ".t3/")),
+          },
+          parents.get(id),
         );
     }
   }
@@ -1399,6 +1836,13 @@ export function answer(
   const out: Array<Found> = [];
   const since = q.since ?? "";
   for (const s of sessions) {
+    const from = { app: s.app, thread: s.thread, session: s.id };
+    if (
+      q.app === "t3"
+        ? s.thread === undefined && s.inT3 !== true
+        : (q.app ?? s.app) !== s.app
+    )
+      continue;
     if (
       q.project !== undefined &&
       !s.folder.toLowerCase().includes(q.project.toLowerCase())
@@ -1408,7 +1852,7 @@ export function answer(
       for (const m of s.messages)
         if (m.time >= since && q.said.every((word) => has(m.text, word)))
           out.push({
-            session: s.id,
+            ...from,
             line: m.line,
             time: m.time,
             role: m.role,
@@ -1424,7 +1868,7 @@ export function answer(
           fits ||
           (q.output === true && words.every((word) => has(output, word)))
         )
-          out.push({ session: s.id, ...c });
+          out.push({ ...from, ...c });
       }
     if (q.touched === undefined) continue;
     const file = placeOf(q.touched, q.here ?? "/");
@@ -1434,11 +1878,11 @@ export function answer(
     };
     for (const t of s.touches)
       if (t.time >= since && isFile(t.file, file, s.folder))
-        add(`${t.how} ${t.file}`, { session: s.id, ...t });
+        add(`${t.how} ${t.file}`, { ...from, ...t });
     for (const c of s.commands)
       if (c.time >= since && namedIn(c.command, file, s.folder))
         add("", {
-          session: s.id,
+          ...from,
           line: c.line,
           time: c.time,
           how: "in a command",
@@ -1462,6 +1906,8 @@ export function keyOf(f: Found): string {
   const kept = (text = "") =>
     new TextEncoder().encode(text).length > LONG ? "long" : text;
   return JSON.stringify([
+    f.app ?? "",
+    f.thread ?? "",
     f.session,
     f.line,
     f.time,

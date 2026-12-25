@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { run } from "./compare.ts";
 import { writeFiles } from "./example.ts";
-import { filesOf } from "./made-up-databases.ts";
+import { filesOf } from "./files.ts";
 import type { Kept } from "./made-up-databases.ts";
 import type { LogFile, Step, Story } from "./made-up-logs.ts";
 
@@ -37,7 +37,16 @@ export const shown = (home: string, ...args: ReadonlyArray<string>) =>
           ? Object.entries(value)
           : [],
       );
-      for (const name of ["app", "session", "line", "time", "log", "open"])
+      for (const name of [
+        "app",
+        "session",
+        "thread",
+        "line",
+        "time",
+        "log",
+        "open",
+        "link",
+      ])
         fields.delete(name);
       return Object.fromEntries(fields);
     });

@@ -71,7 +71,7 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
         let .Some(content) = past.json.field(message, "content")? else { return }
         let text = past.json.message(content)?
         by_hand(text, number, r.time, want, mut log)
-        if want.said() && !r.by_app { said(if log.subagent { .LeadAgent } else { .You }, typed(text), number, r.time, mut log) }
+        if want.said() && !r.by_app { by_person(typed(text), log.subagent, number, r.time, mut log) }
         let result = past.json.field(top, "toolUseResult")?
         past.json.each(content) { block =>
             if sort_of(block, "user", mut log)? == "tool_result" { ended(block, result, number, r.time, want, mut log)? }
@@ -86,7 +86,7 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
             if !who.is_empty() && who != "human" { return }
         }
         if past.json.field(a, "prompt")? is .Some(prompt) {
-            said(.You, typed(past.json.message(prompt)?), number, r.time, mut log)
+            by_person(typed(past.json.message(prompt)?), false, number, r.time, mut log)
         }
     } else if !r.kind.is_empty() && !past.entry.is_among(r.kind, SILENT) {
         log.strange.push(r.kind.clone())
@@ -133,6 +133,11 @@ fn by_hand(text: str, number: u64, time: str, want: past.entry.Want, mut log: pa
     }
 }
 
+/// A message to the agent. A subagent has them from another agent, and T3 Code passes on those of others, too.
+fn by_person(text: str, to_subagent: bool, number: u64, time: str, mut log: past.entry.Log) {
+    if past.t3.message(text, to_subagent) is .Some((role, own)) { said(role, own, number, time, mut log) }
+}
+
 /// The text of a tag, without white space around it.
 fn tagged(text: str, name: str) -> str { past.text.between(text, "<$name>", "</$name>").trim().clone() }
 
@@ -173,7 +178,7 @@ fn from_agent(block: std.json.Cursor, number: u64, time: str, want: past.entry.W
 }
 
 /// A question with its options, as the person saw it.
-fn asked(question: std.json.Cursor) -> str fails { std.json.Bad } {
+pub fn asked(question: std.json.Cursor) -> str fails { std.json.Bad } {
     let out = past.json.text_in(question, "question")?
     if past.json.field(question, "options")? is .Some(options) {
         past.json.each(options) { o =>

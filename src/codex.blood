@@ -126,16 +126,20 @@ fn said(role: past.entry.Role, move text: str, number: u64, time: str, mut log: 
     if !text.trim_view().is_empty() { add(.Said { role, text }, number, time, mut log) }
 }
 
+/// A message to the agent. A subagent has them from another agent, and T3 Code passes on those of others, too.
+fn by_person(text: str, number: u64, time: str, mut log: past.entry.Log) {
+    if past.t3.message(text, log.subagent) is .Some((role, own)) { said(role, own, number, time, mut log) }
+}
+
 fn event(p: std.json.Cursor, number: u64, time: str, want: past.entry.Want, mut log: past.entry.Log) fails { std.json.Bad } {
     let kind = past.json.text_in(p, "type")?
     check(kind, EVENTS, "event_msg", mut log)
-    let person: past.entry.Role = if log.subagent { .LeadAgent } else { .You }
     if kind == "item_completed" {
-        if past.json.field(p, "item")? is .Some(item) { finished(item, person, number, time, want, mut log)? }
+        if past.json.field(p, "item")? is .Some(item) { finished(item, number, time, want, mut log)? }
     } else if log.items {
         return
     } else if kind == "user_message" {
-        if want.said() { said(person, past.json.text_in(p, "message")?, number, time, mut log) }
+        if want.said() { by_person(past.json.text_in(p, "message")?, number, time, mut log) }
     } else if kind == "agent_message" {
         if want.said() { said(.Agent, past.json.text_in(p, "message")?, number, time, mut log) }
     } else if kind == "patch_apply_end" {
@@ -147,15 +151,14 @@ fn event(p: std.json.Cursor, number: u64, time: str, want: past.entry.Want, mut 
 
 /// One finished item of a newer log.
 fn finished(
-    item: std.json.Cursor, person: past.entry.Role, number: u64, time: str, want: past.entry.Want,
-    mut log: past.entry.Log,
+    item: std.json.Cursor, number: u64, time: str, want: past.entry.Want, mut log: past.entry.Log,
 ) fails { std.json.Bad } {
     let kind = past.json.text_in(item, "type")?
     check(kind, ITEMS, "item_completed", mut log)
     if kind == "UserMessage" || kind == "AgentMessage" {
         if want.said() {
             let text = match past.json.field(item, "content")? { .Some(c) => past.json.message(c)?, .None => "" }
-            said(if kind == "UserMessage" { person } else { .Agent }, text, number, time, mut log)
+            if kind == "UserMessage" { by_person(text, number, time, mut log) } else { said(.Agent, text, number, time, mut log) }
         }
     } else if kind == "Plan" {
         if want.said() { said(.Agent, past.json.text_in(item, "text")?, number, time, mut log) }

@@ -1,5 +1,6 @@
 /** Made-up logs with random content, to compare the program with the simple reader in `oracle.ts`. */
 import { databasesOf } from "./made-up-databases.ts";
+import { threadsOf } from "./made-up-threads.ts";
 import { besides, render, VERSIONS } from "./made-up-logs.ts";
 import type { LogFile, Step, Story } from "./made-up-logs.ts";
 import type { Question, Session } from "./oracle.ts";
@@ -331,8 +332,51 @@ export function randomLogs(seed: number): Array<LogFile> {
   /** The last session of Antigravity that no other one started, and the last one of OpenCode. */
   let lead: Story | undefined;
   let open: Story | undefined;
-  /** The sessions that databases know. */
+  /** The sessions that databases know, and those that ran in T3 Code. */
   const known: Array<Story> = [];
+  const threads: Array<Story> = [];
+  /** The thread that `story` ran in, as T3 Code has it. */
+  const inT3 = (story: Story): Story => {
+    const parent = threads.find((other) => other.id === story.parent);
+    // Claude Code and Antigravity have no session of their own for a subagent there.
+    const isNative =
+      story.parent !== undefined &&
+      (story.app === "claude" || story.app === "antigravity");
+    if (random() < 0.4 || (isNative && parent === undefined)) return story;
+    const lead = parent ?? (random() < 0.3 ? threads.at(-1) : undefined);
+    const last = threads.at(-1);
+    // A thread can have more than one session, also of different apps.
+    const isSame =
+      last !== undefined &&
+      !isNative &&
+      last.t3?.native !== true &&
+      random() < 0.2;
+    const thread =
+      isSame && last.t3 !== undefined
+        ? last.t3.thread
+        : `${picker(random)(["", "", "thread:subagent:", "mcp:launch:"], "")}${hex(random, 20)}`;
+    const isAgent = !isNative && story.parent === undefined && random() < 0.1;
+    const own: Story = {
+      ...story,
+      t3: {
+        thread,
+        ...(random() < 0.8 ? { title: `Thread ${hex(random, 3)}` } : {}),
+        ...(lead?.t3 === undefined || isSame ? {} : { parent: lead.t3.thread }),
+        ...(isNative || random() < 0.8 ? {} : { relation: "fork" }),
+        far: random() < 0.1,
+        native: isNative,
+        ...(random() < 0.2
+          ? { state: random() < 0.7 ? "archived" : "deleted" }
+          : {}),
+        ...(isAgent
+          ? { agent: picker(random)(["cursor", "githubCopilot"], "cursor") }
+          : {}),
+        gone: isAgent || random() < 0.5,
+      },
+    };
+    threads.push(own);
+    return own;
+  };
   const count = 4 + Math.floor(random() * 10);
   for (let i = 0; i < count; i++) {
     const kind = random();
@@ -349,7 +393,7 @@ export function randomLogs(seed: number): Array<LogFile> {
     const id = `${hex(random, 8)}-${hex(random, 4)}-4${hex(random, 3)}-8${hex(random, 3)}-${hex(random, 12)}`;
     const parent = app === "antigravity" ? (lead?.id ?? "") : last;
     const isSubagent = parent !== "" && random() < 0.2;
-    const story: Story = {
+    const made: Story = {
       app,
       version,
       id: app === "claude" && isSubagent ? hex(random, 17) : id,
@@ -368,8 +412,8 @@ export function randomLogs(seed: number): Array<LogFile> {
     };
     if (app === "opencode") {
       const isCopy = open !== undefined && random() < 0.4;
-      const { parent: _, ...rest } = story;
-      const own: Story = {
+      const { parent: _, ...rest } = made;
+      const own = inT3({
         ...rest,
         id: `ses_${hex(random, 25 + (i % 2))}`,
         written: picker(random)(["first", "inside", "apart"] as const, "apart"),
@@ -384,11 +428,15 @@ export function randomLogs(seed: number): Array<LogFile> {
             }
           : {}),
         deleted: random() < 0.15,
-      };
+      });
       open = own;
       known.push(own);
       continue;
     }
+    const story = inT3(made);
+    if (app === "antigravity" && !isSubagent) lead = story;
+    if (app === "claude" && !isSubagent) last = id;
+    if (story.t3?.gone === true) continue;
     if (app === "antigravity" && random() < 0.8) known.push(story);
     const plain = render(story);
     let lines = decoder
@@ -409,23 +457,27 @@ export function randomLogs(seed: number): Array<LogFile> {
     }
     const bytes = encoder.encode(lines.join("\n") + end);
     out.push(...besides(story));
-    if (app === "antigravity" && !isSubagent) lead = story;
     const isPacked = app === "codex" && random() < 0.4;
     out.push(
       isPacked
         ? { path: `${plain.path}.zst`, bytes: Bun.zstdCompressSync(bytes) }
         : { path: plain.path, bytes },
     );
-    if (app === "claude" && !isSubagent) {
-      last = id;
-      if (random() < 0.3) out.push(continued(plain, id, random));
-    }
+    if (app === "claude" && !isSubagent && random() < 0.3)
+      out.push(continued(plain, id, random));
   }
   const kept = {
     pageSize: picker(random)([512, 1024, 4096, 4096, 8192, 65_536], 4096),
     log: picker(random)(["none", "beside", "shared"] as const, "none"),
   };
-  return [...out, ...databasesOf(known, kept)];
+  return [
+    ...out,
+    ...databasesOf(
+      known.filter((story) => story.t3?.gone !== true),
+      kept,
+    ),
+    ...threadsOf(threads, kept),
+  ];
 }
 
 /** What Claude Code writes when someone continues a session as a new one: a copy of its lines, and then new ones. */

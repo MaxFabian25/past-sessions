@@ -6,7 +6,7 @@ import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { ANTIGRAVITY, besides, oneText, render } from "./made-up-logs.ts";
+import { ANTIGRAVITY, oneText } from "./made-up-logs.ts";
 import type { LogFile, Step, Story } from "./made-up-logs.ts";
 import { OPENCODE } from "./oracle.ts";
 
@@ -22,7 +22,7 @@ export interface Kept {
 
 type Json = Readonly<Record<string, unknown>>;
 type Values = Array<string | number | null>;
-type Put = (
+export type Put = (
   table: string,
   row: Readonly<Record<string, string | number | null>>,
 ) => void;
@@ -857,7 +857,7 @@ function putFirst(put: Put, story: Story): void {
  * The files of a database with these tables and rows. With a log, a part of the rows is only there, older frames come
  * after the last commit, and one more change isn't finished.
  */
-function database(
+export function database(
   name: string,
   tables: ReadonlyArray<string>,
   rows: (put: Put) => void,
@@ -919,19 +919,7 @@ function database(
   }
 }
 
-/** Every file that the apps would have for these sessions, below the home folder. */
-export function filesOf(
-  stories: ReadonlyArray<Story>,
-  kept: Kept = {},
-): Array<LogFile> {
-  const logs = stories.filter((story) => story.app !== "opencode");
-  return [
-    ...logs.flatMap((story) => [render(story), ...besides(story)]),
-    ...databasesOf(stories, kept),
-  ];
-}
-
-/** The databases alone: the sessions of OpenCode, and the folders of those of Antigravity. */
+/** The databases of OpenCode with its sessions, and those of Antigravity with the folders of its own. */
 export function databasesOf(
   stories: ReadonlyArray<Story>,
   kept: Kept,

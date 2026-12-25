@@ -1,7 +1,7 @@
 /**
  * Made-up agent logs in the formats of Claude Code, Codex and Antigravity. Nothing here comes from a real session: the shapes were
- * read from the apps' own files, and every word was written for these tests. `made-up-databases.ts` has OpenCode, and
- * `filesOf` there gives the files of any session.
+ * read from the apps' own files, and every word was written for these tests. `made-up-databases.ts` has OpenCode,
+ * `made-up-threads.ts` has T3 Code, and `files.ts` gives the files of any session.
  */
 import { zstdCompressSync } from "node:zlib";
 
@@ -58,7 +58,10 @@ export type Step =
   | { readonly views: string; readonly fails?: boolean }
   /** The next steps happen in this folder. */
   | { readonly goes: string }
-  /** Antigravity and OpenCode: a message to another agent, and one from another agent. The other apps leave these out here. */
+  /**
+   * Antigravity, OpenCode and T3 Code: a message to another agent, and one from another agent. The other apps leave these
+   * out here. In T3 Code the first is a task for an agent on another computer, and `receiver` is its answer.
+   */
   | { readonly sends: string; readonly receiver?: string }
   | { readonly hears: string; readonly sender: string }
   /** A line that is put in the file as it is. */
@@ -80,8 +83,28 @@ export const VERSIONS = [
 ] as const;
 export type Version = (typeof VERSIONS)[number];
 
+/** How T3 Code ran a session. */
+export interface InT3 {
+  /** The thread's ID. Sessions with the same one ran in the same thread, one after the other. */
+  readonly thread: string;
+  readonly title?: string;
+  /** The thread that this one comes from, and how. An agent there started it when `relation` is absent. */
+  readonly parent?: string;
+  readonly relation?: "fork";
+  /** An agent on another computer started it. */
+  readonly far?: boolean;
+  /** The app made this one for a subagent of its own. */
+  readonly native?: boolean;
+  readonly state?: "archived" | "deleted";
+  /** The app, as T3 Code names it, when it is none that `past` has a reader for. */
+  readonly agent?: string;
+  /** The app's own log isn't there. */
+  readonly gone?: boolean;
+}
+
 export interface Story {
   readonly app: "claude" | "codex" | "antigravity" | "opencode";
+  readonly t3?: InT3;
   /** For Codex. The newest one when it is absent. */
   readonly version?: Version;
   /** For Antigravity: where the session ran. In the app itself when it is absent. */
@@ -157,7 +180,7 @@ function refusal(
 export const oneText = (texts: string | ReadonlyArray<string>) =>
   typeof texts === "string" ? texts : texts.join("\n");
 
-const below = (...texts: ReadonlyArray<string>) =>
+export const below = (...texts: ReadonlyArray<string>) =>
   texts.filter((text) => text !== "").join("\n");
 
 function claudeLines(story: Story): Array<string> {

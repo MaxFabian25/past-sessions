@@ -1,0 +1,315 @@
+/// What `past` takes from the database of T3 Code: which threads there are, which sessions of other apps belong to them,
+/// and what was said, run and changed in one. `docs/t3-code-logs.md` lists the tables.
+namespace past.threads
+
+/// A thread, as the database lists it.
+pub struct Thread {
+    pub id: str
+    pub title: str
+    /// The thread whose agent started this one, or empty.
+    pub parent: str
+    /// An agent started it, here or on another computer.
+    pub delegated: bool
+    /// The app that runs in it made it for a subagent of its own.
+    pub native: bool
+    pub folder: str
+    /// When it last changed, as the database has it.
+    pub changed: str
+    pub sessions: Vec<Session>
+}
+
+/// A session that another app keeps for a thread.
+pub struct Session {
+    /// What the entries of the thread call it.
+    pub part: str
+    /// The ID that the app itself knows it by, or empty.
+    pub id: str
+    /// The app, as T3 Code names it, such as `claudeAgent`.
+    pub app: str
+}
+
+/// What all of these tables are called at the start.
+const TABLES: str = "orchestration_v2_projection_"
+
+/// The threads in the database at `path`, without the deleted ones.
+pub fn all(path: str, mut db: past.sqlite.Database) -> Vec<Thread> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    past.sqlite.ask(path, mut db) { d, files => try all_in(mut d, files) }?
+}
+
+fn all_in(mut d: past.sqlite.Database, files: past.sqlite.Files) -> Vec<Thread> needs { std.sys.Fs } fails { past.reader.Problem } {
+    let out: Vec<Thread> = []
+    // The app has just made it.
+    if d.tables.is_empty() { return out }
+    let roots = roots(mut d, files)?
+    let t = past.database.table(d, "${TABLES}threads", ["thread_id", "project_id", "title", "updated_at", "payload_json"])?
+    let at = past.database.places(t, ["thread_id", "project_id", "title", "updated_at", "deleted_at", "payload_json"])
+    let order: Map<str, u64> = Map.new()
+    d.walk(files, t.root, AFTER_ORIGIN) { r =>
+        if !r.text(at[4]).is_empty() { return }
+        let made = Thread { id: r.word(at[0]), title: r.word(at[2]), parent: "", delegated: false, native: false, folder: "", changed: r.word(at[3]), sessions: [] }
+        let root = roots.lookup(r.word(at[1])) ?? ""
+        let known = try made.origin(r.text(at[5]))
+        if known.is_err() && r.cut {
+            let _ = r.find(files, t.root, r.number, "")?
+            known = try made.origin(r.text(at[5]))
+        }
+        if made.folder.is_empty() { made.folder = root }
+        order.insert(made.id.clone(), out.len())
+        out.push(made)
+    }?
+    let s = past.database.table(d, "${TABLES}provider_threads", ["provider_thread_id", "thread_id", "payload_json"])?
+    let of = past.database.places(s, ["provider_thread_id", "thread_id", "payload_json"])
+    d.walk(files, s.root, AFTER_SESSION) { r =>
+        let .Some(k) = order.lookup(r.word(of[1])) else { return }
+        out[k].sessions.push(session(mut r, files, s.root, of[0], of[2], "nativeThreadRef")?)
+    }?
+    out
+}
+
+/// The field that comes after those that `Thread.origin` needs, and after those that a session needs.
+const AFTER_ORIGIN: str = "\"createdAt\":"
+const AFTER_SESSION: str = "\"nativeConversationHeadRef\":"
+const AFTER_TASK: str = "\"prompt\":"
+
+/// The folder of each project, by its ID.
+fn roots(mut d: past.sqlite.Database, files: past.sqlite.Files) -> Map<str, str> needs { std.sys.Fs } fails { past.reader.Problem } {
+    let out: Map<str, str> = Map.new()
+    let t = past.database.table(d, "projection_projects", ["project_id", "workspace_root"])?
+    let at = past.database.places(t, ["project_id", "workspace_root"])
+    d.walk(files, t.root, "") { r => out.insert(r.word(at[0]), r.word(at[1])) }?
+    out
+}
+
+/// Reads where a thread comes from. `lineage` is the last field that says so, and the text can end after it.
+fn Thread.origin(mut t: Thread, payload: [u8]) fails { std.json.Bad } {
+    let rest = std.json.Cursor.new(payload)
+    let made_by_app = false
+    while rest.next_field()? is .Some(f) {
+        if f.key_eq("worktreePath") { t.folder = past.json.text(f.value)? }
+        else if f.key_eq("creationSource") { made_by_app = past.json.text(f.value)? == "provider" }
+        // Its parent is a thread on another computer.
+        else if f.key_eq("delegatedFrom") { if f.value.kind()? == .Object { t.delegated = true } }
+        else if f.key_eq("lineage") {
+            if past.json.text_in(f.value, "relationshipToParent")? == "subagent" {
+                t.parent = past.json.text_in(f.value, "parentThreadId")?
+                t.delegated = true
+                t.native = made_by_app
+            }
+            return
+        }
+    }
+}
+
+/// The session that the row is about. `reference` is the field with the app's own ID.
+fn session(
+    mut d: past.sqlite.Database, files: past.sqlite.Files, root: u64, part: u64, payload: u64, reference: str,
+) -> Session needs { std.sys.Fs } fails { past.reader.Problem } {
+    let out = Session { part: d.word(part), id: "", app: "" }
+    let known = try out.names(d.text(payload), reference)
+    if known.is_err() && d.cut {
+        let _ = d.find(files, root, d.number, "")?
+        known = try out.names(d.text(payload), reference)
+    }
+    out
+}
+
+fn Session.names(mut s: Session, payload: [u8], reference: str) fails { std.json.Bad } {
+    let top = std.json.Cursor.new(payload)
+    s.app = past.json.text_in(top, "driver")?
+    s.id = match past.json.field(top, reference)? { .Some(from) => past.json.text_in(from, "nativeId")?, .None => "" }
+}
+
+/// Which subagent of an app each of `children` was made for, by the thread's ID.
+pub fn subagents(path: str, children: Vec<str>, mut db: past.sqlite.Database) -> Map<str, Session> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    past.sqlite.ask(path, mut db) { d, files => try subagents_in(mut d, files, children) }?
+}
+
+fn subagents_in(mut d: past.sqlite.Database, files: past.sqlite.Files, children: Vec<str>) -> Map<str, Session> needs { std.sys.Fs } fails { past.reader.Problem } {
+    let out: Map<str, Session> = Map.new()
+    let name = "${TABLES}subagents"
+    let t = past.database.table(d, name, ["child_thread_id", "payload_json"])?
+    let at = past.database.places(t, ["child_thread_id", "payload_json"])
+    let (root, _) = past.database.index(d, name, ["child_thread_id"], "")?
+    for child in children {
+        for e in d.entries(files, root, [child.clone()])? {
+            if d.find(files, t.root, e.row, AFTER_TASK)? is .Yes {
+                out.insert(child.clone(), session(mut d, files, t.root, at[0], at[1], "nativeTaskRef")?)
+            }
+        }
+    }
+    out
+}
+
+/// What a search needs from the entries of a thread, so that no more is read than that.
+pub struct Sift {
+    pub want: past.entry.Want
+    /// Every entry that counts has this in it, in lower case. Empty when that can't be said.
+    pub mark: str = ""
+    /// What a command printed counts, too.
+    pub output: bool = false
+}
+
+/// The types of entries that hold something said, something run, and something changed or read.
+const SAID: [str; 5] = ["user_message", "assistant_message", "proposed_plan", "user_input_request", "subagent"]
+const RAN: [str; 1] = ["command_execution"]
+const TOUCHED: [str; 3] = ["command_execution", "file_change", "dynamic_tool"]
+
+fn types(want: past.entry.Want) -> Vec<str> {
+    let out: Vec<str> = []
+    if want.said() { for t in SAID { out.push(t.clone()) } }
+    if want.ran() { for t in RAN { out.push(t.clone()) } }
+    if want.touched() { for t in TOUCHED { if !out.contains(t) { out.push(t.clone()) } } }
+    out
+}
+
+/// The field that comes after the one that names what ran, in the types that keep a long output.
+const AFTER_INPUT: str = "\"output\":"
+
+/// Where an entry is, and its type if the index has it.
+struct Place { row: u64, kind: str }
+
+/// The entries of one thread, as the database had them at one moment.
+struct Entries {
+    moment: u64 = 0
+    all: Vec<Place>
+    /// The first one that `read` hasn't looked at yet.
+    next: u64 = 0
+    /// The numbers of those that were looked at.
+    seen: Vec<i64>
+    /// The same, for the search in the rows of a later moment.
+    before: Set<i64>
+}
+
+/// Lines that were read in one go: where each one starts, and its number.
+struct Lines { starts: Vec<(u64, u64)>, seen: Vec<i64>, long: Vec<u64> }
+
+/// Gives `each` the entries of the thread that `file` stands for, one at a time, as lines with the data that T3 Code keeps.
+/// The number of a line is the one that T3 Code gives the entry in its thread.
+pub fn read(
+    file: past.logs.File, sift: Sift, mut room: past.reader.Room, each: ([u8], u64) -> bool from { each },
+) -> Vec<u64> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    let bytes = std.mem.replace(mut room.lines, std.bytes.Bytes.new())
+    let out = try pieces(file, sift, mut room.database, mut bytes, each)
+    // The next log uses that memory again.
+    room.lines = bytes
+    match move out { .Ok(too_long) => too_long, .Err(problem) => fail problem }
+}
+
+fn pieces(
+    file: past.logs.File, sift: Sift, mut db: past.sqlite.Database, mut bytes: std.bytes.Bytes, each: ([u8], u64) -> bool from { each },
+) -> Vec<u64> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    let too_long: Vec<u64> = []
+    let entries = Entries { all: [], seen: [], before: Set.new() }
+    while true {
+        let lines = Lines { starts: [], seen: [], long: [] }
+        let end = asked(file, sift, mut db, mut entries, mut lines, mut bytes)?
+        for number in lines.long { too_long.push(number) }
+        for k in 0..lines.starts.len() {
+            let (from, number) = lines.starts[k]
+            let to = if k + 1 < lines.starts.len() { lines.starts[k + 1].0 } else { bytes.len() }
+            if !each(bytes.view_of()[from..to], number) { return too_long }
+        }
+        for number in lines.seen { entries.seen.push(number) }
+        entries.next = end
+        if end == entries.all.len() { return too_long }
+    }
+    too_long
+}
+
+fn asked(
+    file: past.logs.File, sift: Sift, mut db: past.sqlite.Database, mut entries: Entries, mut lines: Lines, mut bytes: std.bytes.Bytes,
+) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    past.sqlite.ask(file.path, mut db) { d, files => try piece(mut d, files, file, sift, mut entries, mut lines, mut bytes) }?
+}
+
+/// Where the entries of `file` are that `sift` needs. All of them come in the order of the thread. For a search, the order
+/// doesn't matter, and that of the rows is the fastest to read.
+fn entries_of(mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.logs.File, want: past.entry.Want) -> Vec<Place> needs { std.sys.Fs } fails { past.reader.Problem } {
+    let name = "${TABLES}turn_items"
+    let out: Vec<Place> = []
+    if !(want is .All) {
+        let (root, by_type) = past.database.index(d, name, ["thread_id"], "type")?
+        if by_type {
+            for kind in types(want) { for e in d.entries(files, root, [file.id.clone(), kind.clone()])? { out.push(Place { row: e.row, kind: kind.clone() }) } }
+            out.sort_by { a, b => a.row.cmp(b.row) }
+            return out
+        }
+    }
+    let (root, ordered) = past.database.index(d, name, ["thread_id"], "ordinal")?
+    if !ordered { fail .UnknownDatabase }
+    for e in d.entries(files, root, [file.id.clone()])? { out.push(Place { row: e.row, kind: "" }) }
+    out
+}
+
+/// Writes the next entries to `bytes` and says which one comes after them. This changes nothing in `entries` that a second
+/// try would miss.
+fn piece(
+    mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.logs.File, sift: Sift, mut entries: Entries, mut lines: Lines, mut bytes: std.bytes.Bytes,
+) -> u64 needs { std.sys.Fs } fails { past.reader.Problem } {
+    bytes.clear()
+    lines.starts.clear()
+    lines.seen.clear()
+    lines.long.clear()
+    if entries.moment != d.moment {
+        entries.all = entries_of(mut d, files, file, sift.want)?
+        entries.next = 0
+        for number in entries.seen { entries.before.insert(number) }
+        entries.moment = d.moment
+    }
+    let t = past.database.table(d, "${TABLES}turn_items", ["thread_id", "provider_thread_id", "ordinal", "type", "payload_json"])?
+    let at = past.database.places(t, ["provider_thread_id", "ordinal", "type", "payload_json"])
+    let wanted = types(sift.want)
+    let k = entries.next
+    while k < entries.all.len() && bytes.len() < past.reader.STEP {
+        let row = entries.all[k].row
+        let there = d.find(files, t.root, row, if entries.all[k].kind == TASK { AFTER_TASK } else { AFTER_INPUT })?
+        k += 1
+        if there is .No { continue }
+        let number = d.whole(at[1])
+        lines.seen.push(number)
+        if entries.before.contains(number) { continue }
+        let kind = d.word(at[2])
+        if !past.entry.is_among(kind, wanted) || (!file.skip.is_empty() && file.skip.contains(d.word(at[0]))) { continue }
+        let line = std.num.max(number, 1).to_u64()
+        if there is .TooLong {
+            lines.long.push(line)
+            continue
+        }
+        if !sift.may_count(kind, d.text(at[3])) || (kind == TASK && !is_far(d.text(at[3]))) { continue }
+        if d.cut && !(d.find(files, t.root, row, "")? is .Yes) { continue }
+        let payload = d.text(at[3])
+        if !sift.mark.is_empty() && past.seek.find(payload, 0, sift.mark) == payload.len() { continue }
+        let from = bytes.len()
+        bytes.push_bytes(payload)
+        for i in from..bytes.len() { if bytes.byte(i) == '\n' { bytes.set(i, ' ') } }
+        bytes.push_byte('\n')
+        lines.starts.push((from, line))
+    }
+    k
+}
+
+/// The type of an entry about a task that the agent gave another one.
+const TASK: str = "subagent"
+
+/// Whether the other agent worked on another computer. Any other has a thread of its own here, with all that it said.
+fn is_far(start: [u8]) -> bool { std.bytes.find(start, 0, start.len(), "\"childThreadId\":null") < start.len() }
+
+/// Whether an entry can count, as far as the start of its data tells. In a command or another tool, everything that counts
+/// stands before the output.
+fn Sift.may_count(sift: Sift, kind: str, start: [u8]) -> bool {
+    if sift.mark.is_empty() || sift.output || !(kind == "command_execution" || kind == "dynamic_tool") { return true }
+    let end = before_output(start)
+    end == 0 || past.seek.find(start[0..end], 0, sift.mark) < end
+}
+
+/// Where the output of a tool begins in its data, or 0 when the start of the data doesn't tell. The input can have a field
+/// of that name, too.
+fn before_output(start: [u8]) -> u64 {
+    let had_input = false
+    let rest = std.json.Cursor.new(start)
+    while (try rest.next_field()).ok() is .Some(.Some(f)) {
+        if f.key_eq("output") { return if had_input { f.value.offset() } else { 0 } }
+        if f.key_eq("input") { had_input = true }
+    }
+    0
+}
