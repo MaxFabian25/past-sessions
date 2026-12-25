@@ -175,7 +175,8 @@ const REFUSED: str = "The user rejected permission to use this specific tool cal
 /// rule stands otherwise.
 fn refusal(error: std.json.Cursor) -> str fails { std.json.Bad } {
     let why = reason(error)?
-    if why.find(REFUSED) is .Some(at) && (at == 0 || why[0..at] == "Error: ") { return why[at + REFUSED.len()..].clone() }
+    let from = if why.starts_with("Error: ") { "Error: ".len() } else { 0 }
+    if why[from..].starts_with(REFUSED) { return why[from + REFUSED.len()..].clone() }
     let apps = why.starts_with("Permission denied: ") || why.ends_with(" needs approval, and nobody is present to give it")
     if past.json.text_in(error, "type")? == "permission.rejected" && !apps { why } else { "" }
 }

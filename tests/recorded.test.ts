@@ -7,11 +7,13 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { compare, run } from "./compare.ts";
-import { homes, last, recorded, shown, story } from "./homes.ts";
+import { bothOf, homes, last, recorded, shown, story } from "./homes.ts";
 import type { Recorded } from "./homes.ts";
 import type { Step } from "./made-up-logs.ts";
 import { Any, OPENCODE, readAll } from "./oracle.ts";
 import written from "./opencode-rows.json";
+import whole from "./takeover-1.19.6.json";
+import cleared from "./takeover-1.2.0.json";
 
 const { root, homeOf, homeWith } = homes();
 const FILE = `${OPENCODE}/opencode.db`;
@@ -30,6 +32,12 @@ const all = (title: string) => {
     ),
   );
 };
+/**
+ * The same without the word that the agent says each time that it is done. The app also wakes it when a command in the
+ * background ends, and how often and where the word comes then depends on the time.
+ */
+const work = (title: string) =>
+  all(title).filter((entry) => entry["text"] !== "Done");
 const you = (text: string) => ({ role: "you", text });
 const agent = (text: string) => ({ role: "agent", text });
 const file = (name: string, how: string) => ({ file: name, how });
@@ -135,13 +143,11 @@ const NOT_RECORDED: ReadonlyArray<string> = [
   // The app ended before the command or its input did.
   "1 bash pending",
   "2 shell running",
-  // Nobody answered.
-  "1 question error",
-  "2 question error",
-  // Pictures and thinking, which `past` leaves out.
-  "1 file",
+  // Nobody answered in version 2 itself.
+  "2 question error: executed: boolean",
+  "2 question error: time.ran: number",
+  // Thinking, which `past` leaves out.
   "1 reasoning",
-  "2 message user: files[]",
   "2 reasoning",
   // Messages between sessions.
   "2 message user: metadata.sessionOrigin.sessionID: string",
@@ -194,7 +200,7 @@ describe("rows that OpenCode wrote", () => {
   });
 
   test("a program with Bun's own functions, and one in the background", () => {
-    expect(all("Programs")).toEqual([
+    expect(work("Programs")).toEqual([
       you("Run programs"),
       file("inner.ts", "changed"),
       file("made.ts", "changed"),
@@ -208,7 +214,6 @@ describe("rows that OpenCode wrote", () => {
       file("bun.ts", "read"),
       file("bun.ts", "deleted"),
       agent("Started"),
-      agent("Done"),
     ]);
     // The other one ran a command and wrote a file, and the rows don't say so anywhere.
     expect(run(home, ["ran", "echo behind"]).exitCode).toBe(1);
@@ -220,7 +225,7 @@ describe("rows that OpenCode wrote", () => {
       result: "refused",
       output,
     });
-    expect(all("Commands")).toEqual([
+    expect(work("Commands")).toEqual([
       you("Run gamma"),
       {
         command: "echo gamma; exit 4",
@@ -252,8 +257,6 @@ describe("rows that OpenCode wrote", () => {
       },
       refused("dd if=gamma", "Permission denied: shell"),
       agent("Ran them"),
-      agent("Done"),
-      agent("Done"),
       you("Clean up"),
       you("gamma-no: keep that file"),
       refused("rm gamma.txt", "gamma-no: keep that file"),
@@ -263,7 +266,6 @@ describe("rows that OpenCode wrote", () => {
       you("Ask me"),
       agent("How big?\n- Small: one file\n- Large: all"),
       you("Small, or so"),
-      agent("Done"),
       {
         command: "echo by hand; exit 1",
         result: "failed",
@@ -365,7 +367,13 @@ describe("rows that OpenCode wrote", () => {
   });
 
   test("the made-up databases have the same forms", () => {
-    const known = formsIn(path.join(home, FILE));
+    const known = new Map<string, Set<string>>();
+    const taken = [cleared, whole].map((one) =>
+      homeWith([recorded(bothOf(one).after)]),
+    );
+    for (const recordedHome of [home, ...taken])
+      for (const [kind, places] of formsIn(path.join(recordedHome, FILE)))
+        known.set(kind, places.union(known.get(kind) ?? new Set()));
     const other = new Set<string>();
     for (const written of ["first", "inside", "apart"] as const)
       // The made-up rows take turns between the forms of several versions.

@@ -17,6 +17,14 @@ test "a patch that changes a patch" {
     assert told("*** Update File: notes.md\n@@\n$lines\n*** Add File: b.ts\n+x") == ["How.Changed notes.md", "How.Created b.ts"]
 }
 
+test "a name with more spaces before it, or with none" {
+    assert told("*** Update File:   a.ts\n*** Move to:b.ts\n*** Add File:c.ts\n+x\n*** Delete File:  d.ts") == ["How.Changed a.ts", "How.Created b.ts", "How.Created c.ts", "How.Deleted d.ts"]
+}
+
+test "a move to the same place in other words" {
+    assert told("*** Update File: a.ts\n*** Move to: ./a.ts\n*** Update File: ././b.ts\n*** Move to: b.ts\n*** Update File: c.ts\n*** Move to: ./src/c.ts") == ["How.Changed a.ts", "How.Changed ././b.ts", "How.Changed c.ts", "How.Created ./src/c.ts"]
+}
+
 test "spaces around a header, and the ends of lines from Windows" {
     assert told("  *** Add File: a.ts  \n+x\n *** Delete File: b.ts\r\n *** Update File: c.ts\r\n@@") == ["How.Created a.ts", "How.Deleted b.ts", "How.Changed c.ts"]
 }

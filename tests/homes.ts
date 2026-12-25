@@ -55,6 +55,48 @@ export interface Recorded {
   >;
 }
 
+/** What a recording of a takeover has: all rows from before, and those that are new or other after. */
+export interface Taken {
+  readonly before: Recorded;
+  readonly after: Recorded;
+}
+
+/** `rows` with each run of a letter in full, which the recording has as «x*300». */
+const inFull = (rows: Recorded["rows"]): Recorded["rows"] =>
+  Object.fromEntries(
+    Object.entries(rows).map(([table, all]) => [
+      table,
+      all.map((row) =>
+        Object.fromEntries(
+          Object.entries(row).map(([name, value]) => [
+            name,
+            typeof value === "string"
+              ? value.replaceAll(
+                  /«([a-z])\*(\d+)»/g,
+                  (_, letter: string, count: string) =>
+                    letter.repeat(Number(count)),
+                )
+              : value,
+          ]),
+        ),
+      ),
+    ]),
+  );
+
+/** All rows from before a takeover, and all from after it. */
+export function bothOf({ before, after }: Taken): Taken {
+  const old = inFull(before.rows);
+  const rows = Object.entries(inFull(after.rows)).map(([table, news]) => {
+    const ids = new Set(news.map((row) => row["id"]));
+    const kept = old[table]?.filter((row) => !ids.has(row["id"])) ?? [];
+    return [table, [...kept, ...news]] as const;
+  });
+  return {
+    before: { tables: before.tables, rows: old },
+    after: { tables: after.tables, rows: Object.fromEntries(rows) },
+  };
+}
+
 /** The bytes of a database with these rows. */
 export function recorded({ tables, rows }: Recorded): LogFile {
   const db = new Database(":memory:");
