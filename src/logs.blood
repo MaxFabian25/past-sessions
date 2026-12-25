@@ -194,11 +194,10 @@ fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { st
         let agent = last_app(all[top], logged[top])
         let as = made.lookup(t.id)
         if as is .Some(s) { agent = s.app.clone() }
-        if as is .Some(s) && s.app == CLAUDE {
-            if logs.lookup("agent-${s.id}") is .Some(some) {
-                for i in some { found.files[i].belong(t) }
-                continue
-            }
+        if t.is_inner() && agent == CLAUDE {
+            let some: Vec<u64> = match as { .Some(s) => logs.lookup("agent-${s.id}") ?? [], .None => [] }
+            for i in some { found.files[i].belong(t) }
+            if !some.is_empty() { continue }
         // The others don't say which log a subagent has, so it counts as one that is there when those above it are.
         } else if !all[top].sessions.is_empty() && logged[top].len() == all[top].sessions.len() { continue }
         let changed = (try std.time.parse_rfc3339(t.changed)).ok() ?? std.time.Timestamp { ns: 0 }

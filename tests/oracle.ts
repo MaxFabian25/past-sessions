@@ -1615,10 +1615,6 @@ function threadsOf(
         .find((t) => t !== undefined);
     });
     for (const thread of threads.values()) {
-      const own = thread.sessions.length === 0 ? thread.agent : undefined;
-      // Only Claude Code tells which log a subagent has.
-      const isExact = own?.app === "claudeAgent";
-      if (isExact && known.has(`agent-${own.id}`)) continue;
       let top = thread;
       for (let i = 0; i < 16; i++) {
         const above = threads.get(top.above ?? "");
@@ -1626,9 +1622,18 @@ function threadsOf(
         top = above;
       }
       const missing = top.sessions.filter((s) => !known.has(s.id));
-      if (!isExact && top.sessions.length > 0 && missing.length === 0) continue;
+      const isInner = thread.sessions.length === 0;
       const app =
-        own?.app ?? missing.at(-1)?.app ?? top.sessions.at(-1)?.app ?? "";
+        (isInner ? thread.agent?.app : undefined) ??
+        missing.at(-1)?.app ??
+        top.sessions.at(-1)?.app ??
+        "";
+      // Only Claude Code tells which log a subagent has.
+      const isLogged =
+        isInner && thread.above !== undefined && app === "claudeAgent"
+          ? known.has(`agent-${thread.agent?.id ?? ""}`)
+          : top.sessions.length > 0 && missing.length === 0;
+      if (isLogged) continue;
       f(
         threadIn(db, thread, app === "" ? "t3" : appOf(app), (part) =>
           thread.sessions.some((s) => s.part === part && known.has(s.id)),
