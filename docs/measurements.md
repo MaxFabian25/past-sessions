@@ -235,26 +235,38 @@ The program prints the newest 1,000 matches of a question at most, and only thos
 
 **What the comparison can't find** is a mistake that both readers share. So the made-up threads were compared with real ones: `scripts/record-threads.ts` looked at 126,832 rows on the PC and the laptop, and noted which of the made-up forms they have. Only the names and types of the fields were kept. A test names the made-up forms that no real row has. That and T3 Code's source showed three mistakes: a file that OpenCode created or deleted was shown as changed, a search for a command read each long row twice, and the tests expected the word “refused” from apps that never write it.
 
+**A review then found four more that the comparison hadn't shown,** with cases made by hand:
+
+- Messages that T3 Code took over from elsewhere were missing, or there twice.
+- A message of which Codex's log has only a pointer was missing.
+- The history that an app gets when it goes on with a thread of another one counted as yours.
+- `past show` gave your words to an agent when an agent had started the thread.
+
+Both readers now have these rules from T3 Code's source. Each rule has a case whose answer was written by hand, and the random logs have such messages, too. The numbers of this section are from after that, except for the first two rows of planted mistakes and for the times. Those were measured again and hadn't got longer.
+
 **While another program writes:** `tests/writer.ts` added and deleted pairs of messages in one thread, gave the rows of a long thread other places, moved the log into the database, and packed the database again. An answer with half a pair, or with an entry of the long thread missing or there twice, counts as wrong.
 
 | Database of T3 Code           | Time      | Answers | Wrong  |
 | ----------------------------- | --------- | ------- | ------ |
-| On Linux, three programs read | 4 minutes | 23,193  | 0      |
-| On a Mac, two programs read   | 4 minutes | 7,067   | 0      |
-| On Linux, without the check   | 2 minutes | 24,294  | 14,010 |
+| On Linux, three programs read | 4 minutes | 22,024  | 0      |
+| On a Mac, two programs read   | 4 minutes | 7,552   | 0      |
+| On Linux, without the check   | 2 minutes | 29,919  | 17,563 |
 
-| Check                                                   | Size                                | Result                                           |
-| ------------------------------------------------------- | ----------------------------------- | ------------------------------------------------ |
-| Damaged databases of T3 Code                            | 55,248 runs                         | each ended with one of the three exit statuses   |
-| Damaged databases of OpenCode                           | 55,014 runs                         | the same                                         |
-| Damaged logs                                            | 26,774 runs                         | the same                                         |
-| Damaged databases of T3 Code, with AddressSanitizer     | 25,620 runs                         | no memory error                                  |
-| Damaged databases of OpenCode, with AddressSanitizer    | 44,220 runs                         | no memory error                                  |
-| Damaged logs, with AddressSanitizer                     | 25,509 runs                         | no memory error                                  |
-| Planted mistakes                                        | all 636 places in the changed lines | 432 noticed, 99 refused by the compiler, 105 not |
-| Planted mistakes, in the last repair of OpenCode's part | all 32 places in the changed lines  | 17 noticed, 6 refused by the compiler, 9 not     |
+| Check                                                   | Size                                               | Result                                           |
+| ------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------ |
+| Damaged databases of T3 Code                            | 57,258 runs                                        | each ended with one of the three exit statuses   |
+| Damaged databases of OpenCode                           | 57,198 runs                                        | the same                                         |
+| Damaged logs                                            | 30,613 runs                                        | the same                                         |
+| Damaged databases of T3 Code, with AddressSanitizer     | 21,168 runs                                        | no memory error                                  |
+| Damaged databases of OpenCode, with AddressSanitizer    | 51,882 runs                                        | no memory error                                  |
+| Damaged logs, with AddressSanitizer                     | 18,326 runs                                        | no memory error                                  |
+| Planted mistakes                                        | all 636 places in the changed lines                | 432 noticed, 99 refused by the compiler, 105 not |
+| Planted mistakes, in the last repair of OpenCode's part | all 32 places in the changed lines                 | 17 noticed, 6 refused by the compiler, 9 not     |
+| Planted mistakes, after the review of T3 Code's part    | all 192 places in the changed lines, and 32 chosen | 178 noticed, 25 refused by the compiler, 21 not  |
 
-All of the 114 that weren't noticed were read one by one. Tests that were added since notice 19 of them. The others take another way to the same answer, move a limit by one byte or one millisecond, change only how much is read ahead or read twice, or matter only for a damaged database.
+All of the 135 that weren't noticed were read one by one. Tests that were added since notice 20 of them. The others take another way to the same answer, move a limit by one byte or one millisecond, change only how much is read ahead or read twice, or matter only for a damaged database.
+
+**Damage that no note names:** 16,687 times, some bytes of a made-up database were changed at random, and `past` and SQLite were asked for the same 70 messages. In 77 of them (0.5 %), `past` found fewer than SQLite and gave no note, or SQLite gave an error and `past` didn't. Before the review, that was so in 97 of 5,628 (1.7 %). What is left is almost always a change inside an index: [sqlite.md](sqlite.md#what-it-cant-read) says why nothing shows them.
 
 **Times:** on a runner of GitHub with 4 threads and nothing else to do, with hardly any logs and a made-up database that has a quarter of the PC's threads and entries, 3,096 MB. Each number is the median of several runs. "First" means that nothing of the database was in memory yet, and it depends on the disk: the runners differed by as much as the table says.
 

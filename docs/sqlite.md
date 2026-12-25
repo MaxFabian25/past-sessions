@@ -63,4 +63,6 @@ With step 5 taken out of the program, the second program found wrong answers wit
 - **A row of more than 16 MiB.** It gets a note, as a line of a log does.
 - **A database that leads round in circles.** In a damaged file, or in one that somebody made for it, thousands of entries can lead to the same long row. A sound database needs about six times its own size to be read for one answer. After sixteen times, `past` stops with a note that names the session, or the database when it was still looking for sessions.
 
+**Damage that nothing shows** can hide a match without a note. When an index leads to a row that isn't there, `past` says that the database is damaged. But a wrong byte in the key of an index only puts an entry in another place, and the text of a message can change into other text. Finding that takes a look at the whole database, as SQLite's `PRAGMA integrity_check` does. An ordinary question to SQLite doesn't notice it either.
+
 The list of pages in step 3 takes memory for each page in the log that isn't in the database yet. SQLite copies them after about 1,000 pages, or as soon as no other program reads an older state.
