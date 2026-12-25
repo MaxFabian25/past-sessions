@@ -16,6 +16,10 @@ pub struct Thread {
     /// When it last changed, as the database has it.
     pub changed: str
     pub sessions: Vec<Session>
+    /// Other sessions that its runs name. The app went on under a new ID after them, and `sessions` has only that one.
+    pub older: Vec<str>
+    /// The runs that an app was started for, and whether the log is there of a session that the run was in.
+    pub runs: Map<str, bool>
 }
 
 /// A session that another app keeps for a thread.
@@ -31,13 +35,13 @@ pub struct Session {
 /// What all of these tables are called at the start.
 const TABLES: str = "orchestration_v2_projection_"
 
-/// The threads in the database at `path`, without the deleted ones.
-pub fn all(path: str, mut db: past.sqlite.Database) -> Vec<Thread> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+/// The threads in the database at `path`, without the deleted ones. `logs` has the sessions that have a log.
+pub fn all(path: str, logs: Map<str, Vec<u64>>, mut db: past.sqlite.Database) -> Vec<Thread> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
     db.spent = 0
-    past.sqlite.ask(path, mut db) { d, files => try all_in(mut d, files) }?
+    past.sqlite.ask(path, mut db) { d, files => try all_in(mut d, files, logs) }?
 }
 
-fn all_in(mut d: past.sqlite.Database, files: past.sqlite.Files) -> Vec<Thread> needs { std.sys.Fs } fails { past.reader.Problem } {
+fn all_in(mut d: past.sqlite.Database, files: past.sqlite.Files, logs: Map<str, Vec<u64>>) -> Vec<Thread> needs { std.sys.Fs } fails { past.reader.Problem } {
     let out: Vec<Thread> = []
     // The app has just made it.
     if d.tables.is_empty() { return out }
@@ -47,7 +51,7 @@ fn all_in(mut d: past.sqlite.Database, files: past.sqlite.Files) -> Vec<Thread> 
     let order: Map<str, u64> = Map.new()
     d.walk(files, t.root, AFTER_ORIGIN) { r =>
         if !r.text(at[4]).is_empty() { return }
-        let made = Thread { id: r.word(at[0]), title: r.word(at[2]), parent: "", delegated: false, native: false, folder: "", changed: r.word(at[3]), sessions: [] }
+        let made = Thread { id: r.word(at[0]), title: r.word(at[2]), parent: "", delegated: false, native: false, folder: "", changed: r.word(at[3]), sessions: [], older: [], runs: Map.new() }
         let root = roots.lookup(r.word(at[1])) ?? ""
         let known = try made.origin(r.text(at[5]))
         if known.is_err() && r.cut {
@@ -64,6 +68,41 @@ fn all_in(mut d: past.sqlite.Database, files: past.sqlite.Files) -> Vec<Thread> 
         let .Some(k) = order.lookup(r.word(of[1])) else { return }
         out[k].sessions.push(session(mut r, files, s.root, of[0], of[2], "nativeThreadRef")?)
     }?
+    let a = past.database.table(d, "${TABLES}run_attempts", ["run_id", "thread_id", "provider_thread_id", "payload_json"])?
+    let in_a = past.database.places(a, ["run_id", "thread_id", "provider_thread_id", "payload_json"])
+    d.walk(files, a.root, "") { r =>
+        if order.lookup(r.word(in_a[1])) is .Some(k) { out[k].ran(r.word(in_a[0]), r.word(in_a[2]), attempt(r.text(in_a[3]))?, logs) }
+    }?
+    out
+}
+
+/// Notes in which session the app did what this run asked for. `part` is the one that the run began with.
+fn Thread.ran(mut t: Thread, run: str, part: str, move attempt: Attempt, logs: Map<str, Vec<u64>>) {
+    let now = t.sessions.find_index { s => s.part == part }
+    let id = match move attempt { .In(id) => id, .Unnamed => match now { .Some(k) => t.sessions[k].id.clone(), .None => "" }, .Nowhere => "" }
+    let has_log = logs.contains(id) || (t.runs.lookup(run) ?? false)
+    t.runs.insert(run.clone(), has_log)
+    if !id.is_empty() && !t.older.contains(id) && !t.sessions.any({ s => s.id == id }) { t.older.push(id) }
+}
+
+/// Where the app did what a run asked for: in a session, in one that T3 Code didn't note, or nowhere, because the app never
+/// started.
+enum Attempt { In(str), Unnamed, Nowhere }
+
+fn attempt(payload: [u8]) -> Attempt fails { past.reader.Problem } {
+    (try attempt_in(std.json.Cursor.new(payload))).ok() ?? fail .BadDatabase
+}
+
+fn attempt_in(top: std.json.Cursor) -> Attempt fails { std.json.Bad } {
+    let out: Attempt = .Nowhere
+    let rest = top
+    while rest.next_field()? is .Some(f) {
+        // This comes near the start.
+        if f.key_eq("nativeThreadId") {
+            let id = past.json.text(f.value)?
+            if !id.is_empty() { return .In(id) }
+        } else if f.key_eq("startedAt") && !past.json.text(f.value)?.is_empty() { out = .Unnamed }
+    }
     out
 }
 
@@ -255,6 +294,15 @@ fn asked(
 fn entries_of(mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.logs.File, sift: Sift) -> Vec<Place> needs { std.sys.Fs } fails { past.reader.Problem } {
     let name = "${TABLES}turn_items"
     let out: Vec<Place> = []
+    if !file.runs.is_empty() {
+        let (root, ordered) = past.database.index(d, name, ["run_id"], "ordinal")?
+        if !ordered { fail .UnknownDatabase }
+        let all: Vec<past.sqlite.Entry> = []
+        for run in file.runs { for e in d.entries(files, root, [run.clone()])? { all.push(e) } }
+        all.sort_by { a, b => a.order.cmp(b.order) }
+        for e in all { out.push(Place { row: e.row, kind: "" }) }
+        return out
+    }
     if !(sift.want is .All || sift.in_order) {
         let (root, by_type) = past.database.index(d, name, ["thread_id"], "type")?
         if by_type {
@@ -284,8 +332,8 @@ fn piece(
         for number in entries.seen { entries.before.insert(number) }
         entries.moment = d.moment
     }
-    let t = past.database.table(d, "${TABLES}turn_items", ["thread_id", "provider_thread_id", "ordinal", "type", "payload_json"])?
-    let at = past.database.places(t, ["provider_thread_id", "ordinal", "type", "payload_json"])
+    let t = past.database.table(d, "${TABLES}turn_items", ["thread_id", "run_id", "provider_thread_id", "ordinal", "type", "payload_json"])?
+    let at = past.database.places(t, ["provider_thread_id", "ordinal", "type", "payload_json", "run_id"])
     let wanted = types(sift.want)
     let k = entries.next
     while k < entries.all.len() && bytes.len() < past.reader.STEP {
@@ -297,7 +345,7 @@ fn piece(
         lines.seen.push(number)
         if entries.before.contains(number) { continue }
         let kind = d.word(at[2])
-        if !past.entry.is_among(kind, wanted) || (!file.skip.is_empty() && file.skip.contains(d.word(at[0]))) { continue }
+        if !past.entry.is_among(kind, wanted) || (!file.logged.is_empty() && is_logged(file, d.word(at[4]), d.word(at[0]))) { continue }
         let line = std.num.max(number, 1).to_u64()
         if there is .TooLong {
             lines.long.push(line)
@@ -315,6 +363,9 @@ fn piece(
     }
     k
 }
+
+/// Whether a log has this entry, too: that of a session in which its run was, or else of the session that it names.
+fn is_logged(file: past.logs.File, run: str, session: str) -> bool { file.logged.lookup(run) ?? file.logged.lookup(session) ?? false }
 
 /// The type of an entry about a task that the agent gave another one.
 const TASK: str = "subagent"

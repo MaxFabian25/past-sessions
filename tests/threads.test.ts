@@ -259,6 +259,91 @@ describe("a thread whose app has a log of it", () => {
   });
 });
 
+describe("a thread of which some runs have a log", () => {
+  const first = [{ you: "Fix the pool" }, { agent: "On it" }];
+  const second = [{ you: "Now test the pool" }, { agent: "It holds" }];
+  /** The app went on under another ID, as Claude Code does after a compaction in the background. */
+  const twice = (gone: boolean) =>
+    homeOf(
+      inT3(first, { gone, renamed: apart(2) }, { id: apart(1) }),
+      inT3(
+        second,
+        {},
+        { id: apart(2), start: "2026-12-02T10:00:00.000Z", title: "Other" },
+      ),
+    );
+  const threadsIn = (home: string, ...args: ReadonlyArray<string>) =>
+    run(home, [...args, "--json"])
+      .stdout.trim()
+      .split("\n")
+      .map((line) => {
+        const value: unknown = JSON.parse(line);
+        return value;
+      });
+
+  test("a session that went on under another ID keeps its thread", () => {
+    const home = twice(false);
+    expect(last(run(home, ["said", "pool"]).stdout)).toBe(
+      "2 matches in 1 of 1 session.",
+    );
+    expect(threadsIn(home, "said", "pool")).toMatchObject(
+      [apart(2), apart(1)].map((session) => ({
+        app: "claude",
+        session,
+        thread: THREAD,
+        title: "Mend the pool",
+      })),
+    );
+    expect(run(home, ["show", THREAD]).stderr).toContain("2 sessions ran in");
+  });
+
+  test("its runs come from T3 Code when their log is gone", () => {
+    const home = twice(true);
+    expect(last(run(home, ["said", "pool"]).stdout)).toBe(
+      "2 matches in 1 of 1 session.",
+    );
+    expect(threadsIn(home, "said", "pool")).toMatchObject([
+      { session: apart(2), text: "Now test the pool" },
+      { session: THREAD, text: "Fix the pool" },
+    ]);
+    const { stdout, stderr } = run(home, ["show", THREAD]);
+    expect(stdout).toContain("On it");
+    expect(stdout).not.toContain("It holds");
+    expect(stderr).toBe(
+      `past: that is what no log has. This thread also ran in 1 session that has one:\npast: ${apart(2)}\n`,
+    );
+  });
+
+  test("a run that never started counts, and its thread's log still has the rest", () => {
+    const unsent = [
+      { you: "Never mind the queue" },
+      { run: "ls queue", prints: "" },
+    ];
+    const home = homeOf(inT3(first, { unsent }));
+    expect(threadsIn(home, "said", "the")).toMatchObject([
+      { session: THREAD, text: "Never mind the queue" },
+      { session: ID, text: "Fix the pool" },
+    ]);
+    expect(threadsIn(home, "ran", "ls")).toMatchObject([{ session: THREAD }]);
+    expect(last(run(home, ["touched", "queue"]).stdout)).toBe(
+      "1 match in 1 of 1 session.",
+    );
+    expect(shown(home, THREAD)).toHaveLength(2);
+    const whole = homeOf(inT3(first, { unsent, gone: true }));
+    expect(shown(whole, THREAD)).toHaveLength(4);
+    expect(run(whole, ["show", THREAD]).stderr).toBe("");
+  });
+
+  test("a run whose session T3 Code didn't note was in the one that it has", () => {
+    const home = homeOf(inT3(first, { unnamed: true }));
+    expect(threadsIn(home, "said", "pool")).toMatchObject([{ session: ID }]);
+    expect(shown(home, THREAD)).toHaveLength(2);
+    expect(
+      shown(homeOf(inT3(first, { unnamed: true, gone: true })), THREAD),
+    ).toHaveLength(2);
+  });
+});
+
 describe("threads that agents started", () => {
   const lead = inT3(
     [{ you: "Fix the pool" }, { agent: "The pool needs more hands" }],

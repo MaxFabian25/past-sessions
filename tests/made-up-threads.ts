@@ -54,6 +54,18 @@ const TABLES = [
     )`,
   `CREATE INDEX ${name("turn_items_thread_ordinal_idx")} ON ${name("turn_items")}(thread_id, ordinal, turn_item_id)`,
   `CREATE INDEX ${name("turn_items_run_ordinal_idx")} ON ${name("turn_items")}(run_id, ordinal)`,
+  `CREATE TABLE ${name("run_attempts")} (
+      attempt_id TEXT PRIMARY KEY,
+      thread_id TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      attempt_ordinal INTEGER NOT NULL,
+      root_node_id TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      provider_thread_id TEXT NOT NULL,
+      provider_turn_id TEXT,
+      status TEXT NOT NULL,
+      payload_json TEXT NOT NULL
+    )`,
   `CREATE TABLE ${name("subagents")} (
       subagent_id TEXT PRIMARY KEY,
       thread_id TEXT NOT NULL,
@@ -401,11 +413,21 @@ export function threadsOf(
           const end = endOf(story);
           if (end > (ends.get(t3.thread) ?? "")) ends.set(t3.thread, end);
         }
+        const parts = new Set<string>();
         for (const { story, t3 } of all) {
           const run = (seen.get(t3.thread) ?? 0) + 1;
           if (run === 1) putThread(put, story, t3, ends.get(t3.thread) ?? "");
           seen.set(t3.thread, run);
-          putSession(put, story, t3, run);
+          const part = partOf(story, t3);
+          if (t3.native === true && driverOf(story, t3) !== "codex")
+            putAgent(put, story, t3, run);
+          else {
+            // What went on under another ID is still the same session for T3 Code.
+            if (!parts.has(part)) putSession(put, story, t3, part);
+            parts.add(part);
+            putAttempts(put, story, t3, run, part);
+          }
+          putEntries(put, story, t3, run);
         }
       },
       kept,
@@ -414,6 +436,12 @@ export function threadsOf(
 }
 
 const driverOf = (story: Story, t3: InT3) => t3.agent ?? DRIVERS[story.app];
+
+const partOf = (story: Story, t3: InT3) =>
+  `provider-thread:${driverOf(story, t3)}:${t3.renamed ?? story.id}`;
+
+const runOf = (t3: InT3, run: number) =>
+  `run:${t3.thread}:ordinal:${String(run)}`;
 
 const endOf = (story: Story) =>
   new Date(
@@ -472,76 +500,135 @@ function putThread(put: Put, story: Story, t3: InT3, end: string): void {
   });
 }
 
-function putSession(put: Put, story: Story, t3: InT3, run: number): void {
+/** What T3 Code notes when an app starts a subagent of its own. */
+function putAgent(put: Put, story: Story, t3: InT3, run: number): void {
   const driver = driverOf(story, t3);
-  const part = `provider-thread:${driver}:${story.id}`;
-  const isInner = t3.native === true && driver !== "codex";
   const task =
     driver === "claudeAgent"
       ? story.id.replace(/^agent-/, "")
       : `call_${story.id}`;
   const node = `node:provider:${driver}:native-item:${driver === "claudeAgent" ? "task%3A" : ""}${task}`;
-  if (isInner)
-    put(name("subagents"), {
-      subagent_id: node,
-      thread_id: t3.parent ?? "",
-      parent_node_id: "node:root",
-      provider: "mine",
-      child_thread_id: t3.thread,
+  put(name("subagents"), {
+    subagent_id: node,
+    thread_id: t3.parent ?? "",
+    parent_node_id: "node:root",
+    provider: "mine",
+    child_thread_id: t3.thread,
+    origin: "provider_native",
+    status: "completed",
+    updated_at: story.start,
+    payload_json: JSON.stringify({
+      id: node,
+      threadId: t3.parent,
       origin: "provider_native",
-      status: "completed",
-      updated_at: story.start,
-      payload_json: JSON.stringify({
-        id: node,
-        threadId: t3.parent,
-        origin: "provider_native",
+      driver,
+      providerThreadId: null,
+      childThreadId: t3.thread,
+      nativeTaskRef: {
         driver,
-        providerThreadId: null,
-        childThreadId: t3.thread,
-        nativeTaskRef: {
-          driver,
-          nativeId: task,
-          strength: "strong",
-        },
-        prompt: "deploy the pool ".repeat(run * 300),
-        result: "deploy",
-      }),
-    });
-  else
-    put(name("provider_threads"), {
-      provider_thread_id: part,
-      thread_id: t3.thread,
-      provider: "mine",
+        nativeId: task,
+        strength: "strong",
+      },
+      prompt: "deploy the pool ".repeat(run * 300),
+      result: "deploy",
+    }),
+  });
+}
+
+/** The session of an app, as T3 Code names it now. */
+function putSession(put: Put, story: Story, t3: InT3, part: string): void {
+  const driver = driverOf(story, t3);
+  put(name("provider_threads"), {
+    provider_thread_id: part,
+    thread_id: t3.thread,
+    provider: "mine",
+    status: "idle",
+    updated_at: story.start,
+    payload_json: JSON.stringify({
+      id: part,
+      driver,
+      providerInstanceId: "mine",
+      appThreadId: t3.thread,
+      ownerNodeId: null,
+      nativeThreadRef:
+        story.id === ""
+          ? null
+          : {
+              driver,
+              nativeId: t3.renamed ?? story.id,
+              strength: "strong",
+            },
+      nativeConversationHeadRef: null,
       status: "idle",
-      updated_at: story.start,
+    }),
+  });
+}
+
+/** Each start of the app for a run. */
+function putAttempts(
+  put: Put,
+  story: Story,
+  t3: InT3,
+  run: number,
+  part: string,
+): void {
+  const attempt = (id: string, ordinal: number, more: Json) => {
+    put(name("run_attempts"), {
+      attempt_id: `${id}:attempt:${String(ordinal)}`,
+      thread_id: t3.thread,
+      run_id: id,
+      attempt_ordinal: ordinal,
+      root_node_id: "node:root",
+      provider: "mine",
+      provider_thread_id: part,
+      status: "completed",
       payload_json: JSON.stringify({
-        id: part,
-        driver,
+        id: `${id}:attempt:${String(ordinal)}`,
+        ...more,
+        runId: id,
+        attemptOrdinal: ordinal,
+        rootNodeId: "node:root",
         providerInstanceId: "mine",
-        appThreadId: t3.thread,
-        ownerNodeId: null,
-        nativeThreadRef:
-          story.id === ""
-            ? null
-            : {
-                driver,
-                nativeId: t3.renamed === true ? `${story.id}-2` : story.id,
-                strength: "strong",
-              },
-        nativeConversationHeadRef: null,
-        status: "idle",
+        providerThreadId: part,
+        providerTurnId: null,
+        reason: ordinal === 1 ? "initial" : "retry",
+        status: "completed",
+        startedAt: null,
+        completedAt: null,
+        ...more,
       }),
     });
+  };
+  const id = runOf(t3, run);
+  const isNamed = t3.unnamed !== true && story.id !== "";
+  // The first try failed before the app was there.
+  const tries = story.id.length % 2 === 0 ? 2 : 1;
+  if (tries === 2) attempt(id, 1, {});
+  attempt(id, tries, {
+    ...(isNamed ? { nativeThreadId: story.id } : {}),
+    startedAt: story.start,
+  });
+  if (t3.unsent !== undefined) attempt(`${id}:unsent`, 1, {});
+}
+
+/** What was said and done in a session. */
+function putEntries(put: Put, story: Story, t3: InT3, run: number): void {
+  const driver = driverOf(story, t3);
+  const isInner = t3.native === true && driver !== "codex";
+  const part = isInner ? null : partOf(story, t3);
   let at = Date.parse(story.start);
   let ordinal = run * 1_000_000;
   const entries: Array<{
     readonly item: Item;
     readonly number: number;
     readonly time: string;
+    readonly of: string | null;
   }> = [];
-  const add = (item: Item) => {
+  const own = isInner ? null : runOf(t3, run);
+  const add = (item: Item, of = own) => {
     ordinal += 1;
-    entries.push({ item, number: ordinal, time: new Date(at).toISOString() });
+    const time = new Date(at).toISOString();
+    entries.push({ item, number: ordinal, time, of });
   };
   for (const [i, step] of story.steps.entries()) {
     const noise = NOISE[(i + story.id.length) % (NOISE.length * 2)];
@@ -550,8 +637,12 @@ function putSession(put: Put, story: Story, t3: InT3, run: number): void {
     if (item !== undefined) add(item);
     at += (story.pace ?? 20) * 1000;
   }
+  for (const step of t3.unsent ?? []) {
+    const item = itemOf(step, driver, story.folder);
+    if (item !== undefined) add(item, `${runOf(t3, run)}:unsent`);
+  }
   // The rows don't stand in the order of the thread.
-  for (const { item, number, time } of entries.length % 2 === 0
+  for (const { item, number, time, of } of entries.length % 2 === 0
     ? entries
     : entries.toReversed()) {
     const id = `item:${t3.thread}:${String(number)}`;
@@ -559,8 +650,8 @@ function putSession(put: Put, story: Story, t3: InT3, run: number): void {
     put(name("turn_items"), {
       turn_item_id: id,
       thread_id: t3.thread,
-      run_id: isInner ? null : `run:${String(run)}`,
-      provider_thread_id: isInner ? null : part,
+      run_id: of,
+      provider_thread_id: part,
       ordinal: number,
       type: item.type,
       status,
@@ -570,9 +661,9 @@ function putSession(put: Put, story: Story, t3: InT3, run: number): void {
         JSON.stringify({
           id,
           threadId: t3.thread,
-          runId: isInner ? null : `run:${String(run)}`,
+          runId: of,
           nodeId: null,
-          providerThreadId: isInner ? null : part,
+          providerThreadId: part,
           providerTurnId: null,
           nativeItemRef: null,
           parentItemId: null,

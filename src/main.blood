@@ -323,6 +323,14 @@ fn choose(files: Vec<past.logs.File>, name: Name, all: Vec<u64>, wanted: str) ne
     for k in 0..std.num.min(many, 10) { past.out.note(if name == .Id { files[all[k]].path.clone() } else { files[all[k]].id.clone() }) }
 }
 
+/// The logs of the thread that `files[k]` stands for. None when it is itself a log.
+fn beside(files: Vec<past.logs.File>, k: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if !(files[k].app is .T3) { return out }
+    for i in 0..files.len() { if i != k && files[i].names_thread() && files[i].thread == files[k].thread { out.push(i) } }
+    out
+}
+
 /// A session and the line of it that `text` names, such as `7c1e52d0:28`. The line is 0 when it names none.
 fn split(text: str) -> (str, u64) {
     let at = (try text.rfind(":")).ok() ?? return (text.clone(), 0)
@@ -365,6 +373,11 @@ fn show(of: Show) -> u8
         let outcome = past.show.session(file, card, order, mut room, mut out)?
         if outcome.skipped > 0 { past.out.note("left out ${past.out.counted(outcome.skipped, "line", "lines")} of ${file.told()} that can't be read") }
         if (of.output || of.json) && outcome.cleared > 0 { past.out.note(past.logs.Note.Cleared(outcome.cleared).told(file.told(), 0)) }
+        let others = if line == 0 { beside(found.files, all[0]) } else { [] }
+        if !others.is_empty() {
+            past.out.note("that is what no log has. This thread also ran in ${past.out.counted(others.len(), "session that has", "sessions that have")} one:")
+            for k in 0..std.num.min(others.len(), 10) { past.out.note(found.files[others[k]].id.clone()) }
+        }
         out.end(status(outcome.shown, outcome.skipped > 0))
     } catch { problem => {
         past.out.note(past.logs.Note.Unreadable(problem.message()).told(file.told(), 0))

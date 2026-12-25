@@ -26,10 +26,12 @@ pub struct File {
     pub thread: str = ""
     pub lead: str = ""
     pub delegated: bool = false
-    /// T3 Code: the app that ran in this thread, as T3 Code names it, and the sessions that have a log of their own, as the
-    /// thread's entries name them.
+    /// T3 Code: the app that ran in this thread, as T3 Code names it.
     pub agent: str = ""
-    pub skip: Vec<str> = []
+    /// T3 Code: the runs and the sessions of this thread, and whether each has a log. Empty when none has.
+    pub logged: Map<str, bool> = Map.new()
+    /// T3 Code: the runs that no log has, when all sessions of the thread have one. Nothing else of the thread counts then.
+    pub runs: Vec<str> = []
     /// OpenCode: someone deleted the session in version 2, and version 1 went on with it.
     pub deleted: bool = false
     /// When it last changed, in nanoseconds since 1970.
@@ -132,12 +134,13 @@ const UNTITLED: [str; 2] = ["New thread", "Untitled thread"]
 /// Whether the app keeps this thread inside another one.
 fn past.threads.Thread.is_inner(t: past.threads.Thread) -> bool { t.native && t.sessions.is_empty() }
 
-/// Notes that `file` belongs to `t`.
+/// Notes that `file` belongs to `t`. The log of a subagent keeps its own title.
 fn File.belong(mut file: File, t: past.threads.Thread) {
     if !file.thread.is_empty() { return }
     file.thread = t.id.clone()
     file.lead = t.parent.clone()
     file.delegated = t.delegated
+    if !t.is_inner() && !past.entry.is_among(t.title, UNTITLED) { file.title = t.title.clone() }
 }
 
 /// Adds the threads of T3 Code whose folder is `home`. T3 Code runs other apps, and most of them keep logs of their own.
@@ -146,10 +149,6 @@ fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { st
     let path = std.path.join(home, "statev2.sqlite")
     if !is_there(path) { return }
     found.address = address(home)
-    let all = try { past.threads.all(path, mut db)? } catch { problem => {
-        found.troubles.push(Trouble { path, why: problem.message() })
-        return
-    } }
     let logs: Map<str, Vec<u64>> = Map.new()
     for k in 0..found.files.len() {
         let id = found.files[k].session()
@@ -157,22 +156,14 @@ fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { st
         same.push(k)
         logs.insert(id, same)
     }
+    let all = try { past.threads.all(path, logs, mut db)? } catch { problem => {
+        found.troubles.push(Trouble { path, why: problem.message() })
+        return
+    } }
     let place: Map<str, u64> = Map.new()
     for k in 0..all.len() { place.insert(all[k].id.clone(), k) }
-    // The sessions of each thread that have a log.
-    let logged: Vec<Vec<str>> = []
-    for t in all {
-        let own: Vec<str> = []
-        for s in t.sessions {
-            let some = logs.lookup(s.id) ?? continue
-            own.push(s.part.clone())
-            for k in some {
-                found.files[k].belong(t)
-                if !past.entry.is_among(t.title, UNTITLED) { found.files[k].title = t.title.clone() }
-            }
-        }
-        logged.push(own)
-    }
+    for t in all { for s in t.sessions { for k in logs.lookup(s.id) ?? [] { found.files[k].belong(t) } } }
+    for t in all { for id in t.older { for k in logs.lookup(id) ?? [] { found.files[k].belong(t) } } }
     // A subagent of an app has a thread without a session. The thread above it that has one says where its log would be.
     let above: Vec<u64> = []
     let children: Vec<str> = []
@@ -204,23 +195,25 @@ fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { st
     for k in 0..all.len() {
         let t = all[k]
         let top = above[k]
-        let agent = last_app(all[top], logged[top])
+        let agent = last_app(all[top], logs)
+        let open = t.open_runs(logs)
         if made.lookup(t.id) is .Some(s) { agent = s.app.clone() }
         if t.is_inner() && agent == CLAUDE {
             let some: Vec<u64> = match made_for.lookup(t.id) { .Some(id) => logs.lookup("$AGENT$id") ?? [], .None => [] }
             for i in some { found.files[i].belong(t) }
             if !some.is_empty() { continue }
         // The others don't say which log a subagent has, so it counts as one that is there when those above it are.
-        } else if !all[top].sessions.is_empty() && logged[top].len() == all[top].sessions.len() { continue }
+        } else if all[top].is_whole(logs) && open.is_empty() { continue }
         let changed = (try std.time.parse_rfc3339(t.changed)).ok() ?? std.time.Timestamp { ns: 0 }
         found.files.push(File {
             app: .T3, id: t.id.clone(), parent: "", path: path.clone(), folder: t.folder.clone(), thread: t.id.clone(), lead: t.parent.clone()
-            title: if past.entry.is_among(t.title, UNTITLED) { "" } else { t.title.clone() }, delegated: t.delegated, agent, skip: logged[k].clone(), modified: changed.ns
+            title: if past.entry.is_among(t.title, UNTITLED) { "" } else { t.title.clone() }, delegated: t.delegated, agent, logged: t.logged(logs), runs: if t.is_whole(logs) { open } else { [] }, modified: changed.ns
         })
     }
     // The logs of other subagents belong to the thread of the session above them. Its own log can be gone.
     let threads: Map<str, str> = Map.new()
     for t in all { for s in t.sessions { if threads.lookup(s.id) is .None { threads.insert(s.id.clone(), t.id.clone()) } } }
+    for t in all { for id in t.older { if threads.lookup(id) is .None { threads.insert(id.clone(), t.id.clone()) } } }
     for k in 0..found.files.len() {
         if !found.files[k].thread.is_empty() { continue }
         let up = found.files[k].parent.clone()
@@ -245,10 +238,36 @@ const AGENT: str = "agent-"
 /// Whether sessions of more than one app ran in this thread.
 fn past.threads.Thread.is_mixed(t: past.threads.Thread) -> bool { t.sessions.any { s => s.app != t.sessions[0].app } }
 
+/// Whether each session of this thread has a log, as T3 Code names it now.
+fn past.threads.Thread.is_whole(t: past.threads.Thread, logs: Map<str, Vec<u64>>) -> bool {
+    !t.sessions.is_empty() && !t.sessions.any { s => !logs.contains(s.id) }
+}
+
+/// Whether something of this thread is in a log.
+fn past.threads.Thread.has_log(t: past.threads.Thread, logs: Map<str, Vec<u64>>) -> bool {
+    t.sessions.any { s => logs.contains(s.id) } || t.older.any { id => logs.contains(id) }
+}
+
+/// The runs that no log has, when a log has others.
+fn past.threads.Thread.open_runs(t: past.threads.Thread, logs: Map<str, Vec<u64>>) -> Vec<str> {
+    let out: Vec<str> = []
+    if !t.has_log(logs) { return out }
+    for run in t.runs.keys() { if !(t.runs.lookup(run) ?? true) { out.push(run.clone()) } }
+    out
+}
+
+/// The runs and the sessions of this thread, and whether each has a log. Empty when none has.
+fn past.threads.Thread.logged(t: past.threads.Thread, logs: Map<str, Vec<u64>>) -> Map<str, bool> {
+    if !t.has_log(logs) { return Map.new() }
+    let out = t.runs.clone()
+    for s in t.sessions { out.insert(s.part.clone(), logs.contains(s.id)) }
+    out
+}
+
 /// The app of the last session of `t` that has no log.
-fn last_app(t: past.threads.Thread, logged: Vec<str>) -> str {
+fn last_app(t: past.threads.Thread, logs: Map<str, Vec<u64>>) -> str {
     let out = ""
-    for s in t.sessions { if !logged.contains(s.part) || out.is_empty() { out = s.app.clone() } }
+    for s in t.sessions { if !logs.contains(s.id) || out.is_empty() { out = s.app.clone() } }
     out
 }
 

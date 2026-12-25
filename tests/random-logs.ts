@@ -358,8 +358,13 @@ export function randomLogs(seed: number): Array<LogFile> {
         ? last.t3.thread
         : `${picker(random)(["", "", "thread:subagent:", "mcp:launch:"], "")}${hex(random, 20)}`;
     const isAgent = !isNative && story.parent === undefined && random() < 0.1;
+    // The app can have gone on with the last session under another ID.
+    const isNext = isSame && last.app === story.app && story.app !== "opencode";
     const own: Story = {
       ...story,
+      ...(isNext && last.t3?.renamed !== undefined
+        ? { id: last.t3.renamed }
+        : {}),
       t3: {
         thread,
         ...(random() < 0.8 ? { title: `Thread ${hex(random, 3)}` } : {}),
@@ -378,6 +383,13 @@ export function randomLogs(seed: number): Array<LogFile> {
           ? { agent: picker(random)(["cursor", "githubCopilot"], "cursor") }
           : {}),
         gone: isAgent || random() < 0.5,
+        ...(isNative || random() < 0.85
+          ? {}
+          : { renamed: story.id.replace(/^.{4}/, () => hex(random, 4)) }),
+        ...(isNative || random() < 0.85
+          ? {}
+          : { unsent: steps(random, story.folder).slice(0, 6) }),
+        unnamed: random() < 0.15,
       },
     };
     threads.push(own);
@@ -445,7 +457,7 @@ export function randomLogs(seed: number): Array<LogFile> {
     }
     const story = inT3(made);
     if (app === "antigravity" && !isSubagent) lead = story;
-    if (app === "claude" && !isSubagent) last = id;
+    if (app === "claude" && !isSubagent) last = story.id;
     if (story.t3?.gone === true) continue;
     if (app === "antigravity" && random() < 0.8) known.push(story);
     const plain = render(story);

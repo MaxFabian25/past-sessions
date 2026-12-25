@@ -1614,6 +1614,8 @@ export interface Thread {
     readonly id: string;
     readonly app: string;
   }>;
+  /** For each run the sessions that it was in. None when the app never started. */
+  readonly runs: ReadonlyMap<string, ReadonlyArray<string>>;
 }
 
 const appOf = (driver: string) =>
@@ -1631,6 +1633,14 @@ function threadsIn(db: Database): Map<string, Thread> {
     select(
       db,
       `SELECT thread_id, provider_thread_id, payload_json FROM ${T3}provider_threads ORDER BY rowid`,
+    ),
+    (row) => row.get("thread_id").text,
+  );
+  /** Each start of an app for a run. The ID of the session has been in the data since November 2026. */
+  const attempts = Map.groupBy(
+    select(
+      db,
+      `SELECT thread_id, run_id, provider_thread_id, payload_json FROM ${T3}run_attempts ORDER BY rowid`,
     ),
     (row) => row.get("thread_id").text,
   );
@@ -1660,21 +1670,36 @@ function threadsIn(db: Database): Map<string, Thread> {
       const isNative =
         from.get("relationshipToParent").text === "subagent" &&
         about.get("creationSource").text === "provider";
+      const own = (sessions.get(id) ?? []).map((s) => ({
+        part: s.get("provider_thread_id").text,
+        id: json(s).get("nativeThreadRef").get("nativeId").text,
+        app: json(s).get("driver").text,
+      }));
+      const runs = new Map<string, Array<string>>();
+      for (const attempt of attempts.get(id) ?? []) {
+        const data = json(attempt);
+        const part = attempt.get("provider_thread_id").text;
+        const session =
+          data.get("nativeThreadId").text ||
+          (data.get("startedAt").text === ""
+            ? ""
+            : (own.find((s) => s.part === part)?.id ?? ""));
+        const run = attempt.get("run_id").text;
+        const before = runs.get(run) ?? [];
+        runs.set(run, session === "" ? before : [...before, session]);
+      }
       return [
         id,
         {
           id,
+          runs,
           changed: row.get("updated_at").text,
           folder:
             about.get("worktreePath").text ||
             (roots.get(row.get("project_id").text) ?? ""),
           above: isNative ? from.get("parentThreadId").text : undefined,
           agent: agents.get(id),
-          sessions: (sessions.get(id) ?? []).map((s) => ({
-            part: s.get("provider_thread_id").text,
-            id: json(s).get("nativeThreadRef").get("nativeId").text,
-            app: json(s).get("driver").text,
-          })),
+          sessions: own,
         },
       ];
     }),
@@ -1686,18 +1711,19 @@ function threadIn(
   db: Database,
   thread: Thread,
   app: string,
-  isLogged: (part: string) => boolean,
+  isLogged: (part: string, run: string) => boolean,
 ): Session {
   const messages: Array<Message> = [];
   const commands: Array<Command> = [];
   const touches: Array<Touch> = [];
   const all = select(
     db,
-    `SELECT provider_thread_id, ordinal, payload_json FROM ${T3}turn_items WHERE thread_id = ? AND type NOT IN ('reasoning', 'checkpoint') ORDER BY ordinal`,
+    `SELECT provider_thread_id, run_id, ordinal, payload_json FROM ${T3}turn_items WHERE thread_id = ? AND type NOT IN ('reasoning', 'checkpoint') ORDER BY ordinal`,
     thread.id,
   );
   for (const row of all) {
-    if (isLogged(row.get("provider_thread_id").text)) continue;
+    if (isLogged(row.get("provider_thread_id").text, row.get("run_id").text))
+      continue;
     const line = Math.max(1, row.get("ordinal").number ?? 0);
     const item = parsed(row.get("payload_json").text);
     const time =
@@ -1884,6 +1910,10 @@ function threadsOf(
       if (agent?.app === "claudeAgent" && sessions.length === 0)
         byId.set(`agent-${agent.id}`, id);
     }
+    // The app can have gone on under another ID, and only the runs have the old one.
+    for (const { id, runs } of threads.values())
+      for (const session of [...runs.values()].flat())
+        if (!byId.has(session)) byId.set(session, id);
     const known = new Set<string>();
     read((id, above) => {
       known.add(id);
@@ -1910,11 +1940,22 @@ function threadsOf(
         isInner && thread.above !== undefined && app === "claudeAgent"
           ? known.has(`agent-${thread.agent?.id ?? ""}`)
           : top.sessions.length > 0 && missing.length === 0;
-      if (isLogged || !wanted(thread)) continue;
+      const hasLog = (run: ReadonlyArray<string>) =>
+        run.some((id) => known.has(id));
+      const all = [...thread.runs.values()];
+      const isInLogs =
+        thread.sessions.some((s) => known.has(s.id)) || all.some(hasLog);
+      // In a thread that has logs, some runs can still be in none.
+      const isOpen = isInLogs && !all.every(hasLog);
+      if ((isLogged && !isOpen) || !wanted(thread)) continue;
       f(
-        threadIn(db, thread, app === "" ? "t3" : appOf(app), (part) =>
-          thread.sessions.some((s) => s.part === part && known.has(s.id)),
-        ),
+        threadIn(db, thread, app === "" ? "t3" : appOf(app), (part, id) => {
+          const run = thread.runs.get(id);
+          return run === undefined
+            ? isLogged ||
+                thread.sessions.some((s) => s.part === part && known.has(s.id))
+            : hasLog(run);
+        }),
       );
     }
   };

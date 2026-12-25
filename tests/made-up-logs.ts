@@ -101,8 +101,12 @@ export interface InT3 {
   readonly agent?: string;
   /** The app's own log isn't there. */
   readonly gone?: boolean;
-  /** The app went on under another ID, and T3 Code has only that one. */
-  readonly renamed?: boolean;
+  /** The app went on under this ID. T3 Code then has the old one only with the runs. */
+  readonly renamed?: string;
+  /** A run after this session's that the app never started for. Only T3 Code has that. */
+  readonly unsent?: ReadonlyArray<Step>;
+  /** T3 Code didn't note in which session the run was. */
+  readonly unnamed?: boolean;
 }
 
 export interface Story {
