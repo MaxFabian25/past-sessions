@@ -147,6 +147,8 @@ pub struct Sift {
     pub mark: str = ""
     /// What a command printed counts, too.
     pub output: bool = false
+    /// The entries come in the order of the thread. Without a search they always do.
+    pub in_order: bool = false
 }
 
 /// The types of entries that hold something said, something run, and something changed or read.
@@ -222,15 +224,15 @@ fn asked(
     past.sqlite.ask(file.path, mut db) { d, files => try piece(mut d, files, file, sift, mut entries, mut lines, mut bytes) }?
 }
 
-/// Where the entries of `file` are that `sift` needs. All of them come in the order of the thread. For a search, the order
-/// doesn't matter, and that of the rows is the fastest to read.
-fn entries_of(mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.logs.File, want: past.entry.Want) -> Vec<Place> needs { std.sys.Fs } fails { past.reader.Problem } {
+/// Where the entries of `file` are that `sift` needs. When the order doesn't matter, that of the rows is the fastest to
+/// read.
+fn entries_of(mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.logs.File, sift: Sift) -> Vec<Place> needs { std.sys.Fs } fails { past.reader.Problem } {
     let name = "${TABLES}turn_items"
     let out: Vec<Place> = []
-    if !(want is .All) {
+    if !(sift.want is .All || sift.in_order) {
         let (root, by_type) = past.database.index(d, name, ["thread_id"], "type")?
         if by_type {
-            for kind in types(want) { for e in d.entries(files, root, [file.id.clone(), kind.clone()])? { out.push(Place { row: e.row, kind: kind.clone() }) } }
+            for kind in types(sift.want) { for e in d.entries(files, root, [file.id.clone(), kind.clone()])? { out.push(Place { row: e.row, kind: kind.clone() }) } }
             out.sort_by { a, b => a.row.cmp(b.row) }
             return out
         }
@@ -251,7 +253,7 @@ fn piece(
     lines.seen.clear()
     lines.long.clear()
     if entries.moment != d.moment {
-        entries.all = entries_of(mut d, files, file, sift.want)?
+        entries.all = entries_of(mut d, files, file, sift)?
         entries.next = 0
         for number in entries.seen { entries.before.insert(number) }
         entries.moment = d.moment

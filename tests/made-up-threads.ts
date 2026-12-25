@@ -98,6 +98,13 @@ const DRIVERS = {
   opencode: "opencode",
 };
 
+/** What the apps call the path of a file that the agent reads. */
+const PATHS: Readonly<Record<string, string>> = {
+  antigravity: "Path",
+  opencode: "path",
+  cursor: "filePath",
+};
+
 /** An entry without what all of them have. */
 interface Item {
   readonly type: string;
@@ -337,12 +344,7 @@ function itemOf(step: Step, driver: string, folder: string): Item | undefined {
       step.reads.length % 3 === 0 && step.reads.startsWith(`${folder}/`)
         ? step.reads.slice(folder.length + 1)
         : step.reads;
-    const input =
-      driver === "antigravity"
-        ? { Path: file, path: file }
-        : driver === "opencode"
-          ? { path: file }
-          : { output: "none", file_path: file };
+    const input = { [PATHS[driver] ?? "file_path"]: file, output: "none" };
     return {
       type: "dynamic_tool",
       more: {

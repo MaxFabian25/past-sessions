@@ -479,7 +479,7 @@ fn least_shown(file: File) -> u64 {
         .Claude if !file.parent.is_empty() => 14,
         .OpenCode => 12,
         // The first words are the same in many IDs, such as `thread:delegated-task:`.
-        .T3 => ((try file.id.rfind(":")).ok() ?? 0) + 9,
+        .T3 => match (try file.id.rfind(":")).ok() { .Some(at) => at + 9, .None => 8 },
         _ => 8,
     }
 }
@@ -543,7 +543,7 @@ pub fn about(file: File, names: Map<str, str>, mut room: past.reader.Room) -> Ab
     let first = ""
     let title = Title {}
     let seen: u64 = 0
-    let read = try file.read(past.threads.Sift { want: .Said }, mut room) { bytes, line =>
+    let read = try file.read(past.threads.Sift { want: .Said, in_order: true }, mut room) { bytes, line =>
         let at: u64 = 0
         let number = line
         while at < bytes.len() {

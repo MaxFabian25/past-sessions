@@ -3,10 +3,11 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import * as path from "node:path";
 import { run } from "./compare.ts";
+import { filesOf } from "./files.ts";
 import { homes, ID, last, shown, story } from "./homes.ts";
 import type { InT3, Step, Story } from "./made-up-logs.ts";
 
-const { homeOf } = homes();
+const { homeOf, homeWith } = homes();
 
 const W = "/home/ada/web";
 const THREAD = "4a5c2f0e-1b7d-4c1e-9a63-2f1d0c9b8e77";
@@ -194,7 +195,9 @@ describe("a thread whose app has a log of it", () => {
         "",
       ]);
       expect(said.stdout).toContain(" in T3 Code · Mend the pool\n");
-      expect(said.stdout).toContain(`in T3 Code: ${LINK}${THREAD}\n`);
+      // No command opens a session of Antigravity's app.
+      const words = app === "antigravity" ? "open again" : "in T3 Code";
+      expect(said.stdout).toContain(`${words}: ${LINK}${THREAD}\n`);
       expect(last(run(home, ["ran", "bun"]).stdout)).toBe(
         "1 match in 1 of 1 session.",
       );
@@ -306,11 +309,8 @@ describe("threads that agents started", () => {
     expect(run(home, ["show", "thread:delegated-task:zz"]).stderr).toBe(
       "past: 'thread:delegated-task:zz' isn't a SESSION:LINE, such as 7c1e52d0:28\n",
     );
-    expect(run(home, ["show", "thread:delegated-task:7"]).stderr).toBe(
-      "past: no session starts with 'thread:delegated-task'\n".replace(
-        "'thread:delegated-task'",
-        "'thread:delegated-task'",
-      ),
+    expect(run(home, ["show", "thread:other:7"]).stderr).toBe(
+      "past: no session starts with 'thread:other'\n",
     );
   });
 
@@ -407,9 +407,14 @@ describe("which threads", () => {
 
   test("deleted ones are left out, and their logs aren't", () => {
     const gone = inT3([{ you: "the pool" }], { gone: true, state: "deleted" });
-    expect(last(run(homeOf(gone), ["said", "pool"]).stdout)).toBe(
-      "No match in 0 sessions.",
-    );
+    expect(
+      last(
+        run(homeOf(gone, story([{ you: "Hello" }], { id: apart(2) })), [
+          "said",
+          "pool",
+        ]).stdout,
+      ),
+    ).toBe("No match in 1 session.");
     const kept = inT3([{ you: "the pool" }], { state: "deleted" });
     const { stdout } = run(homeOf(kept), ["said", "pool"]);
     expect(last(stdout)).toBe("1 match in 1 of 1 session.");
@@ -435,7 +440,7 @@ describe("which threads", () => {
     );
     expect(
       last(run(home, ["said", "pool", "--project", "ada/web"]).stdout),
-    ).toBe("1 match in 1 of 2 sessions.");
+    ).toBe("1 match in 1 of 1 session.");
     expect(last(run(home, ["said", "pool", "--project", "trees"]).stdout)).toBe(
       "1 match in 1 of 2 sessions.",
     );
@@ -505,15 +510,11 @@ describe("the database", () => {
     expect(stderr).toContain("statev2.sqlite: ");
   });
 
-  test("one without the threads of version 2 yet is no trouble", () => {
-    const home = homeOf(inT3([{ you: "the pool" }]));
-    change(
-      home,
-      `DROP TABLE ${P}threads`,
-      `DROP TABLE ${P}provider_threads`,
-      `DROP TABLE ${P}turn_items`,
-      `DROP TABLE ${P}subagents`,
-    );
+  test("one that is still empty is no trouble", () => {
+    const home = homeWith([
+      { path: ".t3/userdata/statev2.sqlite", bytes: new Uint8Array() },
+      ...filesOf([story([{ you: "the pool" }])]),
+    ]);
     const { stdout, stderr } = run(home, ["said", "pool"]);
     expect([last(stdout), stderr]).toEqual(["1 match in 1 of 1 session.", ""]);
   });
