@@ -1214,10 +1214,16 @@ describe("the databases that apps write to", () => {
     expect([...codes].every((c) => c === 0 || c === 1 || c === 2)).toBe(true);
   }, 60_000);
 
-  test.each(["first", "inside"] as const)(
+  test.each(["first", "inside", "late"] as const)(
     "a long session that grows while it is read has each message once: %s",
     async (written) => {
-      const home = homeOf(own([{ you: "0 pool" }], { id: "ses_1", written }));
+      // The last kind is a session that version 2 took over and that version 1 went on with.
+      const home = homeOf(
+        own([{ you: "0 pool" }], {
+          id: "ses_1",
+          ...(written === "late" ? { late: [] } : { written }),
+        }),
+      );
       const db = new Database(path.join(home, FILE));
       db.run("PRAGMA journal_mode = WAL");
       const day = Date.parse("2026-12-03T10:00:00.000Z");
@@ -1270,7 +1276,7 @@ describe("the databases that apps write to", () => {
         const numbers = lines.map(([, text]) => text).toSorted((a, b) => a - b);
         expect(numbers).toEqual(numbers.map((_, i) => i));
         // The made-up session of version 1 has a summary as its second message.
-        const more = written === "first" ? 2 : 1;
+        const more = written === "inside" ? 1 : 2;
         expect(
           lines.every(
             ([line, text]) => line === text + (text === 0 ? 1 : more),
