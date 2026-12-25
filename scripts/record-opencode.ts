@@ -353,7 +353,18 @@ const old = (call: Call, web: string) =>
     yield* call("POST", `/question/${open.get("id").text}/reply`, {
       answers: [["Small", "or so"]],
     });
-    yield* Effect.sleep("2 seconds");
+    yield* until(
+      Effect.map(
+        call("GET", `/session/${other}/message`),
+        (all) =>
+          all.list.find((message) =>
+            message
+              .get("parts")
+              .list.some((part) => part.get("text").text === "Done"),
+          ) ?? new Any(undefined),
+      ),
+    );
+    yield* Effect.sleep("1 second");
     return id;
   });
 
