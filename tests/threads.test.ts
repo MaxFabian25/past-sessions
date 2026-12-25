@@ -415,6 +415,11 @@ describe("a thread of which some runs have a log", () => {
             home,
             `UPDATE ${P}${table} SET run_id = '${name}' WHERE run_id LIKE '%:${String(n + 1)}'`,
           );
+      // The attempts can be in any order, too.
+      change(
+        home,
+        `UPDATE ${P}run_attempts SET rowid = rowid + 100 WHERE run_id = '${names[0] ?? ""}'`,
+      );
       expect(
         shown(home, THREAD).map(({ text }) => String(text).slice(0, 3)),
       ).toEqual(["1.1", "1.2", "1.3", "2.1", "2.2", "2.3"]);
@@ -976,14 +981,15 @@ describe("a message from the agent of another thread, to one in Codex", () => {
   );
 
   test("far down in a long log", () => {
-    // `past` reads about 256 KB at a time.
-    const long = [1, 2, 3, 4].map((n) => ({
-      agent: `${String(n)} ${"y".repeat(150_000)}`,
-    }));
-    const home = homeOf(inT3([...long, ...steps], {}, { app: "codex" }));
-    expect(saidIn(home, "nine metres")).toEqual([
-      { role: "lead agent", text: TEXT, session: ID, thread: THREAD },
-    ]);
+    // `past` reads about 256 KB at a time. With some of these lengths, the last part is much shorter than those before.
+    const some = { agent: "y".repeat(16_000) };
+    for (const more of [0, 1, 2, 3, 4, 5, 6, 7]) {
+      const long = Array.from({ length: 32 + more }, () => some);
+      const home = homeOf(inT3([...long, ...steps], {}, { app: "codex" }));
+      expect(saidIn(home, "nine metres")).toEqual([
+        { role: "lead agent", text: TEXT, session: ID, thread: THREAD },
+      ]);
+    }
   });
 
   test("without the log, and in the log of an app that gets the text", () => {

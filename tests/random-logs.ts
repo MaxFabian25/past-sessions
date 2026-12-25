@@ -384,7 +384,10 @@ export function randomLogs(seed: number): Array<LogFile> {
   const claudes: Array<string> = [];
   /** The thread that `story` ran in, as T3 Code has it. */
   const inT3 = (story: Story): Story => {
-    const parent = threads.find((other) => other.id === story.parent);
+    // An app that never ran in a thread started nothing there.
+    const parent = threads.find(
+      (other) => other.id === story.parent && other.t3?.idle !== true,
+    );
     // Claude Code and Antigravity have no session of their own for a subagent there.
     const isNative =
       story.parent !== undefined &&
