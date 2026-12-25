@@ -410,8 +410,15 @@ describe("OpenCode", () => {
       call("shell", { command: "bun d" }, { status: "interrupted" }),
       call("read", { path: `${W}/a.ts` }),
       call("write", { path: `${W}/b.ts` }),
-      call("Bun", { method: "unlink", path: `${W}/c.ts` }),
-      call("Bun", { method: "file", path: `${W}/d.ts` }),
+      call("edit", { path: "./b.ts" }),
+      call("write", { path: "/tmp/z.ts" }),
+      // Nothing says what this one did.
+      call("write", { path: `${W}/same.ts` }),
+      // The app shortened this patch.
+      call("patch", {
+        patchText:
+          "*** Begin Patch\n*** Update File: f.ts\n*** Move to: g.ts\n@@\n… [900 more chars]",
+      }),
       call("read", { path: `${W}/e.ts` }, { status: "error" }),
     ];
     const home = homeOf(
@@ -425,7 +432,17 @@ describe("OpenCode", () => {
               state: {
                 status: "completed",
                 input: { code: "secret plan" },
-                metadata: { toolCalls },
+                metadata: {
+                  toolCalls,
+                  files: [
+                    { file: "b.ts", status: "added" },
+                    { file: "b.ts", status: "modified" },
+                    { file: "/tmp/z.ts", status: "modified" },
+                    { file: "g.ts", status: "modified" },
+                    { file: "h.ts", status: "deleted" },
+                    { file: "c.ts", status: "deleted" },
+                  ],
+                },
               },
             },
           ],
@@ -440,7 +457,13 @@ describe("OpenCode", () => {
         { command: "bun d", result: "ended" },
         { file: `${W}/a.ts`, how: "read" },
         { file: `${W}/b.ts`, how: "created" },
-        { file: `${W}/c.ts`, how: "deleted" },
+        { file: "./b.ts", how: "changed" },
+        { file: "/tmp/z.ts", how: "changed" },
+        { file: `${W}/same.ts`, how: "changed" },
+        { file: "f.ts", how: "changed" },
+        { file: "g.ts", how: "created" },
+        { file: "h.ts", how: "deleted" },
+        { file: "c.ts", how: "deleted" },
       ].map((entry) => ({ project: W, title: "Pool", ...entry })),
     );
     expect(run(home, ["ran", "secret plan"]).exitCode).toBe(1);

@@ -209,25 +209,19 @@ function secondRows(story: Story): Array<Row> {
     }
     open?.parts.push(value);
   };
-  /** A call of a tool. Every fifth one that a program can make comes from a program. */
-  const tool = (at: number, name: string, state: Json, isDirect = false) => {
+  /**
+   * A program that the agent wrote. Newer versions list what all its calls did to files, and no call says that itself.
+   */
+  const program = (
+    at: number,
+    call: Json,
+    listed: ReadonlyArray<Json>,
+    isOld = false,
+  ) => {
     calls += 1;
-    const time = { created: at, ran: at + 100, completed: at + 900 };
-    const id = `call_${String(calls)}`;
-    if (calls % 5 !== 0 || isDirect || state["status"] !== "completed") {
-      part(at, { type: "tool", id, name, executed: false, state, time });
-      return;
-    }
-    const { input, metadata } = state;
-    const inner = {
-      tool: name,
-      status: "completed",
-      input,
-      ...(calls % 2 === 0 ? {} : { metadata }),
-    };
     part(at, {
       type: "tool",
-      id,
+      id: `call_${String(calls)}`,
       name: "execute",
       executed: false,
       state: {
@@ -235,11 +229,41 @@ function secondRows(story: Story): Array<Row> {
         input: { code: "await tools.run('deploy the pool')" },
         content: texts("deploy pool"),
         metadata: {
-          toolCalls: [{ tool: "search", status: "error" }, inner],
+          toolCalls: [
+            { tool: "search", status: "error" },
+            {
+              status: "completed",
+              ...call,
+              ...(isOld ? {} : { metadata: { truncated: false } }),
+            },
+          ],
           truncated: false,
+          ...(isOld || listed.length === 0 ? {} : { files: listed }),
         },
       },
-      time,
+      time: { created: at, ran: at + 100, completed: at + 900 },
+    });
+  };
+  /** A call of a tool. Every fifth one that a program can make comes from a program. */
+  const tool = (
+    at: number,
+    name: string,
+    state: Json,
+    isDirect = false,
+    listed: ReadonlyArray<Json> = [],
+  ) => {
+    if (calls % 5 === 4 && !isDirect && state["status"] === "completed") {
+      program(at, { tool: name, input: state["input"] }, listed, calls % 2 > 0);
+      return;
+    }
+    calls += 1;
+    part(at, {
+      type: "tool",
+      id: `call_${String(calls)}`,
+      name,
+      executed: false,
+      state,
+      time: { created: at, ran: at + 100, completed: at + 900 },
     });
   };
   const done = (
@@ -253,7 +277,9 @@ function secondRows(story: Story): Array<Row> {
     metadata: { truncated: false, ...metadata },
   });
   const file = (name: string, status: string) => ({
-    file: name,
+    file: name.startsWith(`${story.folder}/`)
+      ? name.slice(story.folder.length + 1)
+      : name,
     patch: "@@ -1 +1 @@\n-deploy\n+pool\n",
     status,
     additions: 1,
@@ -269,14 +295,15 @@ function secondRows(story: Story): Array<Row> {
         noted === undefined ? {} : { files: [noted] },
         "Success. Updated the following files:\nM a",
       ),
-      true,
+      false,
+      noted === undefined ? [] : [noted],
     );
   };
   /** The messages about commands that went on in the background. They come a little later. */
   const ends: Array<(at: number) => void> = [];
   const runs = (at: number, step: Shell) => {
     const { run, exit, refused } = step;
-    const input = { command: run, description: "Run it" };
+    const input = { command: run };
     const prints = [step.prints, step.complains ?? ""]
       .filter((text) => text !== "")
       .join("\n");
@@ -477,11 +504,10 @@ function secondRows(story: Story): Array<Row> {
       put(at, "location-switched", { location: { directory: step.goes } });
     else if ("deletes" in step) {
       if (calls % 2 === 0)
-        tool(
-          at,
-          "Bun",
-          done({ method: "unlink", path: step.deletes }, {}, "a"),
-        );
+        // `Bun.file(…).unlink()`: the app notes the file as read, and the deletion in the list only.
+        program(at, { tool: "read", input: { path: step.deletes } }, [
+          file(step.deletes, "deleted"),
+        ]);
       else
         patched(
           at,
@@ -505,12 +531,14 @@ function secondRows(story: Story): Array<Row> {
           at,
           "edit",
           done(input, { files: [file(step.edits, "modified")] }, "Edited"),
+          false,
+          [file(step.edits, "modified")],
         );
       if (step.renamed !== undefined)
         patched(
           at,
           `*** Update File: ${step.edits}\n*** Move to: ${step.renamed}\n@@\n-a\n+b`,
-          // A call inside a program can lack the list of files, and then the patch itself has to do.
+          // Without a list of the files, the patch itself has to do.
           calls % 2 === 0 ? undefined : file(step.renamed, "modified"),
         );
     } else if ("writes" in step) {
@@ -530,7 +558,8 @@ function secondRows(story: Story): Array<Row> {
               { files: [file(step.writes, replaces ? "modified" : "added")] },
               "Saved",
             ),
-        true,
+        false,
+        [file(step.writes, replaces ? "modified" : "added")],
       );
     } else if ("reads" in step)
       tool(at, "read", done({ path: step.reads }, {}, step.prints ?? "1: a"));

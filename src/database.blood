@@ -279,7 +279,11 @@ fn piece(
             lines.truncate(from)
             long.push(k + 1)
         }
-        for at in from..lines.len() { if lines.byte(at) == '\n' { lines.set(at, ' ') } }
+        let at = lines.view_of().find_byte(from, lines.len(), '\n')
+        while at < lines.len() {
+            lines.set(at, ' ')
+            at = lines.view_of().find_byte(at, lines.len(), '\n')
+        }
         lines.push_byte('\n')
         k += 1
     }

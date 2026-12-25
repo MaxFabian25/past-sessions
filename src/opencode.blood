@@ -88,14 +88,34 @@ fn Message.part(m: Message, part: std.json.Cursor, mut log: past.entry.Log) fail
             for (holder, key) in [(part, "created"), (part, "ran"), (state, "start")] {
                 if past.json.field(holder, "time")? is .Some(times) && past.json.whole_in(times, key)? is .Some(ms) { at.time = past.when.at(ms) }
             }
-            at.tool(name, state, mut log)?
+            let none = Program { runs: false, left: [] }
+            at.tool(name, state, mut none, mut log)?
         }
         kind => if !past.entry.is_among(kind, PARTS) { log.strange.push(kind) },
     }
 }
 
-/// One tool that the agent called, with its result, because the app keeps both in one place.
-fn Message.tool(m: Message, name: str, state: std.json.Cursor, mut log: past.entry.Log) fails { std.json.Bad } {
+/// A program that the agent wrote, and that calls tools itself. A call in it says which file it was given. What happened to
+/// that is in the list of the whole program only.
+struct Program {
+    /// Whether a call comes from such a program.
+    runs: bool
+    /// What is left of the list. It has each change once, in their order.
+    left: Vec<past.patch.Change>
+}
+
+/// What the program did to `file` next. The list has the files below the session's folder without that.
+fn Program.next(mut p: Program, file: str) -> Option<past.entry.How> {
+    for k in 0..p.left.len() {
+        let name = p.left[k].file.clone()
+        if file != name && file != "./$name" && !(file.starts_with("/") && file.ends_with("/$name")) { continue }
+        return .Some((p.left.try_remove(k) ?? return .None).how)
+    }
+    .None
+}
+
+/// One tool that the agent or its program called, with its result, because the app keeps both in one place.
+fn Message.tool(m: Message, name: str, state: std.json.Cursor, mut program: Program, mut log: past.entry.Log) fails { std.json.Bad } {
     let input = past.json.field(state, "input")? ?? return
     // While the agent still writes the input, it is a text.
     if input.kind()? != .Object { return }
@@ -117,18 +137,16 @@ fn Message.tool(m: Message, name: str, state: std.json.Cursor, mut log: past.ent
                 }?
             }
         }
-        // A program that the agent wrote, and that calls tools itself. Each call says less than one of the agent's own.
         "execute" => if past.json.field(about, "toolCalls")? is .Some(calls) {
+            let own = Program { runs: true, left: listed(about)? }
             past.json.each(calls) { c =>
                 let inner = past.json.text_in(c, "tool")?
-                if inner != "execute" { m.tool(inner, c, mut log)? }
+                if inner != "execute" { m.tool(inner, c, mut own, mut log)? }
             }?
+            // A deleted file is in no call, and a long patch is shortened there.
+            if m.want.touched() { for c in own.left { m.found(c.file, c.how, mut log) } }
         },
-        "read" | "edit" | "write" | "patch" | "apply_patch" if done && m.want.touched() => m.touched(name, input, state, mut log)?,
-        // One of Bun's own functions, which such a program can call.
-        "Bun" if done && m.want.touched() => {
-            if past.json.text_in(input, "method")? == "unlink" { m.found(past.json.text_in(input, "path")?, .Deleted, mut log) }
-        }
+        "read" | "edit" | "write" | "patch" | "apply_patch" if done && m.want.touched() => m.touched(name, input, state, mut program, mut log)?,
         _ => (),
     }
 }
@@ -156,10 +174,11 @@ fn reason(error: std.json.Cursor) -> str fails { std.json.Bad } {
 }
 
 /// The files of a tool that did its work.
-fn Message.touched(m: Message, name: str, input: std.json.Cursor, state: std.json.Cursor, mut log: past.entry.Log) fails { std.json.Bad } {
+fn Message.touched(
+    m: Message, name: str, input: std.json.Cursor, state: std.json.Cursor, mut program: Program, mut log: past.entry.Log,
+) fails { std.json.Bad } {
     let about = noted(state)?
-    let changes: Vec<past.patch.Change> = []
-    if past.json.field(about, "files")? is .Some(files) { past.json.each(files) { f => changes.push(changed(f)?) }? }
+    let changes = listed(about)?
     if name == "patch" || name == "apply_patch" {
         let parts = past.patch.changes(past.json.text_in(input, "patchText")?)
         // Version 2 notes one file for each part of the patch, in its order, and of a renamed one the new name only.
@@ -170,13 +189,18 @@ fn Message.touched(m: Message, name: str, input: std.json.Cursor, state: std.jso
                 changes[k] = past.patch.Change { file: parts[k].file.clone(), how: .Changed, renamed: changes[k].file.clone() }
             }
         }
-        for (file, how) in past.patch.by_file(if changes.is_empty() { parts } else { changes }) { m.found(file, how, mut log) }
+        for (file, how) in past.patch.by_file(if changes.is_empty() { parts } else { changes }) {
+            let _ = program.next(file)
+            m.found(file, how, mut log)
+        }
         return
     }
     let file = past.json.text_in(input, "path")?
     if file.is_empty() { file = past.json.text_in(input, "filePath")? }
     let how: past.entry.How = match name {
         "read" => .Read,
+        // Older versions have no such list, and nothing says there whether the file is new.
+        _ if program.runs => program.next(file) ?? .Changed,
         // The tool can create a file, too.
         "edit" => if changes.len() == 1 { changes[0].how } else { .Changed },
         _ => {
@@ -191,6 +215,13 @@ fn Message.touched(m: Message, name: str, input: std.json.Cursor, state: std.jso
 fn Message.found(m: Message, file: str, how: past.entry.How, mut log: past.entry.Log) {
     if file.is_empty() { return }
     log.found.push(past.entry.Entry { line: m.number, time: m.time.clone(), what: .Touched { file: file.clone(), how, command: "" } })
+}
+
+/// The files that the app noted.
+fn listed(about: std.json.Cursor) -> Vec<past.patch.Change> fails { std.json.Bad } {
+    let out: Vec<past.patch.Change> = []
+    if past.json.field(about, "files")? is .Some(files) { past.json.each(files) { f => out.push(changed(f)?) }? }
+    out
 }
 
 /// What happened to one file. Version 1 has other names for the same.

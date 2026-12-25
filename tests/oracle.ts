@@ -851,6 +851,12 @@ function wordsOf(error: Any): string {
   return error.get("type").text === "permission.rejected" && !isApps ? why : "";
 }
 
+/** What version 2 says that a program did to a file. */
+const HOWS: Readonly<Record<string, string>> = {
+  added: "created",
+  deleted: "deleted",
+};
+
 /** The old name for each part of a patch that renames a file, and an empty text for each other part. */
 const renamed = (patch: string) =>
   patch
@@ -1089,7 +1095,13 @@ function opencode(
         ...(later === undefined ? end : laterEnd(later.data, command)),
       });
     };
-    const tool = (name: string, state: Any, at: string): void => {
+    /** `inside` has what the program did to files, when the call comes from one: only its own list says so. */
+    const tool = (
+      name: string,
+      state: Any,
+      at: string,
+      inside?: Array<{ readonly file: string; readonly how: string }>,
+    ): void => {
       const input = state.get("input");
       const notes = notesOf(state);
       const refusal = wordsOf(state.get("error"));
@@ -1127,10 +1139,16 @@ function opencode(
             at,
           );
       }
-      if (name === "execute")
+      if (name === "execute") {
+        const rest = notes.get("files").list.map((f) => ({
+          file: f.get("file").text,
+          how: HOWS[f.get("status").text] ?? "changed",
+        }));
         for (const call of notes.get("toolCalls").list)
           if (call.get("tool").text !== "execute")
-            tool(call.get("tool").text, call, at);
+            tool(call.get("tool").text, call, at, rest);
+        for (const { file, how } of rest) touch(file, how);
+      }
       if (state.get("status").text !== "completed") return;
       const renames = renamed(input.get("patchText").text);
       const files = notes.get("files").list.flatMap((f, i, { length }) => {
@@ -1156,9 +1174,20 @@ function opencode(
       });
       const file = input.get("path").text || input.get("filePath").text;
       const [only] = files.length === 1 ? files : [];
+      /** What the program did to this file next, taken off its list. */
+      const next = (one: string) => {
+        const i = (inside ?? []).findIndex(
+          (c) =>
+            one.replace(/^\.\//, "") === c.file ||
+            (path.isAbsolute(one) && one.endsWith(`/${c.file}`)),
+        );
+        return i === -1 ? undefined : inside?.splice(i, 1)[0]?.how;
+      };
       if (name === "read") touch(file, "read");
-      if (name === "edit") touch(file, only?.how ?? "changed");
-      if (name === "write") {
+      else if (inside !== undefined && (name === "edit" || name === "write"))
+        touch(file, next(file) ?? "changed");
+      else if (name === "edit") touch(file, only?.how ?? "changed");
+      else if (name === "write") {
         const said = state
           .get("content")
           .list.map((c) => c.get("text").text)
@@ -1169,10 +1198,10 @@ function opencode(
       if (name === "patch" || name === "apply_patch")
         for (const c of files.length > 0
           ? files
-          : patched(input.get("patchText").text))
+          : patched(input.get("patchText").text)) {
+          next(c.file);
           touch(c.file, c.how);
-      if (name === "Bun" && input.get("method").text === "unlink")
-        touch(input.get("path").text, "deleted");
+        }
     };
     if (kind === "user" && isFirst)
       say(

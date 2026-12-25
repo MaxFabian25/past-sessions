@@ -14,6 +14,17 @@ import type { Scope } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { Any } from "../tests/oracle.ts";
 
+/** What a program of the agent does to files with the tools of OpenCode. */
+const TOOLS = `await tools.write({ path: "inner.ts", content: "one\\n" });
+await tools.write({ path: "made.ts", content: "four\\n" });
+await tools.edit({ path: "inner.ts", oldString: "one", newString: "two" });`;
+/** The same with Bun's own functions. */
+const BUN = `await Bun.write("bun.ts", "one\\n");
+await Bun.write("made.ts", "five\\n");
+await Bun.write("copy.ts", Bun.file("bun.ts"));
+await Bun.file("bun.ts").text();
+await Bun.file("bun.ts").unlink();`;
+
 /** What the stand-in says next: a text, or calls of tools. */
 type Turn = string | ReadonlyArray<readonly [name: string, input: object]>;
 type Json = Readonly<Record<string, unknown>>;
@@ -145,6 +156,7 @@ const app = (
   program: string,
   home: string,
   isFirst: boolean,
+  flags: string,
 ): Effect.Effect<Call, RecordError, Scope.Scope | HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const server = yield* model;
@@ -172,8 +184,10 @@ const app = (
                 ? {
                     OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
                     OPENCODE_DISABLE_LSP_DOWNLOAD: "1",
+                    // A server has this tool only when someone asks for it.
+                    OPENCODE_ENABLE_QUESTION_TOOL: "1",
                   }
-                : { OPENCODE_PASSWORD: "pw" }),
+                : { OPENCODE_PASSWORD: "pw", OPENCODE_FLAGS: flags }),
             },
             stdout: "pipe",
             stderr: "ignore",
@@ -256,6 +270,12 @@ const old = (call: Call, web: string) =>
           { filePath: `${web}/new.ts`, oldString: "one", newString: "two" },
         ],
       ],
+      [
+        [
+          "edit",
+          { filePath: `${web}/new.ts`, oldString: "none", newString: "two" },
+        ],
+      ],
       [["bash", { command: "sleep 5", timeout: 300, description: "x" }]],
       [["read", { filePath: `${web}/none.ts` }]],
       "I am done with beta",
@@ -285,26 +305,76 @@ const old = (call: Call, web: string) =>
       providerID: "acme",
       modelID: MODEL,
     });
+    turns.length = 0;
+    const asks = yield* call("POST", "/session", { title: "Asked before" });
+    const other = asks.get("id").text;
+    const questions = [
+      {
+        question: "How big?",
+        header: "Size",
+        options: [
+          { label: "Small", description: "one file" },
+          { label: "Large", description: "all" },
+        ],
+      },
+    ];
+    turns.push([["question", { questions }]]);
+    yield* call("POST", `/session/${other}/prompt_async`, say(other, "Ask me"));
+    const open = yield* until(Effect.map(call("GET", "/question"), firstOf));
+    yield* call("POST", `/question/${open.get("id").text}/reply`, {
+      answers: [["Small", "or so"]],
+    });
+    yield* Effect.sleep("2 seconds");
     return id;
+  });
+
+/** What a person does in version 2. */
+const person = (call: Call, web: string) => {
+  const made = (title: string, modelID = MODEL) =>
+    Effect.map(
+      call("POST", "/api/session", {
+        title,
+        location: { directory: web },
+        model: { providerID: "acme", id: modelID },
+      }),
+      (session) => session.get("data").get("id").text,
+    );
+  const wait = (id: string) =>
+    call("POST", `/api/experimental/session/${id}/wait`);
+  const say = (id: string, text: string) =>
+    call("POST", `/api/session/${id}/prompt`, { text });
+  const done = (id: string, text: string) =>
+    Effect.andThen(say(id, text), wait(id));
+  return { made, wait, say, done };
+};
+
+/** Programs with all that they can do once someone turns `full_codemode` on. */
+const programs = (call: Call, web: string) =>
+  Effect.gen(function* () {
+    const { made, wait, done } = person(call, web);
+    const id = yield* made("Programs");
+    turns.push(
+      [["execute", { code: `${TOOLS}\n${BUN}` }]],
+      [
+        [
+          "execute",
+          {
+            code: 'await tools.shell({ command: "echo behind; exit 3" }); await tools.write({ path: "behind.ts", content: "one" }); return "behind"',
+            background: true,
+          },
+        ],
+      ],
+      "Started",
+    );
+    yield* done(id, "Run programs");
+    yield* Effect.sleep("3 seconds");
+    yield* wait(id);
+    turns.length = 0;
   });
 
 const second = (call: Call, web: string) =>
   Effect.gen(function* () {
-    const made = (title: string, modelID = MODEL) =>
-      Effect.map(
-        call("POST", "/api/session", {
-          title,
-          location: { directory: web },
-          model: { providerID: "acme", id: modelID },
-        }),
-        (session) => session.get("data").get("id").text,
-      );
-    const wait = (id: string) =>
-      call("POST", `/api/experimental/session/${id}/wait`);
-    const say = (id: string, text: string) =>
-      call("POST", `/api/session/${id}/prompt`, { text });
-    const done = (id: string, text: string) =>
-      Effect.andThen(say(id, text), wait(id));
+    const { made, wait, say, done } = person(call, web);
 
     // Files, with a model that writes patches and with one that has a tool for each change.
     for (const name of ["old.ts", "same.ts", "gone.ts"])
@@ -317,6 +387,14 @@ const second = (call: Call, web: string) =>
           {
             patchText:
               "*** Begin Patch\n*** Update File: old.ts\n*** Move to: moved/new.ts\n@@\n one\n-two\n+2\n three\n*** Delete File: gone.ts\n*** Add File: fresh.ts\n+hello\n*** Update File: same.ts\n@@\n one\n-two\n+2\n three\n*** End Patch",
+          },
+        ],
+      ],
+      [
+        [
+          "execute",
+          {
+            code: `await tools.patch({ patchText: ${JSON.stringify("*** Begin Patch\n*** Update File: same.ts\n*** Move to: moved/same.ts\n@@\n one\n-2\n+two\n three\n*** Delete File: fresh.ts\n*** Add File: inside.ts\n+hello\n*** End Patch")} }); return "patched"`,
           },
         ],
       ],
@@ -339,6 +417,7 @@ const second = (call: Call, web: string) =>
           },
         ],
       ],
+      [["execute", { code: TOOLS }]],
       "Edited",
     );
     yield* done(edits, "Make made.ts");
@@ -351,6 +430,7 @@ const second = (call: Call, web: string) =>
     turns.push(
       shell("echo gamma; exit 4"),
       shell("kill -9 $$"),
+      shell("echo gamma-slow; sleep 2", { timeout: 1000 }),
       shell("true"),
       shell("printf 'gamma\\n\\nExit code: 0 is what I print'"),
       shell("printf 'late 🚀\\n\\nExit code: gamma-tail'; exit 5", {
@@ -461,9 +541,9 @@ const COLUMNS = {
   kv: "key, time_created, time_updated",
 };
 
-const record = (programs: ReadonlyArray<string>) =>
+const record = (paths: ReadonlyArray<string>) =>
   Effect.gen(function* () {
-    const [one = "", two = ""] = programs;
+    const [one = "", two = ""] = paths;
     const home = yield* Effect.acquireRelease(
       Effect.sync(() => fs.mkdtempSync(path.join(tmpdir(), "past-record-"))),
       (folder) =>
@@ -476,11 +556,15 @@ const record = (programs: ReadonlyArray<string>) =>
       program: string,
       isFirst: boolean,
       body: (call: Call) => Effect.Effect<A, RecordError>,
-    ) => Effect.scoped(Effect.flatMap(app(program, home, isFirst), body));
+      flags = "",
+    ) =>
+      Effect.scoped(Effect.flatMap(app(program, home, isFirst, flags), body));
     const id = yield* during(one, true, (call) => old(call, web));
     yield* Console.error("version 1 wrote its session");
     yield* during(two, false, (call) => second(call, web));
     yield* Console.error("version 2 took it over and wrote its own");
+    yield* during(two, false, (call) => programs(call, web), "full_codemode");
+    yield* Console.error("version 2 ran the programs that need a flag");
     yield* during(one, true, (call) =>
       call("POST", `/session/${id}/message`, {
         parts: [{ type: "text", text: "delta in version 1 again" }],
@@ -520,12 +604,12 @@ const record = (programs: ReadonlyArray<string>) =>
   });
 
 if (import.meta.main) {
-  const programs = process.argv.slice(2);
-  if (programs.length !== 2)
+  const paths = process.argv.slice(2);
+  if (paths.length !== 2)
     throw new Error(
       "usage: bun scripts/record-opencode.ts VERSION-1 VERSION-2",
     );
-  await record(programs).pipe(
+  await record(paths).pipe(
     Effect.scoped,
     Effect.provide(FetchHttpClient.layer),
     Effect.runPromise,

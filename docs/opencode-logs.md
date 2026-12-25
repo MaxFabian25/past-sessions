@@ -74,20 +74,22 @@ A message of version 1 has its `role` in the data, `user` or `assistant`, and ev
 
 A tool and its result are in one place: `state.input`, `state.status`, and `state.metadata`. The name is in `name`, and in `tool` in version 1. Its time is when it ran, `time.ran`, or else `time.created`, and in version 1 `state.time.start`.
 
-| Tool                                | Used on the three computers | Argument                         | What `past` makes of it                                                                |
-| ----------------------------------- | --------------------------- | -------------------------------- | -------------------------------------------------------------------------------------- |
-| `shell`, in version 1 also `bash`   | 4,261                       | `command`                        | A command                                                                              |
-| `read`                              | 1,405                       | `path`                           | A file that was read                                                                   |
-| `edit`                              | 641                         | `path`                           | A file that was changed, or created when `metadata.files` says `added`                 |
-| `write`                             | 317                         | `path`                           | A file that was created, or changed as the next list says                              |
-| `patch`, in version 1 `apply_patch` | 100                         | `patchText`                      | The files in `metadata.files` and the old names in the patch, or else all from there   |
-| `question`                          | 72                          | `questions[]` with their options | A message of the agent, and your answers from `metadata.answers`                       |
-| `execute`                           | 395                         | `code`                           | The commands and files of the tools that the program called, from `metadata.toolCalls` |
+| Tool                                | Used on the three computers | Argument                         | What `past` makes of it                                                                                     |
+| ----------------------------------- | --------------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `shell`, in version 1 also `bash`   | 4,261                       | `command`                        | A command                                                                                                   |
+| `read`                              | 1,405                       | `path`                           | A file that was read                                                                                        |
+| `edit`                              | 641                         | `path`                           | A file that was changed, or created when `metadata.files` says `added`                                      |
+| `write`                             | 317                         | `path`                           | A file that was created, or changed as the next list says                                                   |
+| `patch`, in version 1 `apply_patch` | 100                         | `patchText`                      | The files in `metadata.files` and the old names in the patch, or else all from there                        |
+| `question`                          | 72                          | `questions[]` with their options | A message of the agent, and your answers from `metadata.answers`                                            |
+| `execute`                           | 395                         | `code`                           | The commands and files of the tools that the program called, from `metadata.toolCalls` and `metadata.files` |
 
 - **Files count when `status` is `completed`.** Version 1 calls the path `filePath`. A path can start at the session's folder.
 - **`write` replaced a file that was there** when `metadata.files` says `modified`, when `metadata.exists` is `true`, as in version 1, or, without that field, when the first text in `state.content` starts with `Wrote`, as in version 2 up to 2.6.7. Version 1 always has that text, so its field comes first.
 - **A renamed file** has `movePath` in version 1. In version 2, `metadata.files` has one entry for each part of the patch, in its order, and for a renamed file only the new name, as `modified`. The old name is in the patch itself, in the lines `*** Update File: OLD` and `*** Move to: NEW`. `past` shows the old file as changed and the new one as created, as for Codex.
-- **`execute` runs a program that the agent wrote.** The program itself is left out. OpenCode notes each call with its name, input, and status, and shortens long inputs. A call that `Bun.file`, `Bun.write`, or a file's `unlink` made is noted as `read`, `write`, or `Bun` with `"method":"unlink"`, which is a deleted file. **A program that goes on in the background** leaves only a `jobID` in its message, so `past` can't show what it ran. People have to turn that on: it is off by default.
+- **`execute` runs a program that the agent wrote.** The program itself is left out. OpenCode notes each call in `metadata.toolCalls` with its name, input, and status, and shortens long inputs. A call doesn't say what it did to a file. Since version 2.5, `metadata.files` of the whole program says that for each change, in their order. So `past` takes the file from the call and what happened from the list, and what is in no call from the list alone. Without the list, a file that a program wrote counts as changed, because nothing says that it is new.
+- **Bun's own functions in such a program** are noted as `write` for `Bun.write`, and as `read` for `Bun.file`, also when the program then deletes that file. The list has the deletion. People have to turn these functions on.
+- **A program that goes on in the background** leaves only a `jobID` in its message, so `past` can't show what it ran or changed. People have to turn that on, too.
 
 `subagent`, `skill`, `grep`, `glob`, `webfetch`, `websearch`, `cd`, `todowrite`, and the tools of plugins and MCP servers are left out, and `past` doesn't name them.
 
