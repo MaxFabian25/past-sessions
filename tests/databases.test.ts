@@ -367,11 +367,13 @@ describe("OpenCode", () => {
       ["e", "ok", 0, "x"],
       ["f", "unknown", "so far"],
     ]);
-    const note = `past: OpenCode has cleared what 1 command in ${home}/${FILE} had printed\n`;
+    const note = (place: string) =>
+      `past: OpenCode has cleared what 1 command in ${place}${home}/${FILE} had printed\n`;
+    const session = `session ${ses(1)} in `;
     const about = (...args: Array<string>) => run(home, args).stderr;
-    expect(about("show", ses(1), "--output")).toBe(note);
-    expect(about("show", ses(1), "--json")).toBe(note);
-    expect(about("ran", "fail", "--output")).toBe(note);
+    expect(about("show", ses(1), "--output")).toBe(note(session));
+    expect(about("show", ses(1), "--json")).toBe(note(session));
+    expect(about("ran", "fail", "--output")).toBe(note(session));
     expect(about("show", ses(1))).toBe("");
     expect(about("ran", "a")).toBe("");
   });

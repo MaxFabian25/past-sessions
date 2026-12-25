@@ -232,52 +232,50 @@ describe.each([
   const restricted: unknown = expect.stringMatching(
     /specifically restricted access|specified a rule/,
   );
-  const EARLY: Readonly<Record<string, (typeof STORIES)[string]>> =
-    Object.fromEntries([
-      ...NUMBERS.flatMap((number) => [
-        [
-          `From ${number}`,
-          [
-            you("Look at nu"),
-            ran("echo nu; exit 3", "failed", 3, "nu\n"),
-            ran("echo nu-ok; echo nu-late >&2", "ok", 0, "nu-ok\nnu-late\n"),
-            ran("true", "ok", 0),
-            // The first one doesn't say that the time was over.
-            ran(
-              "echo nu-slow; sleep 5",
-              number === "0.6.10" ? "ended" : "failed",
-              "nu-slow\n",
-            ),
-            ran("dd if=nu", "refused", restricted),
-            file(`nu-${number}.ts`, "created"),
-            file(`nu-${number}.ts`, "read"),
-            file(`nu-${number}.ts`, "changed"),
-            file(`nu-${number}.ts`, "changed"),
-            agent("Looked at nu"),
-            you("Wait for nu"),
-            ran("echo nu-stop; sleep 60", "ended", "nu-stop\n"),
-          ],
-        ],
-        [
-          `Taken back later, ${number}`,
-          [you("xi one"), agent("Done"), you("xi two"), agent("Done")],
-        ],
-      ]),
-      ...(NUMBERS.length === 0
-        ? []
-        : [
-            [
-              "Through the years",
-              [...NUMBERS, "version 1"].flatMap((number) => [
-                you(`omicron in ${number}`),
-                agent("Done"),
-              ]),
-            ],
-          ]),
+  const EARLY = new Map<
+    string,
+    ReadonlyArray<Readonly<Record<string, unknown>>>
+  >();
+  for (const number of NUMBERS) {
+    const name = `nu-${number}.ts`;
+    EARLY.set(`From ${number}`, [
+      you("Look at nu"),
+      ran("echo nu; exit 3", "failed", 3, "nu\n"),
+      ran("echo nu-ok; echo nu-late >&2", "ok", 0, "nu-ok\nnu-late\n"),
+      ran("true", "ok", 0),
+      // The first one doesn't say that the time was over.
+      ran(
+        "echo nu-slow; sleep 5",
+        number === "0.6.10" ? "ended" : "failed",
+        "nu-slow\n",
+      ),
+      ran("dd if=nu", "refused", restricted),
+      file(name, "created"),
+      file(name, "read"),
+      file(name, "changed"),
+      file(name, "changed"),
+      agent("Looked at nu"),
+      you("Wait for nu"),
+      ran("echo nu-stop; sleep 60", "ended", "nu-stop\n"),
     ]);
+    EARLY.set(`Taken back later, ${number}`, [
+      you("xi one"),
+      agent("Done"),
+      you("xi two"),
+      agent("Done"),
+    ]);
+  }
+  if (NUMBERS.length > 0)
+    EARLY.set(
+      "Through the years",
+      [...NUMBERS, "version 1"].flatMap((number) => [
+        you(`omicron in ${number}`),
+        agent("Done"),
+      ]),
+    );
 
   test("sessions that releases of 2025 wrote", () => {
-    for (const [title, story] of Object.entries(EARLY)) {
+    for (const [title, story] of EARLY) {
       expect(show(before, title)).toEqual([...story]);
       // Version 2 had the person's messages of this one, so they could take the second one back.
       const isLess = title === "Taken back later, 1.0.150";
@@ -316,7 +314,7 @@ describe.each([
     expect(titles?.toSorted()).toEqual(
       [
         ...Object.keys(STORIES),
-        ...Object.keys(EARLY),
+        ...EARLY.keys(),
         "Deleted later",
         "Taken back later",
         "Went on later",
@@ -381,12 +379,12 @@ describe.each([
     const gone = homeOf(all, ORIGINALS);
     const db = new Database(path.join(gone, FILE));
     db.run(
-      `UPDATE session_message SET data = json_set(data, '$.content', (
+      `UPDATE session_message SET data = json_set(data, '$.content', json((
          SELECT json_group_array(json_remove(value, '$.state.metadata.output')) FROM json_each(data, '$.content')
-       )) WHERE type = 'assistant'`,
+       ))) WHERE type = 'assistant'`,
     );
     db.close();
-    const note = `OpenCode has cleared what 7 commands in ${gone}/${FILE} had printed`;
+    const note = `OpenCode has cleared what 7 commands in session ${idOf("Cleared")} in ${gone}/${FILE} had printed`;
     const { stderr } = run(gone, ["ran", "delta-end", "--output"]);
     expect(stderr).toContain(note);
     expect(run(gone, ["ran", "delta-end"]).stderr).toBe("");
