@@ -23,7 +23,7 @@ Blood's `bsqlite` was tried first, with Blood 0.0.22 on a Mac and a made-up data
 
 The library isn't wrong in this. SQLite's own rules for reading beside a writer need a mark in the file `-shm`, and that is a change. SQLite can also open a database as `immutable`, without any mark. Then it ignores the log, and it can't notice a change.
 
-Reading alone needs a small part of SQLite: pages, trees, and rows. The [file format](https://www.sqlite.org/fileformat.html) is documented. Databases have had it since 2004, and logs since 2010. `src/sqlite.blood` has about 750 lines.
+Reading alone needs a small part of SQLite: pages, trees, and rows. The [file format](https://www.sqlite.org/fileformat.html) is documented. Databases have had it since 2004, and logs since 2010. `src/sqlite.blood` has about 800 lines.
 
 ## How it reads
 
@@ -60,9 +60,10 @@ With step 5 taken out of the program, the second program found wrong answers wit
 
 - **A database after a crash without a log.** When its journal is still there, only the app can take the unfinished change back, and until then `past` can't read it. All three apps use a log.
 - **Text in UTF-16, tables made with `WITHOUT ROWID`, and rows with negative numbers.** None of the three apps has them where `past` looks, and there would be a note.
+- **An index with a condition, with `DESC` or `COLLATE`, or of an expression.** It lacks rows, or has them in another order, so `past` leaves it out and takes the next one. Both apps have a plain one wherever `past` looks. Without one, there would be a note.
 - **A row of more than 16 MiB.** It gets a note, as a line of a log does.
-- **A database that leads round in circles.** In a damaged file, or in one that somebody made for it, thousands of entries can lead to the same long row. A sound database needs about six times its own size to be read for one answer. After sixteen times, `past` stops with a note that names the session, or the database when it was still looking for sessions.
+- **A database that leads round in circles.** In a damaged file, or in one that somebody made for it, thousands of entries can lead to the same long row. A sound database needs about six times its own size to be read for one answer. After sixteen times, `past` stops. The limit counts for each session or thread, and the note names that one, so a file with many of them can still take long. When it is the table that lists them, the note names the database.
 
-**Damage that nothing shows** can hide a match without a note. When an index leads to a row that isn't there, `past` says that the database is damaged. But a wrong byte in the key of an index only puts an entry in another place, and the text of a message can change into other text. Finding that takes a look at the whole database, as SQLite's `PRAGMA integrity_check` does. An ordinary question to SQLite doesn't notice it either.
+**Damage that nothing shows** can hide a match without a note. When an index leads to a row that isn't there, or when its entries are in the wrong order where `past` reads them, a note names that session or thread, and all the others are found as ever. When a page of the table that lists them is broken, the note names the database, and nothing in it is found. SQLite can't go through such a table either. But `past` sees only the entries on its way. One wrong byte in an index can lead it past the right place, and then the rest of the session is missing, too, and not just one message. The text of a message can also change into other text. SQLite's `PRAGMA integrity_check` goes through the whole database and finds a wrong entry, but not a changed text. An ordinary question to SQLite says nothing about either.
 
 The list of pages in step 3 takes memory for each page in the log that isn't in the database yet. SQLite copies them after about 1,000 pages, or as soon as no other program reads an older state.

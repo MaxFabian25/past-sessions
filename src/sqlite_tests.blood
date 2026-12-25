@@ -30,6 +30,23 @@ test "the columns of an index" {
     assert columns("CREATE UNIQUE INDEX `i` ON `t` (`a`,`b` DESC) WHERE (`c`) > 1") == ["a", "b"]
 }
 
+test "an index with all rows, in the order of its columns" {
+    let plain: [str; 6] = [
+        "", "CREATE INDEX i ON t (a, b)", "CREATE UNIQUE INDEX `i` ON `t` (`a`,\"b\" ,[c])", "CREATE INDEX i ON t (a ASC, \"b\"  asc)"
+        "CREATE INDEX i ON t(a -- where b DESC\n)", "CREATE INDEX \"where (b)\" ON t (a) /* WHERE a > 1 */",
+    ]
+    for sql in plain { assert is_plain(sql) }
+    let others: [str; 13] = [
+        "CREATE INDEX i ON t (a) WHERE a > 1", "CREATE INDEX i ON t (a)\nWHERE a > 1", "CREATE INDEX i ON t (a)WHERE(a > 1)"
+        "CREATE INDEX i ON t (a DESC)", "CREATE INDEX i ON t (a, b desc)", "CREATE INDEX i ON t (\"a\"DESC)"
+        "CREATE INDEX i ON t (a COLLATE NOCASE)", "CREATE INDEX i ON t ([a] COLLATE BINARY ASC)"
+        "CREATE INDEX i ON t (a || b)", "CREATE INDEX i ON t (lower(a), b)", "CREATE INDEX i ON t ((a), b)", "CREATE INDEX i ON t (a, (b + 1))"
+        // Only a damaged database has one that never ends.
+        "CREATE INDEX i ON t (a, [)",
+    ]
+    for sql in others { assert !is_plain(sql) }
+}
+
 fn number_in(bytes: Vec<u8>, at: u64) -> (u64, u64) { (try varint(bytes, at)).ok() ?? (0, 0) }
 
 test "numbers with a variable length" {

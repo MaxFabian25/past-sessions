@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { PROGRAM, run } from "./compare.ts";
-import { homes, last, misnumbered, shown, story } from "./homes.ts";
+import { homes, last, misfiled, misnumbered, shown, story } from "./homes.ts";
 import type { LogFile, Step, Story } from "./made-up-logs.ts";
 import { OPENCODE, readAll } from "./oracle.ts";
 
@@ -1025,11 +1025,114 @@ describe("OpenCode", () => {
       );
       misnumbered(path.join(home, FILE), table);
       const { stdout, stderr } = run(home, ["said", "pool"]);
-      expect(stderr).toMatch(
-        /^past: can't read \S.*opencode\.db: the database is damaged\n$/,
-      );
+      expect(stderr).toBe(damagedIn(home, ses(1)));
       expect(stdout).toContain("my pool");
     }
+  });
+
+  /** The note about a session that can't be read. */
+  const damagedIn = (home: string, id: string) =>
+    `past: can't read session ${id} in ${path.join(home, FILE)}: the database is damaged\n`;
+
+  test.each([
+    ["first", "message_session_time_created_id_idx"],
+    ["inside", "session_message_session_seq_idx"],
+  ] as const)(
+    "a bad entry for the last message of a session hides no other session: %s",
+    (written, index) => {
+      const home = homeOf(
+        ...[1, 2, 3].map((n) =>
+          own([{ you: "the pool" }, { agent: "a pool" }], {
+            id: ses(n),
+            written,
+          }),
+        ),
+      );
+      misfiled(path.join(home, FILE), index, ses(2), { nth: -1 });
+      const { stdout, stderr } = run(home, ["said", "pool"]);
+      expect(last(stdout)).toBe("4 matches in 2 of 3 sessions.");
+      expect(stderr).toBe(damagedIn(home, ses(2)));
+      expect(last(run(home, ["sessions"]).stdout)).toBe("3 sessions.");
+    },
+  );
+
+  test("a deleted session that version 1 went on with is named when its last message can't be found", () => {
+    const kept = [2, 3].map((n) =>
+      own([{ you: "Another pool" }], { id: ses(n), late: [] }),
+    );
+    const late = [{ you: "A new pool" }];
+    const home = homeOf(
+      ...kept,
+      own([{ you: "One pool" }], { late, deleted: true }),
+    );
+    misfiled(
+      path.join(home, FILE),
+      "message_session_time_created_id_idx",
+      ses(1),
+      { nth: -1 },
+    );
+    const { stdout, stderr } = run(home, ["said", "pool"]);
+    expect(last(stdout)).toBe("2 matches in 2 of 3 sessions.");
+    expect(stderr).toBe(damagedIn(home, ses(1)));
+  });
+
+  test("an entry that is smaller than those before it is damage", () => {
+    const home = homeOf(
+      own(Array.from({ length: 30 }, () => ({ you: "the pool" }))),
+      own([{ you: "my pool" }], { id: ses(2) }),
+    );
+    const said = ["said", "pool", "--limit", "100"];
+    expect(last(run(home, said).stdout)).toBe("31 matches in 2 of 2 sessions.");
+    // The search for the first one looks at the entries 15, 7, 3, 1 and 0 only.
+    misfiled(path.join(home, FILE), "session_message_session_seq_idx", ses(1), {
+      nth: 10,
+      smaller: true,
+    });
+    const { stdout, stderr } = run(home, said);
+    expect(last(stdout)).toBe("1 match in 1 of 2 sessions.");
+    expect(stderr).toBe(damagedIn(home, ses(1)));
+  });
+
+  // Neither app has one of these where the program looks. SQLite would use them for other questions.
+  test.each([
+    "(session_id, seq)\nWHERE type = 'user'",
+    "(session_id, seq)WHERE(type = 'user')",
+    "(session_id DESC, seq)",
+    "(session_id, seq DESC)",
+    "(session_id COLLATE NOCASE, seq)",
+    "(session_id || type, seq)",
+    "((data), session_id, seq)",
+  ])("an index of another kind before those of the app: %s", (columns) => {
+    // In the order of their bytes, and in another one when large and small letters are the same.
+    const ids = ["ses_B", "ses_C", "ses_a"].map((id) => id.padEnd(30, "0"));
+    const home = homeOf(
+      ...ids.map((id) =>
+        own([{ you: "the pool" }, { agent: "a pool" }, { agent: "my pool" }], {
+          id,
+        }),
+      ),
+    );
+    change(home, (db) => {
+      const all = db
+        .query(
+          "SELECT name, sql FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'session_message' AND sql IS NOT NULL",
+        )
+        .values();
+      for (const [name] of all) db.run(`DROP INDEX ${String(name)}`);
+      db.run(`CREATE INDEX odd ON session_message ${columns}`);
+      for (const [, sql] of all) db.run(String(sql));
+    });
+    const { stdout, stderr } = run(home, ["said", "pool"]);
+    expect([last(stdout), stderr]).toEqual([
+      "9 matches in 3 of 3 sessions.",
+      "",
+    ]);
+    for (const id of ids)
+      expect(shown(home, id).map(({ text }) => text)).toEqual([
+        "the pool",
+        "a pool",
+        "my pool",
+      ]);
   });
 
   test("a damaged message is named, and those around it are found", () => {
@@ -1240,7 +1343,11 @@ describe("a file that someone made to keep the program busy", () => {
    * Makes every cell in the only page of `name` lead to its first row, whose text goes on in a page that leads to itself.
    * So a small file seems to have much more in it than its length.
    */
-  const inflated = (name: "session_v2" | "i", length: number) => {
+  const inflated = (
+    name: "session_v2" | "i",
+    length: number,
+    order: "seq" | "id" = "seq",
+  ) => {
     const home = homeOf();
     const file = path.join(home, FILE);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -1253,7 +1360,7 @@ describe("a file that someone made to keep the program busy", () => {
     db.run(
       "CREATE TABLE session_message (id text, session_id text, type text, seq integer, time_created integer, time_updated integer, data text)",
     );
-    db.run("CREATE INDEX i ON session_message (session_id, seq)");
+    db.run(`CREATE INDEX i ON session_message (session_id, ${order})`);
     const long = "x".repeat(length);
     db.query("INSERT INTO session_v2 VALUES ('ses_1', '/w', ?, 1)").run(
       name === "i" ? "T" : long,
@@ -1261,6 +1368,13 @@ describe("a file that someone made to keep the program busy", () => {
     db.query(
       "INSERT INTO session_message VALUES ('m', 'ses_1', 'user', 1, 1, 1, ?)",
     ).run(long);
+    // A second session, whose last message is newer than its own row says.
+    if (order === "id") {
+      db.run("INSERT INTO session_v2 VALUES ('ses_2', '/w', 'T', 1)");
+      db.run(
+        "INSERT INTO session_message VALUES ('n', 'ses_2', 'user', 1, 1, 1764579600000, '{}')",
+      );
+    }
     const rows = db
       .query("SELECT name, rootpage FROM sqlite_schema")
       .values()
@@ -1272,9 +1386,10 @@ describe("a file that someone made to keep the program busy", () => {
     const start = roots.get(name) ?? 0;
     const cell = bytes.readUInt16BE(start + 8);
     const cells = 1000;
+    const second = order === "id" ? bytes.readUInt16BE(start + 10) : cell;
     bytes.writeUInt16BE(cells, start + 3);
     for (let i = 0; i < cells; i++)
-      bytes.writeUInt16BE(cell, start + 8 + 2 * i);
+      bytes.writeUInt16BE(i === cells - 1 ? second : cell, start + 8 + 2 * i);
     fs.writeFileSync(file, bytes);
     fs.utimesSync(file, 1, 1);
     return home;
@@ -1287,6 +1402,16 @@ describe("a file that someone made to keep the program busy", () => {
       2,
       "No match in 1 session.\n",
       `past: can't read session ses_1 in ${path.join(home, FILE)}: the database is damaged\n`,
+    ]);
+  });
+
+  test("one such session leaves the others their time", () => {
+    const home = inflated("i", 3_000_000, "id");
+    const { stdout } = run(home, ["sessions", "--json"]);
+    const all = stdout.trim().split("\n");
+    expect(all.map((line): unknown => JSON.parse(line))).toMatchObject([
+      { session: "ses_2", time: "2025-12-01T09:00:00.000Z" },
+      { session: "ses_1" },
     ]);
   });
 

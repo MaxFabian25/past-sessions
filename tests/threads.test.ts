@@ -7,7 +7,15 @@ import { answersIn, PROGRAM, run } from "./compare.ts";
 import { filesOf } from "./files.ts";
 import { EVERY_THREAD, threadFormsIn } from "./forms.ts";
 import { writeFiles } from "./example.ts";
-import { homes, ID, last, misnumbered, shown, story } from "./homes.ts";
+import {
+  homes,
+  ID,
+  last,
+  misfiled,
+  misnumbered,
+  shown,
+  story,
+} from "./homes.ts";
 import type { InT3, LogFile, Step, Story } from "./made-up-logs.ts";
 import seen from "./t3-forms.json";
 
@@ -1260,6 +1268,168 @@ describe("the database", () => {
       /^past: can't read thread 4a5c2f0e-\S+ in \S+statev2\.sqlite: the database is damaged\n$/,
     );
     expect(stdout).toContain("my pool");
+  });
+
+  describe("one bad entry hides no other thread", () => {
+    const DATABASE = ".t3/userdata/statev2.sqlite";
+    /** The note about something in the database that can't be read. */
+    const bad = (home: string, what: string) =>
+      `past: can't read ${what} in ${path.join(home, DATABASE)}: the database is damaged\n`;
+    const alone = (n: number, more: Partial<InT3> = {}) =>
+      inT3(
+        [{ you: "the pool" }, { agent: "a pool" }],
+        { thread: `thread:${String(n)}`, gone: true, ...more },
+        { id: apart(n) },
+      );
+
+    test("of a run", () => {
+      // The first of them has a log, which has all of its messages, too.
+      const home = homeOf(
+        ...[1, 2, 3, 4, 5, 6].map((n) => alone(n, { gone: n > 1 })),
+      );
+      const spoil = (which: string) => {
+        change(
+          home,
+          `UPDATE ${P}run_attempts SET payload_json = substr(payload_json, 1, 20) WHERE thread_id ${which}`,
+        );
+        const { stdout, stderr } = run(home, ["said", "pool"]);
+        // The entries of the thread itself are whole, and each message is there once.
+        expect(last(stdout)).toBe("12 matches in 6 of 6 sessions.");
+        return stderr;
+      };
+      expect(spoil("= 'thread:2'")).toBe(bad(home, "thread thread:2"));
+      expect(spoil("<> 'thread:6'")).toBe(
+        [1, 2, 3].map((n) => bad(home, `thread thread:${String(n)}`)).join("") +
+          bad(home, "2 more threads"),
+      );
+    });
+
+    test("of a thread that can't be read either", () => {
+      const home = homeOf(alone(1), alone(2));
+      change(
+        home,
+        `UPDATE ${P}run_attempts SET payload_json = '{' WHERE thread_id = 'thread:2'`,
+      );
+      misfiled(
+        path.join(home, DATABASE),
+        `${P}turn_items_thread_type_idx`,
+        "thread:2",
+        { nth: 0 },
+      );
+      const { stdout, stderr } = run(home, ["said", "pool"]);
+      expect(last(stdout)).toBe("2 matches in 1 of 2 sessions.");
+      expect(stderr).toBe(bad(home, "thread thread:2"));
+    });
+
+    test("of a subagent whose app only that entry tells", () => {
+      // The thread above them has two apps, and the last one is Codex.
+      const lead = (app: "opencode" | "codex", id: string) =>
+        inT3([{ you: "Go on" }], { gone: true }, { app, id });
+      const sub = (n: number) =>
+        inT3(
+          [{ you: "Look" }, { agent: "It is fine" }],
+          {
+            thread: `thread:subagent:${String(n)}`,
+            parent: THREAD,
+            native: true,
+            gone: true,
+          },
+          { id: `call_${String(n)}`, app: "opencode" },
+        );
+      const home = homeOf(
+        lead("opencode", `ses_${"4".repeat(26)}`),
+        lead("codex", apart(2)),
+        ...[1, 2, 3].map(sub),
+      );
+      misfiled(
+        path.join(home, DATABASE),
+        `${P}subagents_child_thread_idx`,
+        "thread:subagent:3",
+        { nth: 0 },
+      );
+      const { stdout, stderr } = run(home, ["said", "fine", "--json"]);
+      const apps = answersIn(stdout).map(({ session, app }) => [session, app]);
+      expect(Object.fromEntries(apps)).toEqual({
+        "thread:subagent:1": "opencode",
+        "thread:subagent:2": "opencode",
+        "thread:subagent:3": "codex",
+      });
+      expect(stderr).toBe(bad(home, "thread thread:subagent:3"));
+    });
+
+    test("of a subagent of Claude Code, which has a log", () => {
+      const agent = (n: number) => `a51c0f3e9b7d2468${String(n)}`;
+      const home = homeOf(
+        inT3([{ you: "Go on" }]),
+        ...[1, 2, 3].map((n) =>
+          inT3(
+            [{ you: "Look" }, { agent: "It is fine" }],
+            {
+              thread: `thread:subagent:${String(n)}`,
+              parent: THREAD,
+              native: true,
+            },
+            { id: agent(n), parent: ID, app: "claude" },
+          ),
+        ),
+      );
+      const found = () => {
+        const { stdout, stderr } = run(home, ["said", "fine", "--json"]);
+        const all = answersIn(stdout).map(({ session }) => session);
+        return { all: all.toSorted(), stderr };
+      };
+      const logs = [1, 2, 3].map((n) => `agent-${agent(n)}`);
+      expect(found()).toEqual({ all: logs, stderr: "" });
+      misfiled(
+        path.join(home, DATABASE),
+        `sqlite_autoindex_${P}subagents_1`,
+        `node:provider:claudeAgent:native-item:task%3A${agent(3)}`,
+        { nth: 0 },
+      );
+      // Nothing says any more that this log is the one of that thread.
+      expect(found()).toEqual({
+        all: [...logs, "thread:subagent:3"],
+        stderr: bad(home, `the thread of agent-${agent(3)}`),
+      });
+    });
+
+    test("of a thread with messages from a session that has a log", () => {
+      const steps = [{ you: "the pool" }];
+      const thread = (n: number) => `import:claudeAgent:${apart(n)}`;
+      const home = homeOf(
+        ...[1, 2, 3].flatMap((n) => [
+          story(steps, { id: apart(n), start: "2026-11-30T10:00:00.000Z" }),
+          inT3(
+            [],
+            {
+              thread: thread(n),
+              imported: { by: "agent-session-import:v2", steps },
+              idle: true,
+              gone: true,
+            },
+            { id: apart(n + 3) },
+          ),
+        ]),
+      );
+      const found = () => {
+        const { stdout, stderr } = run(home, ["said", "pool", "--json"]);
+        const all = answersIn(stdout).map(({ session }) => session);
+        return { all: all.toSorted(), stderr };
+      };
+      const logs = [1, 2, 3].map(apart);
+      expect(found()).toEqual({ all: logs, stderr: "" });
+      misfiled(
+        path.join(home, DATABASE),
+        `${P}turn_items_thread_ordinal_idx`,
+        thread(3),
+        { nth: 0 },
+      );
+      // Now it isn't sure that the log has all of this thread, so the thread is read, too, which ends at that entry.
+      expect(found()).toEqual({
+        all: logs,
+        stderr: bad(home, `thread ${thread(3)}`),
+      });
+    });
   });
 
   test("a folder in its place is named as one", () => {

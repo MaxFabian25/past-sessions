@@ -78,7 +78,12 @@ fn sessions_in(mut d: past.sqlite.Database, files: past.sqlite.Files) -> Vec<Ses
         for s in move all {
             if known.contains(s.id) { continue }
             known.insert(s.id.clone())
-            let last = last_change(mut d, files, s.id, s.since, s.deleted)?
+            // The limit is for one of them, and so is damage. Reading the session names it then.
+            d.spent = 0
+            let last = match try last_change(mut d, files, s.id, s.since, s.deleted) {
+                .Ok(at) => at,
+                .Err(problem) => if problem is .BadDatabase { std.num.max(s.changed, 1) } else { fail problem },
+            }
             if s.deleted && last == 0 { continue }
             // The app doesn't note every change of a session there.
             s.changed = std.num.max(s.changed, last)
@@ -400,8 +405,8 @@ pub fn join(mut lines: std.bytes.Bytes, from: u64) {
 }
 
 /// Writes one message as JSON: what the row says about it, its data, and the parts that have rows of their own. False when
-/// it is too long. A row that is gone, or that has another message now, stays empty. Of a message that version 2 took over,
-/// its own row counts when someone has emptied the old one, to make the database smaller.
+/// it is too long. A row that has a message of another session now stays empty, and one that is gone is damage. Of a message
+/// that version 2 took over, its own row counts when someone has emptied the old one, to make the database smaller.
 fn line(
     mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.logs.File, place: Place, origin: Map<i64, i64>, mut out: std.bytes.Bytes,
 ) -> bool needs { std.sys.Fs } fails { past.reader.Problem } {

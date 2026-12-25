@@ -613,7 +613,8 @@ fn Database.at_cell(mut db: Database, files: Files, wanted: u64, s: Shape, k: u6
     db.compare(key)
 }
 
-/// The entries of the index at `root` whose first columns are `key`, in the order of the index.
+/// The entries of the index at `root` whose first columns are `key`, in the order of the index. After the first one that
+/// isn't smaller than `key`, a sound index has no smaller one.
 pub fn Database.entries(mut db: Database, files: Files, root: u64, key: Vec<str>) -> Vec<Entry> needs { std.sys.Fs } fails { past.reader.Problem } {
     let out: Vec<Entry> = []
     // The pages from the root to the current one. The second number is twice the current cell, and one more once the page
@@ -646,7 +647,7 @@ pub fn Database.entries(mut db: Database, files: Files, root: u64, key: Vec<str>
             way.truncate(top)
             continue
         }
-        if !(db.at_cell(files, wanted, s, k, key)? is .Equal) { return out }
+        match db.at_cell(files, wanted, s, k, key)? { .Equal => (), .Greater => return out, .Less => fail .BadDatabase }
         let row = db.whole(db.values.len() - 1)
         if row < 0 { fail .BadDatabase }
         out.push(Entry { row: row.to_u64(), order: db.whole(key.len()) })
@@ -663,10 +664,7 @@ fn Database.schema(mut db: Database, files: Files) needs { std.sys.Fs } fails { 
     db.walk(files, 1, "") { d =>
         let (kind, name, table, root, sql) = (d.word(0), d.word(1), d.word(2), d.whole(3), d.word(4))
         if root > 0 && kind == "table" { d.tables.insert(name, Table { root: root.to_u64(), columns: columns(sql), key: key_of(sql) }) }
-        // An index with a condition lacks rows.
-        else if root > 0 && kind == "index" && !std.text.lower(sql).contains(" where ") {
-            d.indexes.push(Index { name, table, root: root.to_u64(), columns: columns(sql) })
-        }
+        else if root > 0 && kind == "index" && is_plain(sql) { d.indexes.push(Index { name, table, root: root.to_u64(), columns: columns(sql) }) }
     }?
     // The indexes that SQLite made itself have no statement. The first one of a table is about its first such column.
     for k in 0..db.indexes.len() {
@@ -674,6 +672,22 @@ fn Database.schema(mut db: Database, files: Files) needs { std.sys.Fs } fails { 
         if !i.columns.is_empty() || i.name != "sqlite_autoindex_${i.table}_1" { continue }
         if db.tables.lookup(i.table) is .Some(t) { if !t.key.is_empty() { db.indexes[k].columns.push(t.key.clone()) } }
     }
+}
+
+/// Whether an index has every row of its table, by the values of its columns and in their order. One with a condition lacks
+/// rows, and `DESC`, a `COLLATE` or an expression gives it another order than the one that `Database.entries` looks in.
+fn is_plain(statement: str) -> bool {
+    // SQLite's own have none.
+    if statement.is_empty() { return true }
+    let (all, rest) = parts(statement)
+    if rest != .Some("") { return false }
+    for part in all {
+        let name = name_of(part)
+        if name.is_empty() { return false }
+        let more = std.text.lower(part[name.len() + if closing(part) == 0 { 0 } else { 2 }..].trim())
+        if !(more.is_empty() || more == "asc") { return false }
+    }
+    true
 }
 
 /// Words that start a rule in a `CREATE TABLE`, and not a column.
@@ -709,7 +723,7 @@ fn uncommented(sql: str) -> str {
 /// The names of the columns between the outer parentheses of a `CREATE` statement, as far as a row has them.
 fn columns(statement: str) -> Vec<str> {
     let out: Vec<str> = []
-    for part in parts(statement) {
+    for part in parts(statement).0 {
         let name = name_of(part)
         if !name.is_empty() { out.push(name) }
     }
@@ -718,7 +732,7 @@ fn columns(statement: str) -> Vec<str> {
 
 /// The first column of a table that SQLite makes an index for. The number of a row needs none.
 fn key_of(statement: str) -> str {
-    for part in parts(statement) {
+    for part in parts(statement).0 {
         let all = std.text.lower(part)
         if all.contains(" integer primary key") { continue }
         if all.contains(" primary key") || all.contains(" unique") { return name_of(part) }
@@ -726,8 +740,9 @@ fn key_of(statement: str) -> str {
     ""
 }
 
-/// What stands between the commas of a `CREATE` statement, inside its outer parentheses.
-fn parts(statement: str) -> Vec<str> {
+/// What stands between the commas of a `CREATE` statement, inside its outer parentheses, and what comes after these. Nothing
+/// when they never end.
+fn parts(statement: str) -> (Vec<str>, Option<str>) {
     let sql = uncommented(statement)
     let bytes: [u8] = sql
     let out: Vec<str> = []
@@ -747,12 +762,15 @@ fn parts(statement: str) -> Vec<str> {
             if depth == 1 { from = at + 1 }
         } else if (b == ',' && depth == 1) || (b == ')' && depth == 1) {
             out.push(sql[from..at].trim())
-            if b == ')' { return out }
+            if b == ')' { return (out, .Some(sql[at + 1..].trim())) }
             from = at + 1
         } else if b == ')' && depth > 0 { depth -= 1 }
     }
-    out
+    (out, .None)
 }
+
+/// The sign that ends the quoted name at the start of `part`, or 0 when it isn't quoted.
+fn closing(part: str) -> u8 { match part.byte(0) { '"' => '"', '`' => '`', '[' => ']', _ => 0 } }
 
 /// The name at the start of a column's definition. Empty for a rule, and for a column that SQLite works out when it is
 /// asked for.
@@ -761,7 +779,7 @@ fn name_of(part: str) -> str {
     let all = std.text.lower(part)
     if (all.contains(" as (") || all.contains(" as(")) && !all.ends_with(" stored") { return "" }
     let bytes: [u8] = part
-    let close: u8 = match bytes[0] { '"' => '"', '`' => '`', '[' => ']', _ => 0 }
+    let close = closing(part)
     if close != 0 {
         let end = std.bytes.find_byte(bytes, 1, bytes.len(), close)
         return part[1..end].clone()

@@ -161,6 +161,77 @@ export function misnumbered(file: string, table: string): void {
   fs.writeFileSync(file, bytes);
 }
 
+/** How many bytes a value has in a row, by its type. */
+const lengthOf = (type: number) =>
+  type >= 12
+    ? Math.floor((type - 12) / 2)
+    : ([0, 1, 2, 3, 4, 6, 8, 8, 0, 0][type] ?? 0);
+
+/**
+ * Damages one entry of an index: of those whose first column is `key`, the one with the number `nth`. It leads to no row
+ * then, or it is `smaller` than the entries before it.
+ */
+export function misfiled(
+  file: string,
+  index: string,
+  key: string,
+  { nth, smaller = false }: { nth: number; smaller?: boolean },
+): void {
+  const db = new Database(file);
+  const [size = 0] = db.query("PRAGMA page_size").values().flat().map(Number);
+  const [root = 0] = db
+    .query("SELECT rootpage FROM sqlite_schema WHERE name = ?")
+    .values(index)
+    .flat()
+    .map(Number);
+  db.run("PRAGMA journal_mode = DELETE");
+  db.close();
+  const bytes = fs.readFileSync(file);
+  /** A number in as few bytes as possible, and the place after it. */
+  const numberAt = (from: number): readonly [number, number] => {
+    let value = 0;
+    for (let at = from; ; at++) {
+      const byte = bytes.readUInt8(at);
+      value = value * 128 + (byte % 128);
+      if (byte < 128) return [value, at + 1];
+    }
+  };
+  const entries: Array<{ first: number; row: number; length: number }> = [];
+  const look = (page: number) => {
+    const start = (page - 1) * size;
+    const isInner = bytes[start] === 2;
+    for (let k = 0; k < bytes.readUInt16BE(start + 3); k++) {
+      let at = start + bytes.readUInt16BE(start + (isInner ? 12 : 8) + 2 * k);
+      if (isInner) {
+        look(bytes.readUInt32BE(at));
+        at += 4;
+      }
+      const [, head] = numberAt(at);
+      const [length, types] = numberAt(head);
+      const first = head + length;
+      const lengths: Array<number> = [];
+      for (let next = types; next < first;) {
+        const [type, end] = numberAt(next);
+        lengths.push(lengthOf(type));
+        next = end;
+      }
+      if (bytes.toString("utf8", first, first + (lengths[0] ?? 0)) !== key)
+        continue;
+      // The number of the row comes last.
+      const last = lengths.pop() ?? 0;
+      const row = lengths.reduce((sum, n) => sum + n, first);
+      entries.push({ first, row, length: last });
+    }
+    if (isInner) look(bytes.readUInt32BE(start + 8));
+  };
+  look(root);
+  const entry = entries.at(nth);
+  if (entry === undefined || (!smaller && entry.length === 0))
+    throw new Error(`No entry of ${index} to damage`);
+  bytes.writeUInt8(smaller ? 33 : 127, smaller ? entry.first : entry.row);
+  fs.writeFileSync(file, bytes);
+}
+
 /** Makes home folders, which are gone after the last test of the file. */
 export function homes() {
   const root = fs.mkdtempSync(path.join(tmpdir(), "past-test-"));

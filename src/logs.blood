@@ -48,6 +48,8 @@ pub struct Trouble {
     pub why: str
 }
 
+pub fn Trouble.told(t: Trouble) -> str { "can't read ${t.path}: ${t.why}" }
+
 pub struct Found {
     pub files: Vec<File>
     pub troubles: Vec<Trouble>
@@ -181,30 +183,34 @@ fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { st
         // To ask for each of them would take long. The app of the thread above says enough about most.
         if all[k].is_inner() && (top == k || !all[top].has_one_app()) { children.push(all[k].id.clone()) }
     }
-    let made: Map<str, past.threads.Session> = if children.is_empty() { Map.new() } else {
+    let (made, bad_children): (Map<str, past.threads.Session>, Vec<str>) = if children.is_empty() { (Map.new(), []) } else {
         try { past.threads.subagents(path, children, mut db)? } catch { problem => {
             found.troubles.push(Trouble { path: path.clone(), why: problem.message() })
-            Map.new()
+            (Map.new(), [])
         } }
     }
     // Claude Code has a log for each of its subagents. The thread of the session above can have forgotten that session.
     let agents: Vec<str> = []
     for file in found.files { if file.app is .Claude && !file.parent.is_empty() && file.id.starts_with(AGENT) { agents.push(file.id[AGENT.len()..].clone()) } }
-    let made_for: Map<str, str> = if agents.is_empty() { Map.new() } else {
+    let (made_for, bad_agents): (Map<str, str>, Vec<str>) = if agents.is_empty() { (Map.new(), []) } else {
         try { past.threads.made_for(path, agents, mut db)? } catch { problem => {
             found.troubles.push(Trouble { path: path.clone(), why: problem.message() })
-            Map.new()
+            (Map.new(), [])
         } }
     }
     // Messages that T3 Code took over from elsewhere are in a log only when they came from there.
     let imported: Vec<str> = []
     for t in all { if t.imported && t.has_log(logs) { imported.push(t.id.clone()) } }
-    let first: Map<str, str> = if imported.is_empty() { Map.new() } else {
+    let (first, bad_imports): (Map<str, str>, Vec<str>) = if imported.is_empty() { (Map.new(), []) } else {
         try { past.threads.first_entries(path, imported, mut db)? } catch { problem => {
             found.troubles.push(Trouble { path: path.clone(), why: problem.message() })
-            Map.new()
+            (Map.new(), [])
         } }
     }
+    let damaged: Vec<str> = []
+    for t in all { if t.damaged || bad_children.contains(t.id) || bad_imports.contains(t.id) { damaged.push("thread ${t.id}") } }
+    for id in bad_agents { damaged.push("the thread of $AGENT$id") }
+    found.name_damaged(path, damaged)
     for k in 0..all.len() {
         let t = all[k]
         let top = above[k]
@@ -244,6 +250,18 @@ fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { st
             up = found.files[some[0]].parent.clone()
         }
     }
+}
+
+/// How many of them are named when a database is damaged for many threads.
+const MOST_NAMED: u64 = 3
+
+/// Notes for which threads the database at `path` is damaged. Those are searched as far as they can be read, and all the
+/// others as ever.
+fn Found.name_damaged(mut found: Found, path: str, which: Vec<str>) {
+    let why = past.reader.Problem.BadDatabase.message()
+    let named = std.num.min(which.len(), MOST_NAMED)
+    for k in 0..named { found.troubles.push(Trouble { path: "${which[k]} in $path", why: why.clone() }) }
+    if which.len() > named { found.troubles.push(Trouble { path: "${past.out.counted(which.len() - named, "more thread", "more threads")} in $path", why }) }
 }
 
 /// What T3 Code calls Claude Code.
