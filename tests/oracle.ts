@@ -1163,8 +1163,7 @@ function opencode(
           .get("content")
           .list.map((c) => c.get("text").text)
           .find((t) => t !== "");
-        const isThere =
-          notes.get("exists").value === true || said?.startsWith("Wrote ");
+        const isThere = notes.get("exists").value ?? said?.startsWith("Wrote ");
         touch(file, only?.how ?? (isThere === true ? "changed" : "created"));
       }
       if (name === "patch" || name === "apply_patch")

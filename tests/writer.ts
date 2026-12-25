@@ -34,7 +34,8 @@ const change = (n: number) =>
     db.run("UPDATE session_v2 SET time_updated = time_updated + 1");
   })();
 const end = Date.now() + Number(seconds) * 1000;
-let n = 1;
+// The session has a message already, with a lower number.
+let n = 10;
 while (Date.now() < end) {
   const many = 1 + Math.floor(random() * 20);
   for (let i = 0; i < many; i++) change(n++);

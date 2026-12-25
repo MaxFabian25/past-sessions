@@ -1187,7 +1187,7 @@ describe("the databases that apps write to", () => {
         for (let i = 0; i < count; i++) {
           n += 1;
           const text = `${String(n)} pool ${"x".repeat(9000)}`;
-          add.run(`msg_${String(n)}`, n + 1, JSON.stringify({ text }));
+          add.run(`msg_${String(n)}`, n + 9, JSON.stringify({ text }));
         }
       })();
     };

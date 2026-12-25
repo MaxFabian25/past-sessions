@@ -179,7 +179,11 @@ fn Message.touched(m: Message, name: str, input: std.json.Cursor, state: std.jso
         "read" => .Read,
         // The tool can create a file, too.
         "edit" => if changes.len() == 1 { changes[0].how } else { .Changed },
-        _ => if changes.len() == 1 { changes[0].how } else if past.json.truth_in(about, "exists")? || first_text(state)?.starts_with("Wrote ") { .Changed } else { .Created },
+        _ => {
+            // Version 1 notes whether the file was there. Its text is always the same, also once version 2 has the session.
+            let there = if past.json.field(about, "exists")? is .Some(_) { past.json.truth_in(about, "exists")? } else { first_text(state)?.starts_with("Wrote ") }
+            if changes.len() == 1 { changes[0].how } else if there { .Changed } else { .Created }
+        }
     }
     m.found(file, how, mut log)
 }
