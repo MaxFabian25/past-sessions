@@ -8,22 +8,23 @@ Verify changes with `bun run verify`. The first run downloads the pinned compile
 
 ## Files
 
-| File                                                                                 | What it does                                                                                   |
-| ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
-| `src/main.blood`                                                                     | The command line, the exit status and the notes on standard error                              |
-| `src/logs.blood`                                                                     | Finds the logs, and what a session is called                                                   |
-| `src/reader.blood`                                                                   | Gives a log in pieces of whole lines, in a fixed amount of memory                              |
-| `src/scan.blood`, `src/seek.blood`                                                   | Search all logs at once. Only lines that can match are read as JSON                            |
-| `src/claude.blood`, `src/codex.blood`, `src/antigravity.blood`, `src/opencode.blood` | Turn a line into messages, commands, and files. `src/record.blood` picks the one for the app   |
-| `src/sqlite.blood`                                                                   | Reads a SQLite database that another program writes to, without a lock and without changing it |
-| `src/database.blood`                                                                 | Takes the sessions of OpenCode and the folders of Antigravity's out of their databases         |
-| `src/patch.blood`                                                                    | Reads the files in a patch, for older logs of Codex                                            |
-| `src/text.blood`                                                                     | Finds and folds text, and makes it safe to print and to paste                                  |
-| `src/query.blood`                                                                    | Decides whether one of those is a match                                                        |
-| `src/print.blood`, `src/show.blood`                                                  | The output                                                                                     |
-| `src/out.blood`                                                                      | Writes it, and the notes, and gives the exit status when that fails                            |
-| `tests/oracle.ts`                                                                    | A second, simple reader. Its answers have to be the same as the program's                      |
-| `scripts/mistakes.ts`                                                                | Plants mistakes in copies of the source and names those that the tests miss                    |
+| File                                                           | What it does                                                                                 |
+| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `src/main.blood`                                               | The command line, the exit status and the notes on standard error                            |
+| `src/logs.blood`                                               | Finds the logs, and what a session is called                                                 |
+| `src/reader.blood`                                             | Gives a log in pieces of whole lines, in a fixed amount of memory                            |
+| `src/scan.blood`, `src/seek.blood`                             | Search all logs at once. Only lines that can match are read as JSON                          |
+| `src/claude.blood`, `src/codex.blood`, `src/antigravity.blood` | Turn a line into messages, commands, and files. `src/record.blood` picks the one for the app |
+| `src/opencode.blood`                                           | The same for a message of OpenCode                                                           |
+| `src/sqlite.blood`                                             | Reads a SQLite database that an app writes to, without a lock and without changing it        |
+| `src/database.blood`                                           | Takes OpenCode's sessions, and the folders of Antigravity's, out of their databases          |
+| `src/patch.blood`                                              | Reads the files in a patch, for older logs of Codex                                          |
+| `src/text.blood`                                               | Finds and folds text, and makes it safe to print and to paste                                |
+| `src/query.blood`                                              | Decides whether one of those is a match                                                      |
+| `src/print.blood`, `src/show.blood`                            | The output                                                                                   |
+| `src/out.blood`                                                | Writes it, and the notes, and gives the exit status when that fails                          |
+| `tests/oracle.ts`                                              | A second, simple reader. Its answers have to be the same as the program's                    |
+| `scripts/mistakes.ts`                                          | Plants mistakes in copies of the source and names those that the tests miss                  |
 
 A change in what counts as a match goes into the README, the program and `tests/oracle.ts`. Write the last one from the README and not from the Blood code, because a copied mistake would go unnoticed.
 

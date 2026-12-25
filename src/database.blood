@@ -250,13 +250,17 @@ fn parts(
     if !file.first && !d.tables.contains(name) { return true }
     let order = if file.first { "id" } else { "ordinal" }
     let t = table(d, name, ["message_id", order.clone(), "data"])?
-    let at = places(t, ["data", "id"])
+    let at = places(t, ["data", "id", "ordinal"])
     let key: Vec<str> = if file.first { [id.clone()] } else { [file.id.clone(), id.clone()] }
     let (root, ordered) = if file.first { index(d, name, ["message_id"], order)? } else { index(d, name, ["session_id", "message_id"], order)? }
     let all: Vec<Place> = []
     for e in d.entries(files, root, key)? {
         let p = Place { order: e.order, id: "", row: e.row }
-        if !ordered && file.first && d.find(files, t.root, e.row)? is .Yes { p.id = d.word(at[1]) }
+        // The parts of version 1 have no numbers, and their IDs have the order.
+        if !ordered && d.find(files, t.root, e.row)? is .Yes {
+            p.order = d.whole(at[2])
+            p.id = d.word(at[1])
+        }
         all.push(p)
     }
     if !ordered { all.sort_by { a, b => if a.order == b.order { a.id.cmp(b.id) } else { a.order.cmp(b.order) } } }

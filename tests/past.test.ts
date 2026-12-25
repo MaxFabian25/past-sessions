@@ -1511,7 +1511,8 @@ describe("Antigravity", () => {
     expect(stdout).toContain("lead agent  Look at the pool\n");
     expect(shown(home, child).map(({ role, text }) => [role, text])).toEqual([
       ["lead agent", "Look at the pool"],
-      ["lead agent", "And the queue"],
+      // The person can write to a subagent, too.
+      ["you", "And the queue"],
     ]);
     expect(last(run(home, ["sessions"]).stdout)).toBe("1 session.");
     expect(run(home, ["said", "pool", "--json"]).stdout).toContain(
