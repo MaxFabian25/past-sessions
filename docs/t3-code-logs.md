@@ -7,7 +7,7 @@ So the same message can be in two places, and `past` finds it once:
 - **When the app has a log of it,** the match comes from the log. It also has the title of the thread, and the address that opens the thread in T3 Code.
 - **When no log has it,** it comes from T3 Code's database. That is so when a log was deleted or never written, and for apps whose logs `past` doesn't know, such as Cursor.
 
-The forms below come from T3 Code's public source, read at `v0.1.18-nightly.20261224.6746`, and from the databases of two computers. `scripts/record-threads.ts` looks at real rows and notes in `tests/t3-forms.json` which names of fields the made-up rows of the tests share with them. The tests name every form that no real row had.
+The forms below come from T3 Code's public source, read at `v0.1.18-nightly.20261225.6774`, and from the databases of two computers. `scripts/record-threads.ts` looks at real rows and notes in `tests/t3-forms.json` which names of fields the made-up rows of the tests share with them. The tests name every form that no real row had.
 
 ## How much only T3 Code has
 
@@ -41,13 +41,28 @@ T3 Code also keeps settings, sign-ins, and scheduled tasks in this database. `pa
 
 ## What counts once
 
-**A run belongs to a session.** A run is all that an app does for one message. `past` takes the session from `nativeThreadId`. Older versions of T3 Code didn't write that. Then it is the session that the thread has now, or none when the app never started.
+**A run belongs to a session.** A run is all that an app does for one message. `past` takes the session from `nativeThreadId`. Older versions of T3 Code didn't write that. Then it is the session that the thread has now, or none when the app never started. So when an app went on under a new ID since such a run, and the log of the old ID is gone while the new one has a log, `past` misses the messages of that run without a note.
 
 - **When a session of a run has a log,** no entry of that run counts from the database.
 - **Otherwise all of them count,** also when other runs of the same thread have a log.
-- **An entry without a run** goes by the session that it names itself.
+- **An entry without a run** goes by the session that it names itself. Those that name none were written elsewhere, and the next paragraph is about them.
 
-On the laptop, this was compared with the logs themselves. Every message of a run whose session had a log was in that log. That holds only since `past` counts what Claude tells you before it uses a tool. Newer models write it as a second block of thinking, and T3 Code shows it as a message.
+On the laptop, this was compared with the logs themselves. Every message of a run whose session had a log was in that log, or the log has a pointer to it, as below. That holds only since `past` counts what Claude tells you before it uses a tool. Newer models write it as a second block of thinking, and T3 Code shows it as a message.
+
+**T3 Code takes messages over that were written elsewhere.** They name no run and no session, and the start of the entry's ID says which of three importers wrote them:
+
+| Start of `turn_item_id`    | Where the messages come from                | Do they count from the database?                                                                               |
+| -------------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `migration:v1:`            | The first version of T3 Code                | Yes, also when an app that has a log went on with the thread                                                   |
+| `thread-import:v1:`        | A thread that you moved here from elsewhere | Yes, in the same way                                                                                           |
+| `agent-session-import:v2:` | A session of an app on this computer        | Only when the log of that session is gone. The thread's ID ends with the session's, as in `import:APP:SESSION` |
+
+When an app goes on with such a thread, it gets the old messages as history, and `past` doesn't count that (see [below](#who-wrote-a-message)). Two things can't be told from the database:
+
+- **Which old logs belong to a thread of the first version.** An old table has at most the last session, and `past` doesn't read it, because it doesn't say which messages were in that session. So when such a log is still there, each of its messages is found twice.
+- **Who sent a message in a moved thread.** One from another agent counts as yours there.
+
+**A long message from the agent of another thread** isn't in Codex's log. Since 18 December 2026, T3 Code writes only a pointer there: `Read the message with t3_thread_read {"threadId":…,"itemId":…}`. `past` takes the text from the entry with that ID and shows it at the pointer's line in the log. When T3 Code doesn't have the entry any more, a note names that line.
 
 **An app can go on under a new ID,** for example when it shortens a long session. T3 Code then has the new ID in `provider_threads`, and the older ones only in `run_attempts`. The logs of both belong to the thread.
 
@@ -55,7 +70,7 @@ On the laptop, this was compared with the logs themselves. Every message of a ru
 
 ## What the results show
 
-- **`app`** is the app that ran, such as `claude` or `cursor`, wherever the match comes from. When several ran in a thread, it is the last one of those without a log.
+- **`app`** is the app that ran, such as `claude` or `cursor`, wherever the match comes from. When several ran in a thread, it is the last one of those without a log. So `--app claude` leaves out what Claude Code said in a thread where Cursor ran after it, when neither has a log.
 - **`thread`** is T3 Code's ID of the thread, and **`link`** is the address `https://app.t3.codes/threads/COMPUTER/THREAD`. It opens in the app and in the browser.
 - **`session`** is the ID of the session when there is a log, and otherwise that of the thread. `past show` takes both.
 - **`line`** is T3 Code's own number for the entry in its thread. T3 Code deletes old entries, and the numbers of the others stay.
@@ -104,19 +119,24 @@ T3 Code writes `toolNonExecutionKind` for Claude Code and Codex only. A command 
 
 T3 Code sends messages to the agent too, for example when a task that the agent gave another one has ended. Nobody said these, so they are left out.
 
-| In the database                                               | Shown as     |
-| ------------------------------------------------------------- | ------------ |
-| `createdBy` is `user`, or the message has a `scheduledTaskId` | `you`        |
-| `createdBy` is `agent`, and `creationSource` is `server`      | nothing      |
-| `idleCompaction` is there: T3 Code shortens a waiting session | nothing      |
-| Any other                                                     | `lead agent` |
+| In the database                                                | Shown as     |
+| -------------------------------------------------------------- | ------------ |
+| `createdBy` is `user`, or the message has a `scheduledTaskId`  | `you`        |
+| `createdBy` is `agent`, and `creationSource` is `server`       | nothing      |
+| `idleCompaction` is there: T3 Code shortens a waiting session  | nothing      |
+| `text` is `Continue where you left off.`, which a button sends | nothing      |
+| Any other                                                      | `lead agent` |
 
 **The log of an app has all of these as messages of the person,** so there `past` goes by the words that T3 Code puts around them:
 
-- **`[T3 Code: … sent this message, not the user.]`** on the first line: another agent wrote it. It is shown as `lead agent`, without that line.
+- **`[T3 Code: … sent this message, not the user.]`** on the first line: another agent wrote it. It is shown as `lead agent`, without that line. T3 Code doesn't write the line above a message that starts with a slash or with a word such as `$deploy`, so `past` shows that one as yours.
 - **`[T3 Code: … sent this prompt, not the user typing in this chat.]`:** you had T3 Code send it at a time that you set. It is shown as yours.
 - **Notes about what T3 Code did,** such as `Delegated task finished.` or `Note: the T3 server restarted, and …`: left out, and your own text below such a note stays.
+- **`Continue where you left off.`:** T3 Code sends this when a usage limit ends, and when you press the button to go on. It is left out, also when you typed exactly that.
+- **The history of the thread,** from `Context handoff (` on, when another app goes on with it: left out, because each of these messages counts where it was said. The same goes for what happened beside a side chat, and for the answer of a scheduled run.
 - **Its instructions for the agent,** between `<t3_code_instructions>` tags or in a paragraph that starts with `<runtime_info>`: left out.
+
+**Your own text starts below the line `User message:`** when T3 Code wrote anything above it. An old message in the history can have such a line too, and so can yours. T3 Code says how many old messages there are, so `past` skips that many and takes the first such line after them. Nothing of yours is lost that way. Only when the last old message has the line itself, the rest of that message counts as yours. One message in the log can also hold several, for example one from an agent and then yours below `User message:`. Each counts with who wrote it.
 
 These words can change with every version of T3 Code. A message with new ones is shown as yours.
 
@@ -124,4 +144,5 @@ These words can change with every version of T3 Code. A message with new ones is
 
 - **Threads of the first version of T3 Code** whose messages it didn't take over.
 - **Pictures and files** that you sent with a message.
+- **Old messages of a deleted thread** that are left only in the history which another app got.
 - **What an agent on another computer did.** Its thread is in the database there.
