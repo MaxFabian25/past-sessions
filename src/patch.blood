@@ -10,12 +10,21 @@ pub struct Change {
     pub renamed: str = ""
 }
 
+/// Whether the file has another name now. A patch can also move it to the same place in other words.
+pub fn Change.is_renamed(c: Change) -> bool { !c.renamed.is_empty() && plain(c.renamed) != plain(c.file) }
+
+fn plain(name: str) -> str {
+    let out = name.clone()
+    while out.starts_with("./") { out = out[2..].clone() }
+    out
+}
+
 /// What happened to which file. A renamed one is a change of the old one, and a new one.
 pub fn by_file(all: Vec<Change>) -> Vec<(str, past.entry.How)> {
     let out: Vec<(str, past.entry.How)> = []
     for c in all {
         out.push((c.file.clone(), c.how))
-        if !c.renamed.is_empty() { out.push((c.renamed.clone(), .Created)) }
+        if c.is_renamed() { out.push((c.renamed.clone(), .Created)) }
     }
     out
 }
@@ -28,20 +37,21 @@ pub fn changes(patch: str) -> Vec<Change> {
     let in_update = false
     for line in patch.lines() {
         let head = if in_update { line.trim_end() } else { line.trim() }
-        if after(head, "*** Add File: ") is .Some(file) {
+        if after(head, "*** Add File:") is .Some(file) {
             out.push(Change { file, how: .Created })
             in_update = false
-        } else if after(head, "*** Delete File: ") is .Some(file) {
+        } else if after(head, "*** Delete File:") is .Some(file) {
             out.push(Change { file, how: .Deleted })
             in_update = false
-        } else if after(head, "*** Update File: ") is .Some(file) {
+        } else if after(head, "*** Update File:") is .Some(file) {
             out.push(Change { file, how: .Changed })
             in_update = true
-        } else if in_update && after(head, "*** Move to: ") is .Some(file) {
+        } else if in_update && after(head, "*** Move to:") is .Some(file) {
             out[out.len() - 1].renamed = file
         }
     }
     out
 }
 
-fn after(line: str, mark: str) -> Option<str> { if line.starts_with(mark) { .Some(line[mark.len()..].clone()) } else { .None } }
+/// The name after `mark`. OpenCode also takes one with more spaces before it, or with none.
+fn after(line: str, mark: str) -> Option<str> { if line.starts_with(mark) { .Some(line[mark.len()..].trim_start()) } else { .None } }

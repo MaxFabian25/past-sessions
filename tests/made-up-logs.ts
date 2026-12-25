@@ -90,7 +90,10 @@ export interface Story {
   readonly written?: "first" | "inside" | "apart";
   /** For OpenCode: the session that this one goes on from, with copies of its messages. */
   readonly from?: string;
-  /** For OpenCode: someone deleted the session, and only the copies of its messages are left. */
+  /**
+   * For OpenCode: someone deleted the session, and only the copies of its messages are left. When version 2 had taken it
+   * over, version 1 still has it.
+   */
   readonly deleted?: boolean;
   /** For OpenCode: how many messages are left after someone took the others back. Another session can still have copies. */
   readonly left?: number;

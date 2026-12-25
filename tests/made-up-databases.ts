@@ -895,6 +895,7 @@ function putSecond(put: Put, story: Story, all: ReadonlyArray<Numbered>): void {
 function putFirst(
   put: Put,
   story: Story,
+  made: number,
   all: ReadonlyArray<Row & { readonly id?: string }> = firstRows(story),
 ): void {
   put("session", {
@@ -905,7 +906,7 @@ function putFirst(
     directory: story.folder,
     title: story.title ?? `New session - ${story.start}`,
     version: "1.4.3",
-    time_created: Date.parse(story.start),
+    time_created: made,
     time_updated: Date.parse(story.start),
   });
   // An index has the order, or the time and the ID have. The rows themselves can be in any.
@@ -944,16 +945,22 @@ function firstAgain(
   taken: number,
 ): Array<Row & { readonly id: string }> {
   const name = `msg_${story.id.slice(4)}`;
-  const old = (id: string, at: number) => ({
-    type: "message",
-    id,
-    at,
-    data: { role: "user" },
-    parts: [{ type: "text", text: "deploy the pool as before" }],
-  });
+  const originals = firstRows(story);
   return [
-    ...all.filter((row) => row.at < taken).map((row) => old(row.id, row.at)),
-    old(`${name}back`, taken - 1000),
+    // What version 1 wrote. Version 2 has the same in its own form.
+    ...all
+      .filter((row) => row.at < taken)
+      .flatMap(({ id, at }, i) => {
+        const row = originals[i];
+        return row === undefined ? [] : [{ ...row, id, at }];
+      }),
+    {
+      type: "message",
+      id: `${name}back`,
+      at: taken - 1000,
+      data: { role: "user" },
+      parts: [{ type: "text", text: "deploy the pool as before" }],
+    },
     ...firstRows({
       ...story,
       start: new Date(wentOn(all)).toISOString(),
@@ -1073,10 +1080,15 @@ export function databasesOf(
     );
   }
   const all = stories.filter((story) => story.app === "opencode");
-  const own = all.filter((story) => story.deleted !== true);
-  const first = own.filter((story) => story.written === "first");
-  const second = own.filter((story) => story.written !== "first");
-  if (own.length === 0) return out;
+  const first = all.filter(
+    (story) => story.deleted !== true && story.written === "first",
+  );
+  const second = all.filter(
+    (story) =>
+      story.written !== "first" &&
+      (story.deleted !== true || story.late !== undefined),
+  );
+  if (first.length + second.length === 0) return out;
   const rows = new Map(
     second.map((story) => [story, numbered(story, all)] as const),
   );
@@ -1090,15 +1102,32 @@ export function databasesOf(
       [
         ...(first.length + again.length === 0
           ? []
-          : [...FIRST, ...(FIRST_INDEXES[own.length % 2] ?? [])]),
+          : [
+              ...FIRST,
+              ...(FIRST_INDEXES[(first.length + second.length) % 2] ?? []),
+            ]),
         ...(second.length === 0 && first.length > 0 ? [] : SECOND),
         ...(second.some((story) => story.written === "apart") ? PARTS : []),
       ],
       (put) => {
-        for (const story of first) putFirst(put, story);
-        for (const [story, messages] of rows) putSecond(put, story, messages);
+        // When version 2 lacks one of these, version 1 made it later.
+        for (const story of first)
+          putFirst(
+            put,
+            story,
+            again.length === 0
+              ? Date.parse(story.start)
+              : Math.max(taken, Date.parse(story.start)),
+          );
+        for (const [story, messages] of rows)
+          if (story.deleted !== true) putSecond(put, story, messages);
         for (const story of again)
-          putFirst(put, story, firstAgain(story, rows.get(story) ?? [], taken));
+          putFirst(
+            put,
+            story,
+            Math.min(taken - 1, Date.parse(story.start)),
+            firstAgain(story, rows.get(story) ?? [], taken),
+          );
         if (again.length > 0)
           put("kv", {
             key: "migration.v1-v2",

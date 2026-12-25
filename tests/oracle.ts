@@ -389,10 +389,12 @@ function patched(
   let last = "";
   for (const line of patch.split("\n")) {
     const header =
-      /^( *)\*\*\* (Add|Delete|Update|Move) (?:File|to): (.*)$/.exec(line);
+      /^( *)\*\*\* (Add|Delete|Update|Move) (?:File|to):(.*)$/.exec(line);
     if (header === null || (last === "Update" && header[1] !== "")) continue;
     const [, , kind = "", file = ""] = header;
     if (kind !== "Move") last = kind;
+    // It can be moved to where it is.
+    else if (isSame(file.trim(), out.at(-1)?.file ?? "")) continue;
     out.push({
       file: file.trim(),
       how: { Delete: "deleted", Update: "changed" }[kind] ?? "created",
@@ -857,15 +859,21 @@ const HOWS: Readonly<Record<string, string>> = {
   deleted: "deleted",
 };
 
+/** Two names for one place, seen from the same folder. */
+const isSame = (one: string, other: string) =>
+  path.posix.normalize(one) === path.posix.normalize(other);
+
 /** The old name for each part of a patch that renames a file, and an empty text for each other part. */
 const renamed = (patch: string) =>
   patch
-    .split(/^(?=\*\*\* (?:Add|Delete|Update) File: )/m)
+    .split(/^(?=\*\*\* (?:Add|Delete|Update) File:)/m)
     .slice(1)
     .map((part) => {
       const [, from = "", to] =
-        /^\*\*\* Update File: (.*)\n\*\*\* Move to: (.*)/.exec(part) ?? [];
-      return to === undefined || to.trim() === from.trim() ? "" : from.trim();
+        /^\*\*\* Update File:(.*)\n\*\*\* Move to:(.*)/.exec(part) ?? [];
+      return to === undefined || isSame(from.trim(), to.trim())
+        ? ""
+        : from.trim();
     });
 
 /** How a command ended that started. */
@@ -890,7 +898,11 @@ function toolEnd(state: Any): ReturnType<typeof endedAs> & {
 } {
   const about = notesOf(state);
   const texts = state.get("content").list.map((c) => c.get("text").text);
-  const text = [state.get("output").text, ...texts].find((t) => t !== "") ?? "";
+  const own = [state.get("output").text, ...texts].find((t) => t !== "") ?? "";
+  // The app's notes still have what it cleared, and what a command has printed that has no end.
+  const text = /^(\[Old tool result content cleared\])?$/.test(own)
+    ? about.get("output").text
+    : own;
   const error = state.get("error");
   switch (state.get("status").text) {
     case "completed": {
@@ -898,17 +910,21 @@ function toolEnd(state: Any): ReturnType<typeof endedAs> & {
       return { ...end, output: end.shell === undefined ? printedBy(text) : "" };
     }
     case "interrupted":
-      return { result: "ended", output: "" };
+      return { result: "ended", output: printedBy(text) };
     case "error": {
       if (error.value === undefined)
         return { result: "failed", output: printedBy(text) };
+      // Version 1 was still at it when version 2 took the session over.
+      if (error.get("type").text === "tool.interrupted")
+        return { result: "unknown", output: printedBy(text) };
       const why = error.text === "" ? error.get("message").text : error.text;
       if (about.get("interrupted").value === true) {
+        const said = text === "" ? why : text;
         const notice = about.get("notice").text;
-        const isThere = notice !== "" && why.endsWith(notice);
+        const isThere = notice !== "" && said.endsWith(notice);
         return {
           result: "ended",
-          output: isThere ? why.slice(0, -notice.length).trimEnd() : why,
+          output: isThere ? said.slice(0, -notice.length).trimEnd() : said,
         };
       }
       const isStopped =
@@ -922,7 +938,7 @@ function toolEnd(state: Any): ReturnType<typeof endedAs> & {
       };
     }
     default:
-      return { result: "unknown", output: "" };
+      return { result: "unknown", output: printedBy(text) };
   }
 }
 
@@ -963,7 +979,10 @@ function laterEnd(
   return { result, ...(exit === undefined ? {} : { exit }), output };
 }
 
-/** The rows of a session's messages in their order: those of version 2, and those that only version 1 has. */
+/**
+ * The rows of a session's messages in their order: those of version 2, and those that only version 1 has. When version 2
+ * has a message from version 1, its old row says what it was.
+ */
 function messagesOf(
   db: Database,
   id: string,
@@ -983,18 +1002,22 @@ function messagesOf(
   if (!hasTable(db, "message")) return out;
   const known = new Set(out.map(({ row }) => row.get("id").text));
   const time = (row: Any) => row.get("time_created").number ?? 0;
-  for (const row of select(
+  const olds = select(
     db,
-    "SELECT * FROM message WHERE session_id = ? AND time_created >= ? ORDER BY time_created, id",
+    "SELECT * FROM message WHERE session_id = ? ORDER BY time_created, id",
     id,
-    since,
-  )) {
-    if (known.has(row.get("id").text)) continue;
+  );
+  for (const row of olds) {
+    if (known.has(row.get("id").text) || time(row) < since) continue;
     // It comes before the first one of version 2 that is newer.
     const next = out.findIndex((m) => !m.isFirst && time(m.row) > time(row));
     out.splice(next < 0 ? out.length : next, 0, { row, isFirst: true });
   }
-  return out;
+  const originals = new Map(olds.map((row) => [row.get("id").text, row]));
+  return out.map((m) => {
+    const row = originals.get(m.row.get("id").text);
+    return row === undefined ? m : { row, isFirst: true };
+  });
 }
 
 /** A session of OpenCode. The number of a message is its place in the session. Messages of version 1 count from `since` on. */
@@ -1169,7 +1192,12 @@ function opencode(
         return [
           { file: before, how: "changed" },
           { file, how: before === "" ? how : "created" },
-          { file: f.get("movePath").text, how: "created" },
+          {
+            file: isSame(file, f.get("movePath").text)
+              ? ""
+              : f.get("movePath").text,
+            how: "created",
+          },
         ].filter((c) => c.file !== "");
       });
       const file = input.get("path").text || input.get("filePath").text;
@@ -1207,7 +1235,7 @@ function opencode(
       say(
         person,
         joined(
-          "\n",
+          "\n\n",
           parts
             .filter(
               (p) =>
@@ -1218,7 +1246,19 @@ function opencode(
             .map((p) => p.get("text").text),
         ),
       );
-    else if (kind === "user") say(person, data.get("text").text);
+    else if (kind === "user")
+      say(
+        person,
+        data
+          .get("text")
+          .text.split("\n\n")
+          // This stands in place of a file that version 1 had with the message.
+          .filter(
+            (p) =>
+              !/^\[Attachment unavailable after migration: .*\)\]$/s.test(p),
+          )
+          .join("\n\n"),
+      );
     if (kind === "shell" && data.get("command").text !== "") {
       const exit = data.get("exit").number;
       const status = data.get("status").text;
@@ -1284,19 +1324,39 @@ function opencodeIn(db: Database): Array<Kept> {
     ? select(db, "SELECT * FROM kv WHERE key = 'migration.v1-v2'")
     : [];
   const since = start?.get("time_created").number ?? 0;
+  const state = parsed(start?.get("value").text ?? "");
+  /** Whether version 2 has taken this session over. It begins with the last ID. */
+  const isTaken = (id: string) =>
+    state.get("phase").text === "completed" ||
+    (state.get("cursor").text !== "" && id >= state.get("cursor").text);
   const news = hasTable(db, "session_v2")
     ? select(db, "SELECT * FROM session_v2")
     : [];
   const ids = new Set(news.map((row) => row.get("id").text));
-  const olds = hasTable(db, "session")
-    ? select(db, "SELECT * FROM session").filter(
-        (row) => !ids.has(row.get("id").text),
-      )
-    : [];
-  for (const row of olds) ids.add(row.get("id").text);
+  const olds = (
+    hasTable(db, "session") ? select(db, "SELECT * FROM session") : []
+  )
+    .filter((row) => !ids.has(row.get("id").text))
+    .map((row) => ({
+      row,
+      // Someone deleted it in version 2, and version 1 can have gone on with it.
+      from:
+        (row.get("time_created").number ?? 0) < since &&
+        isTaken(row.get("id").text)
+          ? since
+          : 0,
+    }))
+    .filter(
+      ({ row, from }) =>
+        from === 0 || messagesOf(db, row.get("id").text, from).length > 0,
+    );
+  for (const { row } of olds) ids.add(row.get("id").text);
   return [
     ...news.map((row) => ({ ...opencode(db, row, since, ids), since })),
-    ...olds.map((row) => ({ ...opencode(db, row, 0, ids), since: 0 })),
+    ...olds.map(({ row, from }) => ({
+      ...opencode(db, row, from, ids),
+      since: from,
+    })),
   ];
 }
 

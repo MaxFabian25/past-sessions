@@ -13,7 +13,7 @@ pub struct Session {
     pub title: str
     /// When it last changed, in milliseconds since 1970.
     pub changed: i64
-    /// Messages in the table of version 1 count from this time on. See `taken_over`.
+    /// Messages that only the table of version 1 has count from this time on. See `Takeover`.
     pub since: i64
 }
 
@@ -58,22 +58,29 @@ fn sessions_in(mut d: past.sqlite.Database, files: past.sqlite.Files) -> Vec<Ses
     if d.tables.is_empty() { return out }
     if !d.tables.contains("session_v2") && !d.tables.contains("session") { fail .UnknownDatabase }
     let known: Set<str> = Set.new()
-    for (name, since) in [("session_v2", taken_over(mut d, files)?), ("session", std.i64.MIN)] {
+    let taken = taken_over(mut d, files)?
+    for name in ["session_v2", "session"] {
         if !d.tables.contains(name) { continue }
         let t = table(d, name, ["id", "directory", "time_updated"])?
-        let at = places(t, ["id", "parent_id", "fork_session_id", "directory", "title", "time_updated"])
-        let all: Vec<Session> = []
+        let at = places(t, ["id", "parent_id", "fork_session_id", "directory", "title", "time_updated", "time_created"])
+        let all: Vec<(Session, bool)> = []
         d.walk(files, t.root) { r =>
-            all.push(Session {
-                id: r.word(at[0]), parent: r.word(at[1]), origin: r.word(at[2]), folder: r.word(at[3]), title: r.word(at[4])
-                changed: r.whole(at[5]), since
-            })
+            let id = r.word(at[0])
+            // Version 2 had it, so someone deleted it there.
+            let gone = name == "session" && r.whole(at[6]) < taken.since && taken.has(id)
+            all.push((Session {
+                id, parent: r.word(at[1]), origin: r.word(at[2]), folder: r.word(at[3]), title: r.word(at[4])
+                changed: r.whole(at[5]), since: if gone || name == "session_v2" { taken.since } else { std.i64.MIN }
+            }, gone))
         }?
-        for s in move all {
+        for (s, gone) in move all {
             if known.contains(s.id) { continue }
             known.insert(s.id.clone())
+            let last = last_change(mut d, files, s.id, s.since)?
+            // Version 1 can have gone on with it after that.
+            if gone && last == 0 { continue }
             // The app doesn't note every change of a session there.
-            s.changed = std.num.max(s.changed, last_change(mut d, files, s.id, since)?)
+            s.changed = std.num.max(s.changed, last)
             out.push(s)
         }
     }
@@ -83,14 +90,34 @@ fn sessions_in(mut d: past.sqlite.Database, files: past.sqlite.Files) -> Vec<Ses
 /// The key that version 2 has in its table `kv` for taking the sessions of version 1 over.
 const TAKEN: str = "migration.v1-v2"
 
-/// When version 2 started to take the sessions of version 1 over, or the first time there is. Version 1 can go on with
-/// such a session, and those messages are in its own table only. Older ones that version 2 lacks were taken back there.
-fn taken_over(mut d: past.sqlite.Database, files: past.sqlite.Files) -> i64 needs { std.sys.Fs } fails { past.reader.Problem } {
-    let out = std.i64.MIN
+/// How far version 2 has come with taking the sessions of version 1 over. It leaves the rows of version 1 as they are, and
+/// never deletes one, also not when someone deletes a session or takes messages back in version 2. Version 1 can go on
+/// with such a session, and what is new then is in its own tables only.
+struct Takeover {
+    /// When it started, or the first time there is.
+    since: i64
+    /// It goes through the IDs from the last one down, and this one is done. Empty for all of them.
+    down_to: Option<str>
+}
+
+fn Takeover.has(t: Takeover, id: str) -> bool { match t.down_to { .Some(last) => id >= last, .None => false } }
+
+fn taken_over(mut d: past.sqlite.Database, files: past.sqlite.Files) -> Takeover needs { std.sys.Fs } fails { past.reader.Problem } {
+    let out = Takeover { since: std.i64.MIN, down_to: .None }
     let t = d.tables.lookup("kv") ?? return out
-    let at = places(t, ["key", "time_created"])
-    d.walk(files, t.root) { r => if r.word(at[0]) == TAKEN { out = r.whole(at[1]) } }?
+    let at = places(t, ["key", "time_created", "value"])
+    d.walk(files, t.root) { r =>
+        if r.word(at[0]) == TAKEN { out = Takeover { since: r.whole(at[1]), down_to: (try down_to(r.text(at[2]))).ok() ?? .None } }
+    }?
     out
+}
+
+/// The ID down to which all is done, as version 2 notes it: `{"phase":"sessions","cursor":"ses_…"}`, or `completed`.
+fn down_to(value: [u8]) -> Option<str> fails { std.json.Bad } {
+    let top = std.json.Cursor.new(value)
+    if past.json.text_in(top, "phase")? == "completed" { return .Some("") }
+    let last = past.json.text_in(top, "cursor")?
+    if last.is_empty() { .None } else { .Some(last) }
 }
 
 /// Which of those two tables there are.
@@ -126,7 +153,14 @@ fn last_change(mut d: past.sqlite.Database, files: past.sqlite.Files, id: str, s
 }
 
 /// A message in its place in the session: the version of its table, and what orders it there.
-struct Place { first: bool, order: i64, id: str, row: u64 }
+struct Place {
+    first: bool
+    order: i64
+    id: str
+    row: u64
+    /// Where the table of version 1 has the message, when version 2 took it over from there.
+    original: Option<u64> = .None
+}
 
 /// Whether `p` comes after `last` in the same table.
 fn Place.after(p: Place, last: Place) -> bool { if p.order == last.order { p.id > last.id } else { p.order > last.order } }
@@ -165,17 +199,24 @@ fn messages(mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.lo
     let late = all.try_pop() ?? []
     let own = all.try_pop() ?? return late
     if late.is_empty() { return own }
-    // Version 2 keeps the IDs of the messages that it takes over.
+    // Version 2 keeps the IDs of the messages that it takes over. It writes them in its own form, and that lacks a part of
+    // what was in them. So the old row says what a message was, and the new one that it is still there, and where.
     let t = table(d, message_table(false), ["id", "time_created"])?
     let at = places(t, ["id", "time_created"])
+    let originals: Map<str, u64> = Map.new()
+    for p in late { originals.insert(p.id.clone(), p.row) }
     let known: Set<str> = Set.new()
     let written: Vec<i64> = []
-    for p in own {
+    for p in mut own {
         let there = d.find(files, t.root, p.row)? is .Yes
-        if there { known.insert(d.word(at[0])) }
+        if there {
+            let id = d.word(at[0])
+            p.original = originals.lookup(id)
+            known.insert(id)
+        }
         written.push(if there { d.whole(at[1]) } else { std.i64.MIN })
     }
-    late.retain { p => !known.contains(p.id) }
+    late.retain { p => p.order >= file.since && !known.contains(p.id) }
     let out: Vec<Place> = []
     let next: u64 = 0
     for k in 0..own.len() {
@@ -198,13 +239,11 @@ fn of_version(mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.
     let out: Vec<Place> = []
     let at = places(t, ["id", order.clone()])
     for e in d.entries(files, root, [file.id.clone()])? {
-        if first && ordered && e.order < file.since { continue }
         let p = Place { first, order: e.order, id: "", row: e.row }
         // The numbers are all different. The times aren't, and then the ID decides.
         if (order != "seq" || !ordered) && d.find(files, t.root, e.row)? is .Yes {
             p.order = d.whole(at[1])
             p.id = d.word(at[0])
-            if first && p.order < file.since { continue }
         }
         out.push(p)
     }
@@ -295,8 +334,9 @@ fn piece(
 fn line(
     mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.logs.File, place: Place, origin: Map<i64, i64>, mut out: std.bytes.Bytes,
 ) -> bool needs { std.sys.Fs } fails { past.reader.Problem } {
-    let t = table(d, message_table(place.first), [])?
-    match d.find(files, t.root, place.row)? {
+    let first = place.first || place.original is .Some(_)
+    let t = table(d, message_table(first), [])?
+    match d.find(files, t.root, place.original ?? place.row)? {
         .Yes => (),
         .No => return true,
         .TooLong => return false,
@@ -308,9 +348,9 @@ fn line(
     // the message back in the first session, only the copy is left.
     let number = d.whole(at[3])
     let copied = match origin.lookup(number) { .Some(time) => time == d.whole(at[4]) && id.ends_with("_$number"), .None => false }
-    out.push_str(if copied && !place.first { COPIED } else { "{" })
+    out.push_str(if copied && !first { COPIED } else { "{" })
     out.push_str("\"type\":")
-    let kind = if place.first { FIRST } else { d.word(at[2]) }
+    let kind = if first { FIRST } else { d.word(at[2]) }
     std.json.push_str(mut out, kind)
     out.push_str(",\"time\":")
     out.push_i64(d.whole(at[4]))
@@ -319,7 +359,7 @@ fn line(
     if data.is_empty() { out.push_str("null") } else { out.push_bytes(data) }
     if kind == FIRST || kind == "assistant" {
         out.push_str(",\"parts\":[")
-        if !parts(mut d, files, file, place.first, id, mut out)? { return false }
+        if !parts(mut d, files, file, first, id, mut out)? { return false }
         out.push_byte(']')
     }
     out.push_byte('}')

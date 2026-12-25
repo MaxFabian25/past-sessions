@@ -292,6 +292,8 @@ pub enum Note {
     NoFolder
     /// A type of record, or of a part of one, that this program doesn't know.
     Strange { kind: str }
+    /// OpenCode threw away what this many commands had printed.
+    Cleared { commands: u64 }
 }
 
 /// The log in words. A database has many sessions, so its path isn't enough.
@@ -305,6 +307,7 @@ pub fn Note.told(note: Note, path: str, line: u64) -> str {
         .Broken => "line $line of $path may have your text, but it isn't whole, so it was left out",
         .NoFolder => "can't tell the folder of $path, because its first line isn't whole",
         .Strange { kind } => "line $line of $path may have your text, in a form that past doesn't know: '$kind'",
+        .Cleared { commands } => "OpenCode has cleared what ${past.out.counted(commands, "command", "commands")} in $path had printed",
     }
 }
 
