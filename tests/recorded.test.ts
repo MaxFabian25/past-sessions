@@ -7,44 +7,17 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { compare, run } from "./compare.ts";
-import { homes, last, shown, story } from "./homes.ts";
+import { homes, last, recorded, shown, story } from "./homes.ts";
+import type { Recorded } from "./homes.ts";
 import type { Step } from "./made-up-logs.ts";
 import { Any, OPENCODE, readAll } from "./oracle.ts";
-import recorded from "./opencode-rows.json";
+import written from "./opencode-rows.json";
 
 const { root, homeOf, homeWith } = homes();
 const FILE = `${OPENCODE}/opencode.db`;
 
-type Rows = Readonly<
-  Record<
-    string,
-    ReadonlyArray<Readonly<Record<string, string | number | null>>>
-  >
->;
-const ROWS: Rows = recorded.rows;
-/** Columns that the recording leaves out have to stay empty here. */
-const TABLES = recorded.tables.map((sql) =>
-  sql.replaceAll(/ NOT NULL/g, "").replaceAll(/,\s*CONSTRAINT `fk_.*/g, ""),
-);
-
-const home = homeWith([]);
-fs.mkdirSync(path.join(home, OPENCODE), { recursive: true });
-{
-  const db = new Database(path.join(home, FILE), { create: true });
-  db.transaction(() => {
-    for (const sql of TABLES) db.run(sql);
-    for (const [table, rows] of Object.entries(ROWS))
-      for (const row of rows)
-        db.query(
-          `INSERT INTO ${table} (${Object.keys(row).join(",")}) VALUES (${Object.keys(
-            row,
-          )
-            .map(() => "?")
-            .join(",")})`,
-        ).run(...Object.values(row));
-  })();
-  db.close();
-}
+const ROWS: Recorded["rows"] = written.rows;
+const home = homeWith([recorded(written)]);
 
 /** What the program shows of the session with this title. */
 const all = (title: string) => {

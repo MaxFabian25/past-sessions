@@ -1,8 +1,8 @@
 /**
  * Lets version 1 of OpenCode write a session for each state that one can be in, and version 2 take them over:
  * `bun scripts/record-takeover.ts VERSION-1 VERSION-2 > tests/takeover-1.2.0.json`, with the paths of the two programs.
- * It saves the rows from before and after, so that the tests can compare what `past` finds in both. How it runs the
- * programs is in `record-opencode.ts`.
+ * It saves the rows from before, and those that are new or other after, so that the tests can compare what `past` finds in
+ * both. How it runs the programs is in `record-opencode.ts`.
  */
 import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
@@ -443,6 +443,32 @@ const isTaken = (file: string) =>
     catch: problem,
   });
 
+type Rows = ReturnType<typeof rowsIn>;
+
+/** The rows of `after` that `before` lacks or has with other values. None may be gone. */
+const changed = (before: Rows, after: Rows) =>
+  Effect.gen(function* () {
+    const out = Object.entries(after.rows).map(([table, rows]) => {
+      const old = new Map(
+        before.rows[table]?.map((row) => [row["id"], row] as const),
+      );
+      const isNew = rows.filter(
+        (row) => !Bun.deepEquals(row, old.get(row["id"])),
+      );
+      const isWhole = new Set(rows.map((row) => row["id"])).isSupersetOf(
+        new Set(old.keys()),
+      );
+      return { table, isNew, isWhole };
+    });
+    const [lost] = out.filter(({ isWhole }) => !isWhole);
+    if (lost !== undefined)
+      return yield* problem(`version 2 deleted rows of ${lost.table}`);
+    return {
+      tables: after.tables,
+      rows: Object.fromEntries(out.map(({ table, isNew }) => [table, isNew])),
+    };
+  });
+
 const record = (paths: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const [one = "", two = ""] = paths;
@@ -518,6 +544,7 @@ const record = (paths: ReadonlyArray<string>) =>
           Effect.gen(function* () {
             yield* until(isTaken(file));
             yield* Console.error("taken over");
+            yield* Effect.sleep("20 seconds");
             yield* it.quiet(id);
             const ids = new Map(
               before.rows["session"]?.map((row) => [
@@ -529,7 +556,7 @@ const record = (paths: ReadonlyArray<string>) =>
             return rowsIn(file);
           }),
         );
-        return { before, after };
+        return { before, after: yield* changed(before, after) };
       }),
     );
     yield* Console.log(

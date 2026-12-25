@@ -1,4 +1,5 @@
 /** Home folders with made-up logs, for the tests of the built program. */
+import { Database } from "bun:sqlite";
 import { afterAll } from "bun:test";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,6 +9,7 @@ import { writeFiles } from "./example.ts";
 import { filesOf } from "./made-up-databases.ts";
 import type { Kept } from "./made-up-databases.ts";
 import type { LogFile, Step, Story } from "./made-up-logs.ts";
+import { OPENCODE } from "./oracle.ts";
 
 export const ID = "7c1e52d0-4b0e-4c55-9d0a-2f6f3d1f8a11";
 export const story = (
@@ -41,6 +43,43 @@ export const shown = (home: string, ...args: ReadonlyArray<string>) =>
         fields.delete(name);
       return Object.fromEntries(fields);
     });
+
+/** Rows that OpenCode wrote, as the scripts save them, with the statements for their tables. */
+export interface Recorded {
+  readonly tables: ReadonlyArray<string>;
+  readonly rows: Readonly<
+    Record<
+      string,
+      ReadonlyArray<Readonly<Record<string, string | number | null>>>
+    >
+  >;
+}
+
+/** The bytes of a database with these rows. */
+export function recorded({ tables, rows }: Recorded): LogFile {
+  const db = new Database(":memory:");
+  db.transaction(() => {
+    // Columns that the recording leaves out have to stay empty here.
+    for (const sql of tables)
+      db.run(
+        sql
+          .replaceAll(/ NOT NULL/g, "")
+          .replaceAll(/,\s*CONSTRAINT [`"]fk_.*/g, ""),
+      );
+    for (const [table, all] of Object.entries(rows))
+      for (const row of all)
+        db.query(
+          `INSERT INTO ${table} (${Object.keys(row).join(",")}) VALUES (${Object.keys(
+            row,
+          )
+            .map(() => "?")
+            .join(",")})`,
+        ).run(...Object.values(row));
+  })();
+  const bytes = db.serialize();
+  db.close();
+  return { path: `${OPENCODE}/opencode.db`, bytes };
+}
 
 /** Makes home folders, which are gone after the last test of the file. */
 export function homes() {

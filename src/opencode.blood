@@ -167,14 +167,15 @@ fn noted(state: std.json.Cursor) -> std.json.Cursor fails { std.json.Bad } {
     past.json.field(state, "metadata")? ?? past.json.field(state, "structured")? ?? std.json.Cursor.new("{}")
 }
 
-/// How the words start with which the person refused a call in version 1. The app writes this before them.
+/// How the words start with which the person refused a call in version 1. The app writes this before them, and in older
+/// versions `Error: ` before that.
 const REFUSED: str = "The user rejected permission to use this specific tool call with the following feedback: "
 
 /// What the person wrote when they refused a call, or empty. Version 2 has their words in the place where the reason of a
 /// rule stands otherwise.
 fn refusal(error: std.json.Cursor) -> str fails { std.json.Bad } {
     let why = reason(error)?
-    if why.starts_with(REFUSED) { return why[REFUSED.len()..].clone() }
+    if why.find(REFUSED) is .Some(at) && (at == 0 || why[0..at] == "Error: ") { return why[at + REFUSED.len()..].clone() }
     let apps = why.starts_with("Permission denied: ") || why.ends_with(" needs approval, and nobody is present to give it")
     if past.json.text_in(error, "type")? == "permission.rejected" && !apps { why } else { "" }
 }

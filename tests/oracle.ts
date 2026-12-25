@@ -842,7 +842,7 @@ const notesOf = (state: Any) =>
 function wordsOf(error: Any): string {
   const why = error.text || error.get("message").text;
   const [, words] =
-    /^The user rejected permission to use this specific tool call with the following feedback: ([^]*)$/.exec(
+    /^(?:Error: )?The user rejected permission to use this specific tool call with the following feedback: ([^]*)$/.exec(
       why,
     ) ?? [];
   if (words !== undefined) return words;

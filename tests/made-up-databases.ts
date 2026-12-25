@@ -658,7 +658,8 @@ function firstRows(story: Story): Array<Row> {
         failed(
           input,
           {
-            person: `The user rejected permission to use this specific tool call${prints === "" ? "." : ` with the following feedback: ${prints}`}`,
+            // Older versions write `Error: ` first.
+            person: `${calls % 3 === 0 ? "Error: " : ""}The user rejected permission to use this specific tool call${prints === "" ? "." : ` with the following feedback: ${prints}`}`,
             rule: "The user has specified a rule which prevents you from using this specific tool call. Here are some of the relevant rules []",
             hook: "Not here",
             app: "The bash tool was called with invalid arguments: a",
