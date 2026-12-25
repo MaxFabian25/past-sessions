@@ -7,7 +7,7 @@
  * With `alone`, the logs of the other apps are left out, so that every thread is read from the database. Without it, the
  * script also checks which threads have a log, and that the matches from those logs name their thread. The answers have the
  * newest 1,000 matches only, so it compares the numbers of all matches, too. With a number of threads, folders with more of
- * them are left out, for a computer with a slow or busy disk.
+ * them are left out, and each round takes one, for a computer with a slow or busy disk.
  */
 import * as fs from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -208,7 +208,7 @@ const program = Effect.gen(function* () {
   while ((yield* Clock.currentTimeMillis) < end) {
     // Folders with many threads come up more often.
     const folders = new Set<string>();
-    for (let i = 0; i < FOLDERS; i++) {
+    for (let i = 0; i < (most === "Infinity" ? FOLDERS : 1); i++) {
       const left = few.filter(({ folder }) => !seen.has(folder));
       const k = Math.floor((yield* Random.next) * left.length);
       const name = left[k]?.folder;
@@ -250,13 +250,15 @@ const program = Effect.gen(function* () {
     `${String(compared.size)} threads, ${String(sum.questions)} questions, ${String(sum.matches)} matches from the database, ${String(sum.logs)} from logs; for ${String(sum.counted)} questions all were counted; ${String(sum.slow)} answers took too long`,
   );
   yield* Console.log(
-    sum.different === 0
-      ? "No difference."
-      : `${String(sum.different)} questions differ.`,
+    sum.questions === 0
+      ? "Nothing was compared."
+      : sum.different === 0
+        ? "No difference."
+        : `${String(sum.different)} questions differ.`,
   );
   fs.rmSync(bare, { recursive: true, force: true });
   if (home !== from) fs.rmSync(home, { recursive: true, force: true });
-  if (sum.different > 0) process.exitCode = 1;
+  if (sum.different > 0 || sum.questions === 0) process.exitCode = 1;
 });
 
 await Effect.runPromise(program);
