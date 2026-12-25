@@ -7,7 +7,7 @@ So the same message can be in two places, and `past` finds it once:
 - **When the app has a log of it,** the match comes from the log. It also has the title of the thread, and the address that opens the thread in T3 Code.
 - **When no log has it,** it comes from T3 Code's database. That is so when a log was deleted or never written, and for apps whose logs `past` doesn't know, such as Cursor.
 
-The forms below come from T3 Code's public source, read at `v0.1.18-nightly.20261224.6746`, and from the databases of three computers. `scripts/record-threads.ts` looks at real rows and notes in `tests/t3-forms.json` which names of fields the made-up rows of the tests share with them. The tests name every form that no real row had.
+The forms below come from T3 Code's public source, read at `v0.1.18-nightly.20261224.6746`, and from the databases of two computers. `scripts/record-threads.ts` looks at real rows and notes in `tests/t3-forms.json` which names of fields the made-up rows of the tests share with them. The tests name every form that no real row had.
 
 ## How much only T3 Code has
 

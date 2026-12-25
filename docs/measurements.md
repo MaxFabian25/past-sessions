@@ -1,6 +1,6 @@
 # Measurements
 
-Every number here comes from a run on 23, 24, or 25 December 2026. The program changed on 24 December, after a review, and the answers, damaged logs, and times were then measured again. Two more reviews led to small changes on the same day, and [the two sections about them](#after-the-second-review) say what was run again for them. Antigravity came after that, and then OpenCode. They have sections of their own: [with Antigravity](#with-antigravity), measured on 24 and 25 December, and [with OpenCode](#with-opencode), measured on 25 December. The logs are those of one person who uses these apps for daily work, on three computers. Only counts, times, and sizes were printed.
+Every number here comes from a run on 23, 24, or 25 December 2026. The program changed on 24 December, after a review, and the answers, damaged logs, and times were then measured again. Two more reviews led to small changes on the same day, and [the two sections about them](#after-the-second-review) say what was run again for them. Antigravity came after that, then OpenCode, and then T3 Code. They have sections of their own: [with Antigravity](#with-antigravity), measured on 24 and 25 December, and [with OpenCode](#with-opencode) and [with T3 Code](#with-t3-code), both measured on 25 December. The logs are those of one person who uses these apps for daily work, on three computers. Only counts, times, and sizes were printed.
 
 ## Right answers
 
@@ -216,3 +216,51 @@ All of the 74 that weren't noticed were read one by one. They take another way t
 **A database that version 2 took over** has each message twice. With 700 sessions of version 1 in 910 MB, `past said deploy` took 275 ms before the takeover and 376 ms after it, when the same database had 1,817 MB. `past ran --output needle` took 725 ms and 824 ms. The most memory was 8 MB. The second repair didn't change the times in the table above by more than 4 %, on two computers side by side.
 
 On the PC's real logs, `past` held at most 30 MB for OpenCode's database, 48 MB for Antigravity's logs, and 49 MB for Claude Code's. Its times there aren't given, because other work kept the PC too busy for them to say anything. The check for races between threads wasn't repeated.
+
+## With T3 Code
+
+Measured on 25 December 2026, with the program that becomes version 0.2.0. The second reader got a part for T3 Code's threads, written from [t3-code-logs.md](t3-code-logs.md). It opens the database with the SQLite library of Bun, for reading only. It makes no copy, because the largest one has 30 GB. So the real threads were compared where they are: `tests/real-threads.ts` leaves out threads that changed in the last ten minutes, and asks again when two answers differ.
+
+| Logs                                                                        | Questions | Matches   | Differences |
+| --------------------------------------------------------------------------- | --------- | --------- | ----------- |
+| Made-up logs and databases with random content, 2,082 sets, all five apps   | 450,348   | 3,665,556 | 0           |
+| Real database on the laptop, as if no log were there: 2,288 threads         | 72        | 18,082    | 0           |
+| Real database on the laptop, beside its logs: 1,067 threads that no log has | 72        | 19,611    | 0           |
+| Real logs of the four apps on the laptop, 2,908 MB                          | 56        | 159,579   | 0           |
+
+The program prints the newest 1,000 matches of a question at most, and only those were compared one by one. In the third row, 22 of them came from the database. The other 19,589 came from logs, and each named the right thread. For the older ones, their number was compared. The logs of the four apps were read again because messages of Claude Code count in another way since this version. On the PC, other work kept the computer too busy for this comparison, and on the Mac there was no memory left for it.
+
+**What the comparison can't find** is a mistake that both readers share. So the made-up threads were compared with real ones: `scripts/record-threads.ts` looked at 126,832 rows on the PC and the laptop, and noted which of the made-up forms they have. Only the names and types of the fields were kept. A test names the made-up forms that no real row has. That and T3 Code's source showed three mistakes: a file that OpenCode created or deleted was shown as changed, a search for a command read each long row twice, and the tests expected the word “refused” from apps that never write it.
+
+**While another program writes:** `tests/writer.ts` added and deleted pairs of messages in one thread, gave the rows of a long thread other places, moved the log into the database, and packed the database again. An answer with half a pair, or with an entry of the long thread missing or there twice, counts as wrong.
+
+| Database of T3 Code           | Time      | Answers | Wrong  |
+| ----------------------------- | --------- | ------- | ------ |
+| On Linux, three programs read | 4 minutes | 23,193  | 0      |
+| On a Mac, two programs read   | 4 minutes | 7,067   | 0      |
+| On Linux, without the check   | 2 minutes | 24,294  | 14,010 |
+
+| Check                                                | Size        | Result                                         |
+| ---------------------------------------------------- | ----------- | ---------------------------------------------- |
+| Damaged databases of T3 Code                         | 55,248 runs | each ended with one of the three exit statuses |
+| Damaged databases of OpenCode                        | 55,014 runs | the same                                       |
+| Damaged logs                                         | 26,774 runs | the same                                       |
+| Damaged databases of T3 Code, with AddressSanitizer  | 25,620 runs | no memory error                                |
+| Damaged databases of OpenCode, with AddressSanitizer | 44,220 runs | no memory error                                |
+| Damaged logs, with AddressSanitizer                  | 25,509 runs | no memory error                                |
+
+**Times:** on a runner of GitHub with 4 threads and nothing else to do, with hardly any logs and a made-up database that has a quarter of the PC's threads and entries, 3,096 MB. Each number is the median of several runs. "First" means that nothing of the database was in memory yet, and it depends on the disk: the runners differed by as much as the table says.
+
+| Command                   | Without T3 Code | With it | With it, first |
+| ------------------------- | --------------- | ------- | -------------- |
+| `past said deploy`        | 8 ms            | 105 ms  | 0.4 s to 1.6 s |
+| `past ran deploy`         | 8 ms            | 223 ms  | 4.8 s to 7.3 s |
+| `past ran --output zebra` | 8 ms            | 274 ms  | not measured   |
+| `past touched a.ts`       | 8 ms            | 333 ms  | 6.3 s to 7.7 s |
+| `past sessions`           | 4 ms            | 32 ms   | 0.1 s          |
+
+The most memory of any was 64 MB.
+
+On the laptop, with 4 threads of a processor from 2015, 2.9 GB of logs and a database of 3.3 GB, `past said deploy` took 3.6 s to 4.3 s without T3 Code and 4.0 s to 4.9 s with it, `past ran deploy` 4.9 s and 6.1 s, and `past touched package.json` 3.8 s and 4.9 s.
+
+On the PC, which has four times as much in its database as the runner, and which runs 8 workers in place of 4, the table suggests about 0.2 s more for `said`, 0.5 s for `ran`, and 0.7 s for `touched`, as long as the pages are in memory. That couldn't be measured, because the load was above 100 all day. With such a load and little free memory, one search for messages took more than 30 s with T3 Code's database, and 9 s without it.
