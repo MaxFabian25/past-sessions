@@ -31,7 +31,7 @@ pub fn session(
 ) -> Outcome
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { past.reader.Problem } {
     let p = Progress { log: past.entry.Log.new(card.about.subagent), before: [] }
-    if file.app is .Antigravity { p.log.parent = file.parent.clone() }
+    if !file.app.names_folder() { p.log.parent = file.parent.clone() }
     if !order.style.json { out.say("${past.print.header(order.style, file.app, card)}\n") }
     let long = file.read(mut room) { bytes, first =>
         let at: u64 = 0

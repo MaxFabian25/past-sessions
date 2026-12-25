@@ -1,7 +1,7 @@
 /// The command line of `past`.
 namespace past.main
 
-/// Finds what Claude Code, Codex, and Antigravity said, ran, and changed in your past sessions.
+/// Finds what Claude Code, Codex, Antigravity, and OpenCode said, ran, and changed in your past sessions.
 @derive(cli.Command)
 @cli.Command(name: "past", version: "0.1.0", after_help: """
 Examples:
@@ -134,7 +134,7 @@ fn style(json: bool) -> past.print.Style needs { std.sys.Env, std.sys.Stdio } {
 }
 
 /// Looks for the logs, and says so when there are none.
-fn logs() -> past.logs.Found needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn logs() -> past.logs.Found needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let found = past.logs.all()
     for t in found.troubles { past.out.note("can't look at ${t.path}: ${t.why}") }
     if found.files.is_empty() && found.troubles.is_empty() { past.out.note("there are no logs in ${past.out.either(found.roots)}") }
@@ -177,7 +177,7 @@ fn search(q: past.query.Query, which: Which) -> u8
         if out.closed { return out.end(0) }
     }
     let notes: Vec<str> = []
-    for r in tally.remarks { notes.push(r.note.told(recent[r.file].path, r.line)) }
+    for r in tally.remarks { notes.push(r.note.told(recent[r.file].told(), r.line)) }
     past.out.notes(notes)
     let matches: u64 = 0
     for s in tally.searched { matches += s.matches }
@@ -260,17 +260,24 @@ fn sessions(which: Which) -> u8
 fn fitting(files: Vec<past.logs.File>, wanted: str) -> Vec<u64> {
     let same: Vec<u64> = []
     let start: Vec<u64> = []
+    // One database has many sessions.
+    let inside: Vec<u64> = []
     for i in 0..files.len() {
-        if files[i].path == wanted { return [i] }
+        if files[i].path == wanted {
+            if !(files[i].app is .OpenCode) { return [i] }
+            inside.push(i)
+        }
         if files[i].id == wanted { same.push(i) } else if files[i].id.starts_with(wanted) { start.push(i) }
     }
-    if same.is_empty() { start } else { same }
+    if !inside.is_empty() { inside } else if same.is_empty() { start } else { same }
 }
 
 /// Says which logs `wanted` can mean, so that the person can choose one.
 fn choose(files: Vec<past.logs.File>, all: Vec<u64>, wanted: str) needs { std.sys.Stdio } {
     let alike = files[all[0]].id == wanted
-    past.out.note(if alike {
+    past.out.note(if files[all[0]].path == wanted {
+        "${all.len()} sessions are in $wanted. Write the ID of one instead:"
+    } else if alike {
         "${all.len()} logs have the ID '$wanted'. Write the path of one instead:"
     } else {
         "${all.len()} sessions start with '$wanted'. Write more of the ID:"
@@ -306,10 +313,10 @@ fn show(of: Show) -> u8
     let out = past.out.Out.new()
     try {
         let outcome = past.show.session(file, card, order, mut room, mut out)?
-        if outcome.skipped > 0 { past.out.note("left out ${past.out.counted(outcome.skipped, "line", "lines")} of ${file.path} that can't be read") }
+        if outcome.skipped > 0 { past.out.note("left out ${past.out.counted(outcome.skipped, "line", "lines")} of ${file.told()} that can't be read") }
         out.end(status(outcome.shown, outcome.skipped > 0))
     } catch { problem => {
-        past.out.note(past.logs.Note.Unreadable(problem.message()).told(file.path, 0))
+        past.out.note(past.logs.Note.Unreadable(problem.message()).told(file.told(), 0))
         2
     } }
 }

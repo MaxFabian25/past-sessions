@@ -1,0 +1,280 @@
+/// What `past` takes from the databases of OpenCode and Antigravity. A session of OpenCode comes out as lines of JSON, one
+/// for each message, so that the rest of the program treats it like a log. `docs/opencode-logs.md` lists the tables.
+namespace past.database
+
+/// A session of OpenCode, as its database lists it.
+pub struct Session {
+    pub id: str
+    /// The session that started this one as a subagent, or empty.
+    pub parent: str
+    /// The session that this one goes on from, with copies of its messages, or empty.
+    pub origin: str
+    pub folder: str
+    pub title: str
+    /// When it last changed, in milliseconds since 1970.
+    pub changed: i64
+    /// Version 1 of the app wrote it.
+    pub first: bool
+}
+
+/// The columns of a table, each as its place in a row. A column that isn't there has no value in any row.
+fn places(table: past.sqlite.Table, names: [str]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for name in names { out.push(table.columns.find_index({ c => c == name }) ?? std.u64.MAX) }
+    out
+}
+
+/// The table `name`, or a failure when it isn't there or lacks one of `needed`.
+fn table(d: past.sqlite.Database, name: str, needed: [str]) -> past.sqlite.Table fails { past.reader.Problem } {
+    let found = d.tables.lookup(name) ?? fail .UnknownDatabase
+    for column in needed { if !past.entry.is_among(column, found.columns) { fail .UnknownDatabase } }
+    found
+}
+
+/// The index of table `name` that starts with the columns `key`, and whether `next` comes after them.
+fn index(d: past.sqlite.Database, name: str, key: [str], next: str) -> (u64, bool) fails { past.reader.Problem } {
+    let other: Option<u64> = .None
+    for i in d.indexes {
+        if i.table != name || i.columns.len() < key.len() { continue }
+        let fits = true
+        for k in 0..key.len() { if i.columns[k] != key[k] { fits = false } }
+        if !fits { continue }
+        if i.columns.len() > key.len() && i.columns[key.len()] == next { return (i.root, true) }
+        other = .Some(i.root)
+    }
+    (other ?? fail .UnknownDatabase, false)
+}
+
+/// The sessions in the database of OpenCode at `path`. Version 2 of the app copies the sessions of version 1 into tables
+/// of its own and keeps the old ones, so a session that is in both counts once.
+pub fn sessions(path: str, mut db: past.sqlite.Database) -> Vec<Session> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    past.sqlite.ask(path, mut db) { d, files => try sessions_in(mut d, files) }?
+}
+
+fn sessions_in(mut d: past.sqlite.Database, files: past.sqlite.Files) -> Vec<Session> needs { std.sys.Fs } fails { past.reader.Problem } {
+    let out: Vec<Session> = []
+    // The app has just made it.
+    if d.tables.is_empty() { return out }
+    let known: Set<str> = Set.new()
+    for (name, first) in [("session_v2", false), ("session", true)] {
+        if !d.tables.contains(name) || (first && !d.tables.contains("message")) { continue }
+        let t = table(d, name, ["id", "directory", "time_updated"])?
+        let at = places(t, ["id", "parent_id", "fork_session_id", "directory", "title", "time_updated"])
+        let all: Vec<Session> = []
+        d.walk(files, t.root) { r =>
+            all.push(Session {
+                id: r.word(at[0]), parent: r.word(at[1]), origin: r.word(at[2]), folder: r.word(at[3]), title: r.word(at[4])
+                changed: r.whole(at[5]), first
+            })
+        }?
+        for s in move all {
+            if known.contains(s.id) { continue }
+            known.insert(s.id.clone())
+            // Version 1 doesn't always note a change of a session there.
+            if first { s.changed = std.num.max(s.changed, last_change(mut d, files, s.id)?) }
+            out.push(s)
+        }
+    }
+    if known.is_empty() && !d.tables.contains("session_v2") && !d.tables.contains("session") { fail .UnknownDatabase }
+    out
+}
+
+/// When the last message of a session of version 1 changed.
+fn last_change(mut d: past.sqlite.Database, files: past.sqlite.Files, id: str) -> i64 needs { std.sys.Fs } fails { past.reader.Problem } {
+    let t = table(d, "message", ["time_updated"])?
+    let all = d.entries(files, index(d, "message", ["session_id"], "time_created")?.0, [id.clone()])?
+    if all.is_empty() || !(d.find(files, t.root, all[all.len() - 1].row)? is .Yes) { return 0 }
+    d.whole(places(t, ["time_updated"])[0])
+}
+
+/// A message in its place in the session.
+struct Place { order: i64, id: str, row: u64 }
+
+fn Place.after(p: Place, last: Place) -> bool { if p.order == last.order { p.id > last.id } else { p.order > last.order } }
+
+/// The messages of one session, as the database had them at one moment.
+struct Messages {
+    moment: u64 = 0
+    all: Vec<Place>
+    /// The first one that `read` hasn't given yet.
+    next: u64 = 0
+}
+
+/// Where the messages of `file` are.
+fn messages(mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.logs.File) -> Vec<Place> needs { std.sys.Fs } fails { past.reader.Problem } {
+    let name = if file.first { "message" } else { "session_message" }
+    let order = if file.first { "time_created" } else { "seq" }
+    let t = table(d, name, ["id", "session_id", order.clone(), "data"])?
+    let (root, ordered) = index(d, name, ["session_id"], order)?
+    let out: Vec<Place> = []
+    let at = places(t, ["id", order.clone()])
+    for e in d.entries(files, root, [file.id.clone()])? {
+        let p = Place { order: e.order, id: "", row: e.row }
+        // The numbers of version 2 are all different. The times of version 1 aren't, and then the ID decides.
+        if (file.first || !ordered) && d.find(files, t.root, e.row)? is .Yes {
+            p.order = d.whole(at[1])
+            p.id = d.word(at[0])
+        }
+        out.push(p)
+    }
+    if file.first || !ordered { out.sort_by { a, b => if a.order == b.order { a.id.cmp(b.id) } else { a.order.cmp(b.order) } } }
+    out
+}
+
+/// Gives `each` the messages of `file`, as `past.reader.read` gives the lines of a log. A line has the message's place in
+/// the session as its number.
+pub fn read(
+    file: past.logs.File, mut room: past.reader.Room, each: ([u8], u64) -> bool from { each },
+) -> Vec<u64> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    let too_long: Vec<u64> = []
+    let m = Messages { all: [] }
+    let lines = std.mem.replace(mut room.lines, std.bytes.Bytes.new())
+    // The next log uses that memory again.
+    defer room.lines = lines
+    while true {
+        let long: Vec<u64> = []
+        let end = past.sqlite.ask(file.path, mut room.database) { d, files => try piece(mut d, files, file, mut m, mut long, mut lines) }?
+        for number in long { too_long.push(number) }
+        if end > m.next && !each(lines.view_of(), m.next + 1) { return too_long }
+        m.next = end
+        if end == m.all.len() { return too_long }
+    }
+    too_long
+}
+
+/// Writes the next lines to `lines` and says which message comes after them. This changes nothing in `m` that a second try
+/// would miss.
+fn piece(
+    mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.logs.File, mut m: Messages, mut long: Vec<u64>, mut lines: std.bytes.Bytes,
+) -> u64 needs { std.sys.Fs } fails { past.reader.Problem } {
+    lines.clear()
+    long.clear()
+    if m.moment != d.moment {
+        let all = messages(mut d, files, file)?
+        if m.next > 0 {
+            let last = m.all[m.next - 1].clone()
+            // The person can have taken messages back, so the count isn't enough.
+            let next: u64 = 0
+            while next < all.len() && !all[next].after(last) { next += 1 }
+            // The numbers of the lines go on, whatever happened to those before.
+            let before: Vec<Place> = []
+            for k in 0..m.next { before.push(m.all[k].clone()) }
+            for k in next..all.len() { before.push(all[k].clone()) }
+            all = before
+        }
+        m.all = all
+        m.moment = d.moment
+    }
+    let k = m.next
+    while k < m.all.len() && lines.len() < past.reader.STEP {
+        let from = lines.len()
+        if !line(mut d, files, file, m.all[k].row, mut lines)? || lines.len() - from > past.reader.LONGEST {
+            lines.truncate(from)
+            long.push(k + 1)
+        }
+        for at in from..lines.len() { if lines.byte(at) == '\n' { lines.set(at, ' ') } }
+        lines.push_byte('\n')
+        k += 1
+    }
+    k
+}
+
+/// Writes one message as JSON: what the row says about it, its data, and the parts that have rows of their own. False when
+/// it is too long. A row that is gone, or that has another message now, stays empty.
+fn line(
+    mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.logs.File, row: u64, mut out: std.bytes.Bytes,
+) -> bool needs { std.sys.Fs } fails { past.reader.Problem } {
+    let t = table(d, if file.first { "message" } else { "session_message" }, [])?
+    match d.find(files, t.root, row)? {
+        .Yes => (),
+        .No => return true,
+        .TooLong => return false,
+    }
+    let at = places(t, ["id", "session_id", "type", "seq", "time_created", "data"])
+    if d.word(at[1]) != file.id { return true }
+    let id = d.word(at[0])
+    // A copy of a message has the number of the message at the end of its ID.
+    out.push_str(if !file.origin.is_empty() && id.ends_with("_${d.whole(at[3])}") { COPIED } else { "{" })
+    out.push_str("\"type\":")
+    let kind = if file.first { FIRST } else { d.word(at[2]) }
+    std.json.push_str(mut out, kind)
+    out.push_str(",\"time\":")
+    out.push_i64(d.whole(at[4]))
+    out.push_str(",\"data\":")
+    let data = d.text(at[5])
+    if data.is_empty() { out.push_str("null") } else { out.push_bytes(data) }
+    if kind == FIRST || kind == "assistant" {
+        out.push_str(",\"parts\":[")
+        if !parts(mut d, files, file, id, mut out)? { return false }
+        out.push_byte(']')
+    }
+    out.push_byte('}')
+    true
+}
+
+/// How the line of a message starts that was copied from the session that this one goes on from.
+pub const COPIED: str = "{\"copied\":true,"
+
+/// The type of a message of version 1, whose table has none.
+pub const FIRST: str = "message"
+
+/// Writes the parts of the message `id`. Older versions of version 2 keep them in the message only.
+fn parts(
+    mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.logs.File, id: str, mut out: std.bytes.Bytes,
+) -> bool needs { std.sys.Fs } fails { past.reader.Problem } {
+    let name = if file.first { "part" } else { "session_part" }
+    if !file.first && !d.tables.contains(name) { return true }
+    let order = if file.first { "id" } else { "ordinal" }
+    let t = table(d, name, ["message_id", order.clone(), "data"])?
+    let at = places(t, ["data", "id"])
+    let key: Vec<str> = if file.first { [id.clone()] } else { [file.id.clone(), id.clone()] }
+    let (root, ordered) = if file.first { index(d, name, ["message_id"], order)? } else { index(d, name, ["session_id", "message_id"], order)? }
+    let all: Vec<Place> = []
+    for e in d.entries(files, root, key)? {
+        let p = Place { order: e.order, id: "", row: e.row }
+        if !ordered && file.first && d.find(files, t.root, e.row)? is .Yes { p.id = d.word(at[1]) }
+        all.push(p)
+    }
+    if !ordered { all.sort_by { a, b => if a.order == b.order { a.id.cmp(b.id) } else { a.order.cmp(b.order) } } }
+    let more = false
+    for p in all {
+        match d.find(files, t.root, p.row)? {
+            .Yes => (),
+            .No => continue,
+            .TooLong => return false,
+        }
+        let data = d.text(at[0])
+        if data.is_empty() { continue }
+        if more { out.push_byte(',') }
+        more = true
+        out.push_bytes(data)
+    }
+    true
+}
+
+/// The folder of each session of Antigravity that the database at `path` knows one for, by the session's ID.
+pub fn folders(path: str, mut db: past.sqlite.Database) -> Map<str, str> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    past.sqlite.ask(path, mut db) { d, files => try folders_in(mut d, files) }?
+}
+
+fn folders_in(mut d: past.sqlite.Database, files: past.sqlite.Files) -> Map<str, str> needs { std.sys.Fs } fails { past.reader.Problem } {
+    let out: Map<str, str> = Map.new()
+    if d.tables.is_empty() { return out }
+    let t = table(d, "conversation_summaries", ["conversation_id", "workspace_uris"])?
+    let at = places(t, ["conversation_id", "workspace_uris"])
+    d.walk(files, t.root) { r =>
+        let folder = (try first_folder(r.text(at[1]))).ok() ?? ""
+        if !folder.is_empty() { out.insert(r.word(at[0]), folder) }
+    }?
+    out
+}
+
+/// The path of the first folder in a list such as `["file:///home/ada/payments-api"]`.
+fn first_folder(list: [u8]) -> str fails { std.json.Bad } {
+    if list.is_empty() { return "" }
+    let all = past.json.texts(std.json.Cursor.new(list))?
+    if all.is_empty() || !all[0].starts_with("file://") { return "" }
+    let out = ""
+    std.enc.push_percent_decode_lossy(mut out, all[0][7..])
+    out
+}

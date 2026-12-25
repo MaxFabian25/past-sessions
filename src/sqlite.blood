@@ -1,0 +1,580 @@
+/// Reads SQLite databases that another program may be writing to, without a lock and without changing a byte.
+///
+/// So nothing keeps a database still while it is read. Everything that `ask` reads belongs to one moment, and before an
+/// answer counts, `ask` checks that the files still hold that moment. If they don't, it reads again. `docs/sqlite.md`
+/// says why that check is enough. The names of the fields are those of https://www.sqlite.org/fileformat.html.
+namespace past.sqlite
+
+/// How often `ask` tries before it gives up, and how much longer it waits before each try.
+const TRIES: u64 = 10
+const WAIT: i64 = 10_000_000
+
+/// A file that changed this short a time before it was looked at can change again without a new time.
+const TICK: i64 = 100_000_000
+
+/// Pages that are kept, each in the place that its number gives.
+const SLOTS: u64 = 64
+
+/// No tree of a database is this deep.
+const DEEPEST: u64 = 40
+
+/// The open files of a database. Without a log, both are the main file.
+linear struct Files { main: std.os.Fd, log: std.os.Fd }
+
+pub struct Table {
+    pub root: u64
+    pub columns: Vec<str>
+}
+
+pub struct Index {
+    pub name: str
+    pub table: str
+    pub root: u64
+    pub columns: Vec<str>
+}
+
+/// One value of a row: its type as SQLite writes it, and where it stands in `Database.row`.
+@derive(Copy)
+struct Value { kind: u64, from: u64, to: u64 }
+
+/// A place in an index: the row of the table, and the number in the column after the key.
+@derive(Copy)
+pub struct Entry { pub row: u64, pub order: i64 }
+
+/// Whether a row is there.
+@derive(Copy, Eq)
+pub enum Found { Yes, No, TooLong }
+
+/// A database at one moment. The memory for it is used again for the next one.
+pub struct Database {
+    /// Whose moment this is. Empty when it no longer counts.
+    path: str
+    /// Goes up with each new moment.
+    pub moment: u64
+    pub tables: Map<str, Table>
+    pub indexes: Vec<Index>
+    /// How long a page is, and how much of it holds data.
+    size: u64
+    usable: u64
+    pages: u64
+    /// The main file: when it last changed and its length, and whether another change would show in that time.
+    modified: i64
+    length: u64
+    sure: bool
+    /// The start of the log, or empty without one. It is new whenever the app starts the log again.
+    head: Vec<u8>
+    /// The salts in the memory that the apps share, or empty without it.
+    salts: Vec<u8>
+    /// The last frame of the log that a commit covers.
+    last: u64
+    /// Where in the log the newest copy of a page is.
+    frames: Map<u64, u64>
+    slots: Vec<std.bytes.Bytes>
+    held: Vec<u64>
+    /// The row that was read last.
+    row: std.bytes.Bytes
+    values: Vec<Value>
+}
+
+pub fn Database.new() -> Database {
+    let slots: Vec<std.bytes.Bytes> = []
+    let held: Vec<u64> = []
+    for _ in 0..SLOTS {
+        slots.push(std.bytes.Bytes.new())
+        held.push(0)
+    }
+    Database {
+        path: "", moment: 0, tables: Map.new(), indexes: [], size: 0, usable: 0, pages: 0, modified: 0, length: 0, sure: false,
+        head: [], salts: [], last: 0, frames: Map.new(), slots, held, row: std.bytes.Bytes.new(), values: [],
+    }
+}
+
+fn opened(path: str) -> Files needs { std.sys.Fs } fails { past.reader.Problem } {
+    let main = try { std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlock)? } catch { e => fail .Unreadable(e.kind) }
+    errdefer std.sys.Fs.close_quiet(move main)
+    let log = try { std.sys.Fs.open("$path-wal", std.sys.OpenHow.ReadNonBlock)? } catch { e => {
+        if !(e.kind is .NotFound) { fail .Unreadable(e.kind) }
+        try { std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlock)? } catch { again => fail .Unreadable(again.kind) }
+    } }
+    Files { main, log }
+}
+
+fn closed(move files: Files) needs { std.sys.Fs } {
+    let Files { main, log } = move files
+    std.sys.Fs.close_quiet(move main)
+    std.sys.Fs.close_quiet(move log)
+}
+
+/// Answers with what `body` makes of the database at `path`. `body` runs again when the database changed meanwhile, so it
+/// has to start from nothing each time.
+pub fn ask<T>(
+    path: str, mut db: Database, body: (mut Database, Files) -> Result<T, past.reader.Problem> from { body },
+) -> T needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    // The log lies beside the file itself, and not beside a link to it.
+    let real = try { std.sys.Fs.resolve(path)? } catch { e => fail .Unreadable(e.kind) }
+    for n in 0..TRIES {
+        if n > 0 { std.sys.Clock.sleep(std.time.Duration { ns: WAIT * n.to_i64() }) }
+        let files = opened(real)?
+        defer closed(move files)
+        let known = db.path == real && db.holds(real, files)
+        let looked: Result<(), past.reader.Problem> = if known { .Ok(()) } else { try db.look(real, files) }
+        let answer: Result<T, past.reader.Problem> = match looked { .Ok(_) => body(mut db, files), .Err(problem) => .Err(problem) }
+        if db.holds(real, files) {
+            match move answer { .Ok(out) => return out, .Err(problem) => fail problem }
+        }
+        db.path = ""
+    }
+    fail .Changing
+}
+
+/// The first `most` bytes of the file at `path`. Without such a file, it has none.
+fn start_of(path: str, most: u64) -> Vec<u8> needs { std.sys.Fs } {
+    let bytes = std.bytes.Bytes.new()
+    let fd = (try std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlock)).ok() ?? return []
+    defer std.sys.Fs.close_quiet(move fd)
+    let _ = (try std.sys.Fs.read_at(fd, 0, most, mut bytes)).ok() ?? return []
+    bytes.into_vec()
+}
+
+fn number(bytes: [u8], at: u64) -> u64 { std.bytes.load_u32_be(bytes, at).to_u64() }
+
+fn is_size(size: u64) -> bool { size >= 512 && size <= 65536 && size.popcount() == 1 }
+
+/// The sums that SQLite writes behind each part of a log. They go on from those of the part before.
+struct Sums { a: u32, b: u32, big: bool }
+
+fn Sums.add(mut s: Sums, bytes: [u8]) {
+    let at: u64 = 0
+    while at + 8 <= bytes.len() {
+        let x = if s.big { std.bytes.load_u32_be(bytes, at) } else { std.bytes.load_u32_le(bytes, at) }
+        let y = if s.big { std.bytes.load_u32_be(bytes, at + 4) } else { std.bytes.load_u32_le(bytes, at + 4) }
+        s.a = s.a.wrapping_add(x).wrapping_add(s.b)
+        s.b = s.b.wrapping_add(y).wrapping_add(s.a)
+        at += 8
+    }
+}
+
+fn Sums.are_at(s: Sums, bytes: [u8], at: u64) -> bool { std.bytes.load_u32_be(bytes, at) == s.a && std.bytes.load_u32_be(bytes, at + 4) == s.b }
+
+const LOG_HEAD: u64 = 32
+const FRAME_HEAD: u64 = 24
+
+/// `bytes` when they are the start of a log that SQLite would read, and otherwise nothing.
+fn as_head(move bytes: Vec<u8>) -> Vec<u8> {
+    if bytes.len() < LOG_HEAD { return [] }
+    let magic = number(bytes, 0)
+    if magic != 0x377f0682 && magic != 0x377f0683 { return [] }
+    if !is_size(number(bytes, 8)) { return [] }
+    let sums = Sums { a: 0, b: 0, big: magic == 0x377f0683 }
+    sums.add(bytes.view_of()[0..24])
+    if sums.are_at(bytes, 24) { bytes } else { [] }
+}
+
+/// How long the memory that the apps share is, as far as it is needed here: two copies of what they know about the log,
+/// and how far it was copied into the main file.
+const SHARED: u64 = 136
+
+/// Whether the files still are as they were when `look` read them. `path` is asked again, because the app can have put
+/// new files in place of these.
+fn Database.holds(db: Database, path: str, files: Files) -> bool needs { std.sys.Fs } {
+    if as_head(start_of("$path-wal", LOG_HEAD)) != db.head { return false }
+    if std.bytes.starts_with(start_of("$path-journal", 8), JOURNAL) { return false }
+    let shared = start_of("$path-shm", SHARED)
+    let now = (try std.sys.Fs.stat_fd(files.main)).ok() ?? return false
+    let same = db.sure && now.modified.ns == db.modified && now.len == db.length
+    if db.head.is_empty() || shared.len() < SHARED { return same && (db.head.is_empty() || db.salts.is_empty()) }
+    let own = db.head.view_of()[16..24]
+    let salts = shared.view_of()[32..40]
+    if db.salts.is_empty() { if salts != own { return false } } else if salts != db.salts.view_of() { return false }
+    // With other salts, all of the log is in the main file, and the next commit starts the log again.
+    salts != own || std.bytes.load_u32_le(shared, 128).to_u64() <= db.last
+}
+
+/// How the journal of a database starts whose app is in the middle of a change, or was stopped there.
+const JOURNAL: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]
+
+/// Makes this the database at `path` as it is now.
+fn Database.look(mut db: Database, path: str, files: Files) needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    db.path = path.clone()
+    db.moment += 1
+    db.tables.clear()
+    db.indexes.clear()
+    db.frames.clear()
+    for k in 0..SLOTS { db.held[k] = 0 }
+    db.last = 0
+    let about = try { std.sys.Fs.stat_fd(files.main)? } catch { e => fail .Unreadable(e.kind) }
+    if !(about.kind is .File) { fail .UnknownDatabase }
+    db.modified = about.modified.ns
+    db.length = about.len
+    let age = std.sys.Clock.wall().ns - db.modified
+    db.sure = age < 0 || age >= TICK
+    let shared = start_of("$path-shm", SHARED)
+    db.salts = if shared.len() < SHARED { [] } else { shared.view_of()[32..40].to_vec() }
+    let first = std.bytes.Bytes.new()
+    read(files.log, 0, LOG_HEAD, mut first)?
+    db.head = as_head(first.into_vec())
+    if !db.head.is_empty() { db.follow(files)? }
+    let start = std.bytes.Bytes.new()
+    read(files.main, 0, 100, mut start)?
+    if db.last == 0 {
+        if start.is_empty() { return }
+        if start.len() < 100 || !std.bytes.starts_with(start.view_of(), "SQLite format 3\0") { fail .UnknownDatabase }
+        db.size = std.bytes.load_u16_be(start.view_of(), 16).to_u64()
+        if db.size == 1 { db.size = 65536 }
+        if !is_size(db.size) { fail .UnknownDatabase }
+        db.pages = db.length / db.size
+    }
+    let slot = db.page(files, 1)?
+    let top = db.slots[slot].view_of()
+    // Newer forms than these can't be read, and neither can text in UTF-16.
+    if !std.bytes.starts_with(top, "SQLite format 3\0") || top[19] > 2 || number(top, 56) > 1 { fail .UnknownDatabase }
+    db.usable = db.size - top[20].to_u64()
+    if db.usable < 480 { fail .BadDatabase }
+    db.schema(files)?
+}
+
+fn read(fd: std.os.Fd, at: u64, length: u64, mut into: std.bytes.Bytes) needs { std.sys.Fs } fails { past.reader.Problem } {
+    try { let _ = std.sys.Fs.read_at(fd, at, length, mut into)? } catch { e => fail .Unreadable(e.kind) }
+}
+
+/// Goes through the log and notes where the pages of its commits are. What comes after the last commit doesn't count:
+/// the app is still writing it, was stopped there, or left it from before it started the log again.
+fn Database.follow(mut db: Database, files: Files) needs { std.sys.Fs } fails { past.reader.Problem } {
+    let size = number(db.head, 8)
+    let sums = Sums { a: std.bytes.load_u32_be(db.head, 24), b: std.bytes.load_u32_be(db.head, 28), big: number(db.head, 0) == 0x377f0683 }
+    let bytes = std.bytes.Bytes.new()
+    let open: Vec<u64> = []
+    let frame: u64 = 0
+    while true {
+        bytes.clear()
+        read(files.log, LOG_HEAD + frame * (FRAME_HEAD + size), FRAME_HEAD + size, mut bytes)?
+        let all = bytes.view_of()
+        if all.len() < FRAME_HEAD + size || !std.bytes.eq(all[8..16], db.head.view_of()[16..24]) { return }
+        sums.add(all[0..8])
+        sums.add(all[FRAME_HEAD..])
+        if !sums.are_at(all, 16) { return }
+        frame += 1
+        open.push(number(all, 0))
+        let pages = number(all, 4)
+        if pages == 0 { continue }
+        for k in 0..open.len() { db.frames.insert(open[k], frame - open.len() + k + 1) }
+        open.clear()
+        db.last = frame
+        db.pages = pages
+        db.size = size
+    }
+}
+
+/// The place in `slots` that holds the page with this number.
+fn Database.page(mut db: Database, files: Files, wanted: u64) -> u64 needs { std.sys.Fs } fails { past.reader.Problem } {
+    let slot = wanted % SLOTS
+    if wanted == 0 || wanted > db.pages { fail .BadDatabase }
+    if db.held[slot] == wanted { return slot }
+    db.held[slot] = 0
+    db.slots[slot].clear()
+    let size = db.size
+    if db.frames.lookup(wanted) is .Some(frame) {
+        read(files.log, LOG_HEAD + (frame - 1) * (FRAME_HEAD + size) + FRAME_HEAD, size, mut db.slots[slot])?
+    } else {
+        read(files.main, (wanted - 1) * size, size, mut db.slots[slot])?
+    }
+    if db.slots[slot].len() != size { fail .BadDatabase }
+    db.held[slot] = wanted
+    slot
+}
+
+/// The number at `at` in SQLite's form with a variable length, and where it ends.
+fn varint(bytes: [u8], at: u64) -> (u64, u64) fails { past.reader.Problem } {
+    let out: u64 = 0
+    for k in 0..9 {
+        if at + k >= bytes.len() { fail .BadDatabase }
+        let b = bytes[at + k].to_u64()
+        if k == 8 { return ((out << 8) | b, at + 9) }
+        out = (out << 7) | (b & 127)
+        if b < 128 { return (out, at + k + 1) }
+    }
+    fail .BadDatabase
+}
+
+/// What a page is, how many cells it has, and where their list starts.
+@derive(Copy)
+struct Shape { kind: u8, cells: u64, list: u64 }
+
+const INNER_INDEX: u8 = 2
+const INNER_TABLE: u8 = 5
+const LEAF_INDEX: u8 = 10
+const LEAF_TABLE: u8 = 13
+
+fn shape(page: [u8], wanted: u64) -> Shape fails { past.reader.Problem } {
+    let at: u64 = if wanted == 1 { 100 } else { 0 }
+    let kind = page[at]
+    if !(kind == INNER_INDEX || kind == INNER_TABLE || kind == LEAF_INDEX || kind == LEAF_TABLE) { fail .BadDatabase }
+    let list = at + if kind == INNER_INDEX || kind == INNER_TABLE { 12 } else { 8 }
+    let cells = std.bytes.load_u16_be(page, at + 3).to_u64()
+    if list + 2 * cells > page.len() { fail .BadDatabase }
+    Shape { kind, cells, list }
+}
+
+/// Where cell `k` starts. It has at least four bytes.
+fn cell(page: [u8], s: Shape, k: u64) -> u64 fails { past.reader.Problem } {
+    let at = std.bytes.load_u16_be(page, s.list + 2 * k).to_u64()
+    if at + 4 > page.len() { fail .BadDatabase }
+    at
+}
+
+/// The page below cell `k` of an inner page. The one after the last cell stands in the page's head.
+fn below(page: [u8], s: Shape, k: u64) -> u64 fails { past.reader.Problem } {
+    number(page, if k < s.cells { cell(page, s, k)? } else { s.list - 4 })
+}
+
+/// Puts together the row that starts at `at` of page `wanted` with its length, in a leaf of a table after its number.
+/// False when it is longer than `past.reader.LONGEST`.
+fn Database.take(mut db: Database, files: Files, wanted: u64, at: u64, in_table: bool) -> bool needs { std.sys.Fs } fails { past.reader.Problem } {
+    db.row.clear()
+    db.values.clear()
+    let usable = db.usable
+    let page = db.slots[db.page(files, wanted)?].view_of()
+    let (total, from) = varint(page, at)?
+    if in_table { from = varint(page, from)?.1 }
+    if total > past.reader.LONGEST { return false }
+    let most = if in_table { usable - 35 } else { (usable - 12) * 64 / 255 - 23 }
+    let least = (usable - 12) * 32 / 255 - 23
+    let here = total
+    if total > most {
+        here = least + (total - least) % (usable - 4)
+        if here > most { here = least }
+    }
+    if from + here > page.len() { fail .BadDatabase }
+    db.row.push_bytes(page[from..from + here])
+    if here < total {
+        if from + here + 4 > page.len() { fail .BadDatabase }
+        let next = number(page, from + here)
+        while db.row.len() < total {
+            let more = db.slots[db.page(files, next)?].view_of()
+            next = number(more, 0)
+            db.row.push_bytes(more[4..4 + std.num.min(total - db.row.len(), usable - 4)])
+        }
+    }
+    db.split()?
+    true
+}
+
+/// Finds the values in the row.
+fn Database.split(mut db: Database) fails { past.reader.Problem } {
+    let row = db.row.view_of()
+    let (head, at) = varint(row, 0)?
+    if head > row.len() { fail .BadDatabase }
+    let from = head
+    while at < head {
+        let (kind, end) = varint(row, at)?
+        at = end
+        let length: u64 = match kind { 0 => 0, 5 => 6, 6 => 8, 7 => 8, 8 => 0, 9 => 0, k if k < 5 => k, k if k < 12 => fail .BadDatabase, k => (k - 12) / 2 }
+        if length > row.len() - from { fail .BadDatabase }
+        db.values.push(Value { kind, from, to: from + length })
+        from += length
+    }
+}
+
+fn is_text(kind: u64) -> bool { kind >= 13 && kind % 2 == 1 }
+
+/// The text in column `k` of the row. Anything else is empty.
+pub fn Database.text(db: Database, k: u64) -> [u8] {
+    if k >= db.values.len() || !is_text(db.values[k].kind) { return db.row.view_of()[0..0] }
+    db.row.view_of()[db.values[k].from..db.values[k].to]
+}
+
+pub fn Database.word(db: Database, k: u64) -> str { std.text.from_utf8_lossy(db.text(k)) }
+
+/// The whole number in column `k` of the row. Anything else is 0.
+pub fn Database.whole(db: Database, k: u64) -> i64 {
+    if k >= db.values.len() { return 0 }
+    let v = db.values[k]
+    if v.kind == 9 { return 1 }
+    if v.kind == 0 || v.kind > 6 { return 0 }
+    let bytes = db.row.view_of()[v.from..v.to]
+    let out: i64 = if bytes[0] >= 128 { -1 } else { 0 }
+    for b in bytes { out = (out << 8) | b.to_i64() }
+    out
+}
+
+/// Gives `each` every row of the table at `root`. It can read other pages, too.
+pub fn Database.walk(
+    mut db: Database, files: Files, root: u64, each: (mut Database) -> () from { each } fails E,
+) needs { std.sys.Fs } fails { past.reader.Problem, E } {
+    // The pages from the root to the current one, each with the next cell.
+    let way: Vec<(u64, u64)> = [(root, 0)]
+    let seen: u64 = 0
+    while !way.is_empty() {
+        let top = way.len() - 1
+        let (wanted, k) = way[top]
+        let s = shape(db.slots[db.page(files, wanted)?].view_of(), wanted)?
+        if s.kind == LEAF_TABLE {
+            for i in 0..s.cells {
+                let at = cell(db.slots[db.page(files, wanted)?].view_of(), s, i)?
+                if db.take(files, wanted, at, true)? { each(mut db)? }
+            }
+        }
+        if s.kind == LEAF_TABLE || (s.kind == INNER_TABLE && k > s.cells) {
+            way.truncate(top)
+            continue
+        }
+        if s.kind != INNER_TABLE { fail .BadDatabase }
+        way[top] = (wanted, k + 1)
+        way.push((below(db.slots[db.page(files, wanted)?].view_of(), s, k)?, 0))
+        seen += 1
+        // Only damaged pages can lead round in a circle.
+        if seen > db.pages || way.len() > DEEPEST { fail .BadDatabase }
+    }
+}
+
+/// Reads the row with this number of the table at `root`.
+pub fn Database.find(mut db: Database, files: Files, root: u64, row: u64) -> Found needs { std.sys.Fs } fails { past.reader.Problem } {
+    let wanted = root
+    for _ in 0..DEEPEST {
+        let page = db.slots[db.page(files, wanted)?].view_of()
+        let s = shape(page, wanted)?
+        let inner = s.kind == INNER_TABLE
+        if !inner && s.kind != LEAF_TABLE { fail .BadDatabase }
+        // The first cell whose number isn't smaller.
+        let low: u64 = 0
+        let high = s.cells
+        while low < high {
+            let middle = (low + high) / 2
+            let at = cell(page, s, middle)?
+            let here = if inner { varint(page, at + 4)?.0 } else { varint(page, varint(page, at)?.1)?.0 }
+            if here < row { low = middle + 1 } else { high = middle }
+        }
+        if inner {
+            wanted = below(page, s, low)?
+            continue
+        }
+        if low == s.cells { return .No }
+        let at = cell(page, s, low)?
+        if varint(page, varint(page, at)?.1)?.0 != row { return .No }
+        return if db.take(files, wanted, at, true)? { .Yes } else { .TooLong }
+    }
+    fail .BadDatabase
+}
+
+/// How the start of the row, which is one of an index, compares with `key`. SQLite puts numbers before texts, and texts
+/// before anything else.
+fn Database.compare(db: Database, key: Vec<str>) -> Ordering {
+    for k in 0..key.len() {
+        if k >= db.values.len() || db.values[k].kind < 12 { return .Less }
+        if !is_text(db.values[k].kind) { return .Greater }
+        let order = std.bytes.cmp(db.text(k), key[k])
+        if !(order is .Equal) { return order }
+    }
+    .Equal
+}
+
+/// Reads cell `k` of a page of an index and compares it with `key`.
+fn Database.at_cell(mut db: Database, files: Files, wanted: u64, s: Shape, k: u64, key: Vec<str>) -> Ordering needs { std.sys.Fs } fails { past.reader.Problem } {
+    let at = cell(db.slots[db.page(files, wanted)?].view_of(), s, k)?
+    // SQLite takes no key that long.
+    if !db.take(files, wanted, if s.kind == INNER_INDEX { at + 4 } else { at }, false)? { fail .BadDatabase }
+    db.compare(key)
+}
+
+/// The entries of the index at `root` whose first columns are `key`, in the order of the index.
+pub fn Database.entries(mut db: Database, files: Files, root: u64, key: Vec<str>) -> Vec<Entry> needs { std.sys.Fs } fails { past.reader.Problem } {
+    let out: Vec<Entry> = []
+    // The pages from the root to the current one. The second number is twice the current cell, and one more once the page
+    // below it is done.
+    let way: Vec<(u64, u64)> = [(root, NEW)]
+    let seen: u64 = 0
+    while !way.is_empty() {
+        let top = way.len() - 1
+        let (wanted, step) = way[top]
+        let s = shape(db.slots[db.page(files, wanted)?].view_of(), wanted)?
+        if s.kind != INNER_INDEX && s.kind != LEAF_INDEX { fail .BadDatabase }
+        if step == NEW {
+            let low: u64 = 0
+            let high = s.cells
+            while low < high {
+                let middle = (low + high) / 2
+                if db.at_cell(files, wanted, s, middle, key)? is .Less { low = middle + 1 } else { high = middle }
+            }
+            step = 2 * low
+        }
+        if s.kind == INNER_INDEX && step % 2 == 0 {
+            way[top] = (wanted, step + 1)
+            way.push((below(db.slots[db.page(files, wanted)?].view_of(), s, step / 2)?, NEW))
+            seen += 1
+            if seen > db.pages || way.len() > DEEPEST { fail .BadDatabase }
+            continue
+        }
+        let k = step / 2
+        if k >= s.cells {
+            way.truncate(top)
+            continue
+        }
+        if !(db.at_cell(files, wanted, s, k, key)? is .Equal) { return out }
+        let row = db.whole(db.values.len() - 1)
+        if row < 0 { fail .BadDatabase }
+        out.push(Entry { row: row.to_u64(), order: db.whole(key.len()) })
+        way[top] = (wanted, 2 * (k + 1))
+    }
+    out
+}
+
+/// For a page of an index where no cell was chosen yet.
+const NEW: u64 = std.u64.MAX
+
+/// Reads which tables and indexes there are.
+fn Database.schema(mut db: Database, files: Files) needs { std.sys.Fs } fails { past.reader.Problem } {
+    db.walk(files, 1) { d =>
+        let (kind, name, table, root, sql) = (d.word(0), d.word(1), d.word(2), d.whole(3), d.word(4))
+        if root > 0 && kind == "table" { d.tables.insert(name, Table { root: root.to_u64(), columns: columns(sql) }) }
+        // An index with a condition lacks rows.
+        else if root > 0 && kind == "index" && !std.text.lower(sql).contains(" where ") {
+            d.indexes.push(Index { name, table, root: root.to_u64(), columns: columns(sql) })
+        }
+    }?
+}
+
+/// Words that start a rule in a `CREATE TABLE`, and not a column.
+const RULES: [str; 5] = ["constraint", "primary", "unique", "check", "foreign"]
+
+/// The names of the columns between the outer parentheses of a `CREATE` statement.
+fn columns(sql: str) -> Vec<str> {
+    let bytes: [u8] = sql
+    let out: Vec<str> = []
+    let depth: u64 = 0
+    let quote: u8 = 0
+    let from: u64 = 0
+    for at in 0..bytes.len() {
+        let b = bytes[at]
+        if quote != 0 {
+            if b == quote { quote = 0 }
+            continue
+        }
+        if b == '\'' || b == '"' || b == '`' { quote = b }
+        else if b == '[' { quote = ']' }
+        else if b == '(' {
+            depth += 1
+            if depth == 1 { from = at + 1 }
+        } else if (b == ',' && depth == 1) || (b == ')' && depth == 1) {
+            let name = name_of(sql[from..at].trim())
+            if !name.is_empty() { out.push(name) }
+            if b == ')' { return out }
+            from = at + 1
+        } else if b == ')' && depth > 0 { depth -= 1 }
+    }
+    out
+}
+
+/// The name at the start of a column's definition, or empty for a rule.
+fn name_of(part: str) -> str {
+    if part.is_empty() { return "" }
+    let bytes: [u8] = part
+    let close: u8 = match bytes[0] { '"' => '"', '`' => '`', '[' => ']', _ => 0 }
+    if close != 0 {
+        let end = std.bytes.find_byte(bytes, 1, bytes.len(), close)
+        return part[1..end].clone()
+    }
+    let end: u64 = 0
+    while end < bytes.len() && !(bytes[end] == '(' || std.text.is_ascii_space(bytes[end])) { end += 1 }
+    let name = part[0..end].clone()
+    if past.entry.is_among(std.text.lower(name), RULES) { "" } else { name }
+}

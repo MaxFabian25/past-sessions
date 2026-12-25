@@ -50,9 +50,9 @@ pub fn newer(a: Hit, b: Hit) -> bool {
 const MOST_WORKERS: u64 = 8
 
 /// Searches `files` and answers with the newest `limit` matches, newest first.
-pub fn all(files: Vec<past.logs.File>, q: past.query.Query, limit: u64) -> Tally needs { std.sys.Fs, std.tasks.Tasks } {
+pub fn all(files: Vec<past.logs.File>, q: past.query.Query, limit: u64) -> Tally needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let known: Set<str> = Set.new()
-    for file in files { if file.app is .Claude { known.insert(file.id.clone()) } }
+    for file in files { if file.app is .Claude | .OpenCode { known.insert(file.id.clone()) } }
     // The largest first, so that no worker is left alone with one at the end. A packed log is about four times as long.
     let order: Vec<u64> = []
     for i in 0..files.len() { order.push(i) }
@@ -96,6 +96,8 @@ struct State {
     every: bool = false
     /// Where in the piece the ends of the pending commands are.
     waits: Vec<Wait>
+    /// Antigravity: where the next message of the agent is, as long as a command waits that such a message can end.
+    calls: Option<u64> = .None
 }
 
 struct Wait { id: str, place: u64 }
@@ -104,13 +106,17 @@ struct Wait { id: str, place: u64 }
 fn one(
     files: Vec<past.logs.File>, index: u64, q: past.query.Query, known: Set<str>, limit: u64,
     mut room: past.reader.Room, mut mine: Tally,
-) needs { std.sys.Fs } {
+) needs { std.sys.Fs, std.sys.Clock } {
     let file = files[index]
-    // Nobody can say whether a log without a folder belongs to the project.
-    if !q.project.is_empty() && !file.app.names_folder() { return }
+    // Nobody can say whether a session without a folder belongs to the project.
+    if !q.project.is_empty() && !file.app.names_folder() && (file.folder.is_empty() || !q.is_in_project(file.folder)) { return }
     let mark = q.mark()
     let s = State { log: past.entry.Log.new(!file.parent.is_empty()), hits: [], remarks: [], places: Map.new(), rows: [], waits: [] }
-    if file.app is .Antigravity { s.log.parent = file.parent.clone() }
+    if !file.app.names_folder() {
+        s.log.parent = file.parent.clone()
+        s.log.folder = file.folder.clone()
+        s.every = !file.folder.is_empty() && q.needs_all_of(file.folder)
+    }
     let read = try file.read(mut room) { bytes, line =>
         piece(bytes, line, index, file, q, mark, known, limit, mut s)
         !s.elsewhere
@@ -147,13 +153,13 @@ fn piece(
     while at < n && !s.elsewhere {
         let every = mark.is_empty() || line == 1 || s.every || (s.log.folder.is_empty() && file.app.names_folder()) || is_spread(q, file, s.log)
         let place = if every { at } else { next }
-        if !every { for w in s.waits { place = std.num.min(place, w.place) } }
+        if !every { place = std.num.min(place, s.next_end(n)) }
         if place >= n { return }
         let start = match bytes[at..place].rfind_byte('\n') { .Some(k) => at + k + 1, .None => at }
         line += bytes[at..start].count_byte('\n')
         let end = std.bytes.find_byte(bytes, place, n, '\n')
         // The end of a command is in a line that needs none of the words.
-        if every || s.waits.any({ w => w.place < end }) || q.may_be_in(bytes[start..end]) {
+        if every || s.next_end(n) < end || q.may_be_in(bytes[start..end]) {
             row(bytes[start..end], line, end == n, index, file, q, known, mut s)
             take(index, q, limit, mut s)
         }
@@ -172,22 +178,30 @@ fn is_spread(q: past.query.Query, file: past.logs.File, log: past.entry.Log) -> 
     !log.items && (q.output || (q.want.touched() && file.app is .Codex))
 }
 
+/// Where the first of those ends is, or `none`.
+fn State.next_end(s: State, none: u64) -> u64 {
+    let out = s.calls ?? none
+    for w in s.waits { out = std.num.min(out, w.place) }
+    out
+}
+
 /// Finds the next line from `at` on for each command whose end is still to come.
 fn look_for_ends(app: past.entry.App, bytes: [u8], at: u64, mut s: State) {
-    if s.log.pending.is_empty() {
+    // At the start of a piece, the old places belong to the piece before.
+    if at == 0 {
         s.waits.clear()
-        return
+        s.calls = .None
     }
+    // A later message of Antigravity can take the number that stands for the ID.
+    if !(app is .Antigravity) || !s.log.pending.any({ p => p.sender.is_empty() }) { s.calls = .None }
+    else if (s.calls ?? 0) < at || s.calls is .None { s.calls = .Some(std.bytes.find(bytes, at, bytes.len(), past.antigravity.CALLS)) }
     let waits: Vec<Wait> = []
     for p in s.log.pending {
-        // At the start of a piece, the old places belong to the piece before.
-        let known = s.waits.find_index { w => w.id == p.id && w.place >= at && at > 0 }
+        let known = s.waits.find_index { w => w.id == p.id && w.place >= at }
         let place = match known {
             .Some(k) => s.waits[k].place,
             .None => if p.id.is_empty() { bytes.len() } else { std.bytes.find(bytes, at, bytes.len(), p.id) },
         }
-        // A later message of Antigravity can take the number that stands for the ID.
-        if app is .Antigravity && p.sender.is_empty() { place = std.num.min(place, std.bytes.find(bytes, at, bytes.len(), past.antigravity.CALLS)) }
         waits.push(Wait { id: p.id.clone(), place })
     }
     s.waits = waits
@@ -226,6 +240,8 @@ fn entries(line: [u8], number: u64, file: past.logs.File, want: past.entry.Want,
         if log.folder.is_empty() { log.folder = past.json.text_in(std.json.Cursor.new(line), "cwd")? }
         return
     }
+    // The same for OpenCode, whose copies say so.
+    if !file.origin.is_empty() && std.bytes.starts_with(line, past.database.COPIED) && known.contains(file.origin) { return }
     past.record.read(file.app, line, number, want, mut log)?
 }
 

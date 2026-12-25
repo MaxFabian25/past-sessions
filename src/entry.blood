@@ -2,10 +2,10 @@
 namespace past.entry
 
 @derive(Copy, Eq, std.Show)
-pub enum App { Claude, Codex, Antigravity }
+pub enum App { Claude, Codex, Antigravity, OpenCode }
 
-/// Whether the app's logs name the folder that the session started in.
-pub fn App.names_folder(app: App) -> bool { !(app is .Antigravity) }
+/// Whether the app's logs name the folder that the session started in. The others have it in a database.
+pub fn App.names_folder(app: App) -> bool { app is .Claude | .Codex }
 
 @derive(Copy, Eq, std.Show)
 pub enum Role {
@@ -89,7 +89,7 @@ pub struct Log {
     pub folder: str
     /// Whether this is a subagent's log, so that its prompts come from another agent.
     pub subagent: bool
-    /// Codex and Antigravity: the session that started this one as a subagent, or empty.
+    /// Codex, Antigravity and OpenCode: the session that started this one as a subagent, or empty.
     pub parent: str = ""
     /// Codex: the folder that the agent works in at this line. An older log names files from there on.
     pub here: str = ""

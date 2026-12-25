@@ -31,13 +31,16 @@ pub fn each(c: std.json.Cursor, f: (std.json.Cursor) -> () from { f } fails E) f
     while rest.next_elem()? is .Some(item) { f(item)? }
 }
 
+/// The texts of the list `c`.
+pub fn texts(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    each(c) { item => if item.kind()? == .Str { out.push(item.as_str()?) } }?
+    out
+}
+
 /// The texts of the list in the field `key`, or none.
 pub fn texts_in(c: std.json.Cursor, key: str) -> Vec<str> fails { std.json.Bad } {
-    let out: Vec<str> = []
-    if field(c, key)? is .Some(list) {
-        each(list) { item => if item.kind()? == .Str { out.push(item.as_str()?) } }?
-    }
-    out
+    match field(c, key)? { .Some(list) => texts(list)?, .None => [] }
 }
 
 /// A message's text: a text, or a list whose parts have a `text`, one below the other. Pictures and other parts are left out.

@@ -5,14 +5,22 @@ pub struct File {
     pub app: past.entry.App
     /// The ID in its name, such as `7c1e52d0-4b0e-4c55-9d0a-2f6f3d1f8a11`, or `agent-a51c0f3e` for a subagent of Claude.
     pub id: str
-    /// Claude and Antigravity: the session whose subagent wrote this log. Empty for a session of its own.
+    /// All but Codex: the session whose subagent wrote this log. Empty for a session of its own.
     pub parent: str
+    /// The log, or the database that has the session.
     pub path: str
     /// Codex packs a log with Zstandard some days after its last use.
     pub compressed: bool = false
     pub archived: bool = false
     /// T3 Code ran this session.
     pub in_t3: bool = false
+    /// Antigravity and OpenCode: the folder that the session started in, or empty when nothing names it.
+    pub folder: str = ""
+    /// OpenCode: the title, the session that this one goes on from with copies of its messages, and whether version 1 of
+    /// the app wrote it.
+    pub title: str = ""
+    pub origin: str = ""
+    pub first: bool = false
     /// When it last changed, in nanoseconds since 1970.
     pub modified: i64 = 0
     pub size: u64 = 0
@@ -54,7 +62,7 @@ fn names_in(path: str, mut troubles: Vec<Trouble>) -> Vec<str> needs { std.sys.F
 }
 
 /// Every log of all apps, in no particular order.
-pub fn all() -> Found needs { std.sys.Env, std.sys.Fs } {
+pub fn all() -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let claude = home_of("CLAUDE_CONFIG_DIR", ".claude")
     let codex = home_of("CODEX_HOME", ".codex")
     let t3 = home_of("T3CODE_HOME", ".t3")
@@ -62,7 +70,8 @@ pub fn all() -> Found needs { std.sys.Env, std.sys.Fs } {
     let accounts = std.path.join(t3, "userdata/providers/antigravity")
     let gemini = home_of("GEMINI_HOME", ".gemini")
     if gemini.starts_with("$accounts/") { gemini = in_home(".gemini") }
-    let found = Found { files: [], troubles: [], roots: [claude.clone(), codex.clone(), gemini.clone(), t3], names: Map.new() }
+    let opencode = std.path.join(home_of("XDG_DATA_HOME", ".local/share"), "opencode")
+    let found = Found { files: [], troubles: [], roots: [claude.clone(), codex.clone(), gemini.clone(), opencode.clone(), t3], names: Map.new() }
     let projects = std.path.join(claude, "projects")
     for project in names_in(projects, mut found.troubles) {
         let folder = std.path.join(projects, project)
@@ -84,16 +93,42 @@ pub fn all() -> Found needs { std.sys.Env, std.sys.Fs } {
     }
     rollouts(std.path.join(codex, "archived_sessions"), true, mut found)
     found.names = codex_names(std.path.join(codex, "session_index.jsonl"))
-    antigravity(gemini, false, mut found)
-    for account in names_in(accounts, mut found.troubles) { antigravity(std.path.join(accounts, account), true, mut found) }
+    let db = past.sqlite.Database.new()
+    antigravity(gemini, false, mut db, mut found)
+    for account in names_in(accounts, mut found.troubles) { antigravity(std.path.join(accounts, account), true, mut db, mut found) }
+    let set = std.sys.Env.var("OPENCODE_DB") ?? ""
+    if set.is_empty() { set = "opencode.db" }
+    opencode_sessions(std.path.join(opencode, set), mut db, mut found)
     found
+}
+
+/// Whether there is a database at `path`. Most people don't have all of the apps.
+fn is_there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.exists(path)).ok() ?? true }
+
+/// The sessions of OpenCode, which keeps all of them in one database.
+fn opencode_sessions(path: str, mut db: past.sqlite.Database, mut found: Found) needs { std.sys.Fs, std.sys.Clock } {
+    if !is_there(path) { return }
+    try {
+        let all = past.database.sessions(path, mut db)?
+        // The database doesn't say how long a session is.
+        let size = match (try std.sys.Fs.stat(path)).ok() { .Some(about) => about.len / std.num.max(1, all.len()), .None => 0 }
+        for s in all {
+            let modified = std.num.max(0, std.num.min(s.changed, past.when.LAST)) * 1_000_000
+            // The app of version 1 gives each session such a title, until its model finds one.
+            let untitled = s.title.starts_with("New session - ") || s.title.starts_with("Child session - ")
+            found.files.push(File {
+                app: .OpenCode, id: s.id.clone(), parent: s.parent.clone(), path: path.clone(), folder: s.folder.clone(), origin: s.origin.clone()
+                title: if untitled { "" } else { s.title.clone() }, first: s.first, modified, size
+            })
+        }
+    } catch { problem => found.troubles.push(Trouble { path: path.clone(), why: problem.message() }) }
 }
 
 /// What comes after the folder of a session of Antigravity, below `brain`.
 const TRANSCRIPT: str = ".system_generated/logs/transcript_full.jsonl"
 
 /// The app and its command line keep their sessions in folders of their own, such as `antigravity` and `antigravity-cli`.
-fn antigravity(home: str, in_t3: bool, mut found: Found) needs { std.sys.Fs } {
+fn antigravity(home: str, in_t3: bool, mut db: past.sqlite.Database, mut found: Found) needs { std.sys.Fs, std.sys.Clock } {
     for name in names_in(home, mut found.troubles) {
         if !name.starts_with("antigravity") { continue }
         let brain = std.path.join(std.path.join(home, name), "brain")
@@ -104,9 +139,16 @@ fn antigravity(home: str, in_t3: bool, mut found: Found) needs { std.sys.Fs } {
                 if child.ends_with(".json") { parents.insert(child[0..child.len() - 5].clone(), id.clone()) }
             }
         }
+        let list = std.path.join(std.path.join(home, name), "conversation_summaries.db")
+        let folders: Map<str, str> = if ids.is_empty() || !is_there(list) { Map.new() } else {
+            try { past.database.folders(list, mut db)? } catch { problem => {
+                found.troubles.push(Trouble { path: list, why: problem.message() })
+                Map.new()
+            } }
+        }
         for id in ids {
             let path = std.path.join(std.path.join(brain, id), TRANSCRIPT)
-            add(File { app: .Antigravity, id: id.clone(), parent: parents.lookup(id) ?? "", path, in_t3 }, mut found)
+            add(File { app: .Antigravity, id: id.clone(), parent: parents.lookup(id) ?? "", path, in_t3, folder: folders.lookup(id) ?? "" }, mut found)
         }
     }
 }
@@ -208,7 +250,8 @@ pub fn File.session(file: File) -> str {
 /// Reads `file` as `past.reader.read` does. When it isn't there, Codex may just have packed or unpacked it.
 pub fn File.read(
     file: File, mut room: past.reader.Room, each: ([u8], u64) -> bool from { each },
-) -> Vec<u64> needs { std.sys.Fs } fails { past.reader.Problem } {
+) -> Vec<u64> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    if file.app is .OpenCode { return past.database.read(file, mut room, each)? }
     try { return past.reader.read(file.path, file.compressed, mut room, each)? } catch { problem => {
         if !(file.app is .Codex && problem.is_gone()) { fail problem }
     } }
@@ -227,6 +270,9 @@ pub enum Note {
     Strange { kind: str }
 }
 
+/// The log in words. A database has many sessions, so its path isn't enough.
+pub fn File.told(file: File) -> str { if file.app is .OpenCode { "session ${file.id} in ${file.path}" } else { file.path.clone() } }
+
 /// `note` in words, about `line` of the log at `path`.
 pub fn Note.told(note: Note, path: str, line: u64) -> str {
     match note {
@@ -240,7 +286,7 @@ pub fn Note.told(note: Note, path: str, line: u64) -> str {
 
 /// How much of an ID the results show at least. Codex starts its IDs with the time, so the first ones are alike.
 fn least_shown(file: File) -> u64 {
-    match file.app { .Codex => 13, .Claude if !file.parent.is_empty() => 14, _ => 8 }
+    match file.app { .Codex => 13, .Claude if !file.parent.is_empty() => 14, .OpenCode => 12, _ => 8 }
 }
 
 /// The shortest start of each file's ID that no other file's ID has, in the order of `files`.
@@ -294,10 +340,11 @@ const NEAR: u64 = 256 * 1024
 /// How many characters of the first message stand in for a missing title.
 const TITLE: u64 = 70
 
-pub fn about(file: File, names: Map<str, str>, mut room: past.reader.Room) -> About needs { std.sys.Fs } {
-    let out = About { parent: file.parent.clone(), subagent: !file.parent.is_empty(), troubles: [] }
+pub fn about(file: File, names: Map<str, str>, mut room: past.reader.Room) -> About needs { std.sys.Fs, std.sys.Clock } {
+    let out = About { folder: file.folder.clone(), title: past.text.clean(file.title, true), parent: file.parent.clone(), subagent: !file.parent.is_empty(), troubles: [] }
+    if !out.title.is_empty() { return out }
     let log = past.entry.Log.new(out.subagent)
-    if file.app is .Antigravity { log.parent = file.parent.clone() }
+    if !file.app.names_folder() { log.parent = file.parent.clone() }
     let first = ""
     let title = Title {}
     let seen: u64 = 0
@@ -315,7 +362,7 @@ pub fn about(file: File, names: Map<str, str>, mut room: past.reader.Room) -> Ab
                     }
                     .Ok(.None) => (),
                     // Without an end, the app is still writing the line.
-                    .Err(_) => if end < bytes.len() { out.troubles.push(Note.NoFolder.told(file.path, 1)) },
+                    .Err(_) => if end < bytes.len() { out.troubles.push(Note.NoFolder.told(file.told(), 1)) },
                 }
             }
             if file.app is .Claude { title_in(row, mut title) }
@@ -328,10 +375,10 @@ pub fn about(file: File, names: Map<str, str>, mut room: past.reader.Room) -> Ab
         seen += bytes.len()
         seen < NEAR || (seen < 16 * NEAR && ((log.folder.is_empty() && file.app.names_folder()) || first.is_empty()))
     }
-    out.folder = log.folder.clone()
+    if file.app.names_folder() { out.folder = log.folder.clone() }
     match read {
-        .Ok(long) => if out.folder.is_empty() { for line in long { out.troubles.push(Note.TooLong.told(file.path, line)) } },
-        .Err(problem) => out.troubles.push(Note.Unreadable(problem.message()).told(file.path, 0)),
+        .Ok(long) => if out.folder.is_empty() { for line in long { out.troubles.push(Note.TooLong.told(file.told(), line)) } },
+        .Err(problem) => out.troubles.push(Note.Unreadable(problem.message()).told(file.told(), 0)),
     }
     if file.app is .Claude && file.size > NEAR { title_at_end(file, mut title) }
     if file.app is .Codex { title.text = names.lookup(file.session()) ?? "" }

@@ -30,6 +30,16 @@ fn seconds_east(ns: i64) -> i64 needs { std.sys.Clock } {
     (try std.sys.Clock.zone_offset(std.time.Timestamp { ns })).ok() ?? 0
 }
 
+/// A time in nanoseconds can't hold much more. This is in the year 2255.
+pub const LAST: i64 = 9_000_000_000_000
+
+/// `ms` milliseconds since 1970, written like the times in the logs. Empty for a time that no app writes.
+pub fn at(ms: i64) -> str {
+    if ms <= 0 || ms > LAST { return "" }
+    let part = "${ms % 1000}"
+    "${std.time.format_civil(std.time.utc(std.time.Timestamp { ns: ms / 1000 * SECOND }), "%FT%T")}.${std.text.repeat("0", 3 - part.len())}${part}Z"
+}
+
 /// `2026-12-02T14:40:00.000Z`
 pub fn written(t: std.time.Timestamp) -> str {
     std.time.format_civil(std.time.utc(t), "%FT%T.000Z")
