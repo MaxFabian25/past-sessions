@@ -297,7 +297,14 @@ fn fitting(files: Vec<past.logs.File>, wanted: str) -> (Name, Vec<u64>) {
     for name in names {
         let all: Vec<u64> = []
         for i in 0..files.len() { if name.fits(files[i], wanted) { all.push(i) } }
-        if !all.is_empty() { return (name, all) }
+        if all.is_empty() { continue }
+        // Two databases of OpenCode can have the same session, and then only its state can tell them apart.
+        if all.len() > 1 && all.all({ i => files[i].app is .OpenCode && files[i].id == files[all[0]].id }) {
+            let newest = all[0]
+            for i in all { if files[i].modified > files[newest].modified { newest = i } }
+            return (name, [newest])
+        }
+        return (name, all)
     }
     (.Start, [])
 }

@@ -415,7 +415,8 @@ export function randomLogs(seed: number): Array<LogFile> {
       steps: steps(random, folder),
     };
     if (app === "opencode") {
-      const isCopy = open !== undefined && random() < 0.4;
+      const isCopy =
+        open !== undefined && open.written !== "first" && random() < 0.4;
       const { parent: _, ...rest } = made;
       const own = inT3({
         ...rest,
@@ -432,6 +433,8 @@ export function randomLogs(seed: number): Array<LogFile> {
             }
           : {}),
         deleted: random() < 0.15,
+        ...(random() < 0.3 ? { left: 2 + Math.floor(random() * 8) } : {}),
+        ...(random() < 0.3 ? { late: steps(random, folder).slice(0, 9) } : {}),
       });
       open = own;
       known.push(own);

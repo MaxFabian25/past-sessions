@@ -79,6 +79,8 @@ pub struct Database {
     pub number: u64
     /// Only the start of that row was read.
     pub cut: bool
+    /// How many bytes of rows were read for one answer, from this moment. Whoever asks for the next one sets this back to 0.
+    pub spent: u64
 }
 
 pub fn Database.new() -> Database {
@@ -90,7 +92,7 @@ pub fn Database.new() -> Database {
     }
     Database {
         path: "", moment: 0, tables: Map.new(), indexes: [], size: 0, usable: 0, pages: 0, modified: 0, length: 0, sure: false,
-        head: [], salts: [], last: 0, done: 0, frames: Map.new(), slots, held, row: std.bytes.Bytes.new(), values: [], number: 0, cut: false,
+        head: [], salts: [], last: 0, done: 0, frames: Map.new(), slots, held, row: std.bytes.Bytes.new(), values: [], number: 0, cut: false, spent: 0,
     }
 }
 
@@ -192,7 +194,16 @@ fn Database.holds(db: Database, path: str, files: Files) -> bool needs { std.sys
     let salts = shared.view_of()[32..40]
     if db.salts.is_empty() { if salts != own { return false } } else if salts != db.salts.view_of() { return false }
     // With other salts, all of the log is in the main file, and the next commit starts the log again.
-    salts != own || (std.bytes.load_u32_le(shared, 128).to_u64() <= db.last && copied(shared) >= db.done)
+    let all = salts != own
+    if !all && copied(shared) < db.done { return false }
+    is_within(shared, start_of("$path-shm", SHARED), if all { std.u64.MAX } else { db.last })
+}
+
+/// Whether the log was copied into the main file up to `last` at most, from the shared memory as it was at two moments.
+/// Before the app starts the log again, it changes the salts, and then sets the number back. So the number at the first
+/// moment counts only when the salts are the same at the second one.
+fn is_within(shared: [u8], again: [u8], last: u64) -> bool {
+    std.bytes.load_u32_le(shared, 128).to_u64() <= last && again.len() >= SHARED && std.bytes.eq(again[32..40], shared[32..40])
 }
 
 /// How many frames of the log are in the main file, as the memory that the apps share says.
@@ -209,6 +220,7 @@ fn Database.look(mut db: Database, path: str, files: Files) needs { std.sys.Fs, 
     db.indexes.clear()
     db.frames.clear()
     for k in 0..SLOTS { db.held[k] = 0 }
+    db.spent = 0
     db.last = 0
     db.done = 0
     let about = try { std.sys.Fs.stat_fd(files.main)? } catch { e => fail .Unreadable(e.kind) }
@@ -354,9 +366,13 @@ fn below(page: [u8], s: Shape, k: u64) -> u64 fails { past.reader.Problem } {
     number(page, if k < s.cells { cell(page, s, k)? } else { s.list - 4 })
 }
 
+/// How many times its own size is read of a database at most for one answer. A sound one needs about six.
+const ENOUGH: u64 = 16
+
 /// Puts together the row that starts at `at` of page `wanted` with its length, in a leaf of a table after its number. A
 /// long row goes on in pages of its own, and with `until` those are read only as far as this text isn't there yet. False
-/// when the row is longer than `past.reader.LONGEST`. Then its start is there.
+/// when the row is longer than `past.reader.LONGEST`. Then its start is there. In a
+/// damaged database, many places can lead to the same long row.
 fn Database.take(mut db: Database, files: Files, wanted: u64, at: u64, in_table: bool, until: str) -> bool needs { std.sys.Fs } fails { past.reader.Problem } {
     db.row.clear()
     db.values.clear()
@@ -396,6 +412,8 @@ fn Database.take(mut db: Database, files: Files, wanted: u64, at: u64, in_table:
             db.row.push_bytes(more[4..4 + std.num.min(total - db.row.len(), usable - 4)])
         }
     }
+    db.spent += db.row.len()
+    if db.spent > ENOUGH * db.pages * db.size { fail .BadDatabase }
     db.cut = db.row.len() < total
     db.split()?
     fits

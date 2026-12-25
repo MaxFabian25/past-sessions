@@ -40,6 +40,8 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
         "synthetic" => ended(data, mut log)?,
         // `past.database.FIRST`
         "message" => {
+            // A summary of what came before.
+            if past.json.truth_in(data, "summary")? { return }
             let agent = past.json.text_in(data, "role")? == "assistant"
             let parts = past.json.field(top, "parts")? ?? return
             if agent {
@@ -91,19 +93,40 @@ fn Message.part(m: Message, part: std.json.Cursor, mut log: past.entry.Log) fail
             for (holder, key) in [(part, "created"), (part, "ran"), (state, "start")] {
                 if past.json.field(holder, "time")? is .Some(times) && past.json.whole_in(times, key)? is .Some(ms) { at.time = past.when.at(ms) }
             }
-            at.tool(name, state, mut log)?
+            let none = Program { runs: false, left: [] }
+            at.tool(name, state, mut none, mut log)?
         }
         kind => if !past.entry.is_among(kind, PARTS) { log.strange.push(kind) },
     }
 }
 
-/// One tool that the agent called, with its result, because the app keeps both in one place.
-fn Message.tool(m: Message, name: str, state: std.json.Cursor, mut log: past.entry.Log) fails { std.json.Bad } {
+/// A program that the agent wrote, and that calls tools itself. A call in it says which file it was given. What happened to
+/// that is in the list of the whole program only.
+struct Program {
+    /// Whether a call comes from such a program.
+    runs: bool
+    /// What is left of the list. It has each change once, in their order.
+    left: Vec<past.patch.Change>
+}
+
+/// What the program did to `file` next. The list has the files below the session's folder without that.
+fn Program.next(mut p: Program, file: str) -> Option<past.entry.How> {
+    for k in 0..p.left.len() {
+        let name = p.left[k].file.clone()
+        if file != name && file != "./$name" && !(file.starts_with("/") && file.ends_with("/$name")) { continue }
+        return .Some((p.left.try_remove(k) ?? return .None).how)
+    }
+    .None
+}
+
+/// One tool that the agent or its program called, with its result, because the app keeps both in one place.
+fn Message.tool(m: Message, name: str, state: std.json.Cursor, mut program: Program, mut log: past.entry.Log) fails { std.json.Bad } {
     let input = past.json.field(state, "input")? ?? return
     // While the agent still writes the input, it is a text.
     if input.kind()? != .Object { return }
-    let about = past.json.field(state, "metadata")? ?? std.json.Cursor.new("{}")
+    let about = noted(state)?
     let done = past.json.text_in(state, "status")? == "completed"
+    if past.json.field(state, "error")? is .Some(error) { m.said(.You, refusal(error)?, mut log) }
     match name {
         "shell" | "bash" => m.ran(past.json.text_in(input, "command")?, state, about, mut log)?,
         "question" => {
@@ -119,39 +142,77 @@ fn Message.tool(m: Message, name: str, state: std.json.Cursor, mut log: past.ent
                 }?
             }
         }
-        // A program that the agent wrote, and that calls tools itself. Each call says less than one of the agent's own.
         "execute" => if past.json.field(about, "toolCalls")? is .Some(calls) {
+            let own = Program { runs: true, left: listed(about)? }
             past.json.each(calls) { c =>
                 let inner = past.json.text_in(c, "tool")?
-                if inner != "execute" { m.tool(inner, c, mut log)? }
+                if inner != "execute" { m.tool(inner, c, mut own, mut log)? }
             }?
+            // A deleted file is in no call, and a long patch is shortened there.
+            if m.want.touched() { for c in own.left { m.found(c.file, c.how, mut log) } }
         },
-        "read" | "edit" | "write" | "patch" | "apply_patch" if done && m.want.touched() => m.touched(name, input, state, mut log)?,
-        // One of Bun's own functions, which such a program can call.
-        "Bun" if done && m.want.touched() => {
-            if past.json.text_in(input, "method")? == "unlink" { m.found(past.json.text_in(input, "path")?, .Deleted, mut log) }
-        }
+        "read" | "edit" | "write" | "patch" | "apply_patch" if done && m.want.touched() => m.touched(name, input, state, mut program, mut log)?,
         _ => (),
     }
 }
 
+/// The app's own notes about a call. Before version 2.0 they had another name.
+fn noted(state: std.json.Cursor) -> std.json.Cursor fails { std.json.Bad } {
+    past.json.field(state, "metadata")? ?? past.json.field(state, "structured")? ?? std.json.Cursor.new("{}")
+}
+
+/// How the words start with which the person refused a call in version 1. The app writes this before them.
+const REFUSED: str = "The user rejected permission to use this specific tool call with the following feedback: "
+
+/// What the person wrote when they refused a call, or empty. Version 2 has their words in the place where the reason of a
+/// rule stands otherwise.
+fn refusal(error: std.json.Cursor) -> str fails { std.json.Bad } {
+    let why = reason(error)?
+    if why.starts_with(REFUSED) { return why[REFUSED.len()..].clone() }
+    let apps = why.starts_with("Permission denied: ") || why.ends_with(" needs approval, and nobody is present to give it")
+    if past.json.text_in(error, "type")? == "permission.rejected" && !apps { why } else { "" }
+}
+
+/// The text of an error. Version 1 has nothing else in it.
+fn reason(error: std.json.Cursor) -> str fails { std.json.Bad } {
+    if error.kind()? == .Str { past.json.text(error)? } else { past.json.text_in(error, "message")? }
+}
+
 /// The files of a tool that did its work.
-fn Message.touched(m: Message, name: str, input: std.json.Cursor, state: std.json.Cursor, mut log: past.entry.Log) fails { std.json.Bad } {
-    let about = past.json.field(state, "metadata")? ?? std.json.Cursor.new("{}")
-    let changes: Vec<past.patch.Change> = []
-    if past.json.field(about, "files")? is .Some(files) { past.json.each(files) { f => changed(f, mut changes)? }? }
+fn Message.touched(
+    m: Message, name: str, input: std.json.Cursor, state: std.json.Cursor, mut program: Program, mut log: past.entry.Log,
+) fails { std.json.Bad } {
+    let about = noted(state)?
+    let changes = listed(about)?
     if name == "patch" || name == "apply_patch" {
-        if changes.is_empty() { changes = past.patch.changes(past.json.text_in(input, "patchText")?) }
-        for c in changes { m.found(c.file, c.how, mut log) }
+        let parts = past.patch.changes(past.json.text_in(input, "patchText")?)
+        // Version 2 notes one file for each part of the patch, in its order, and of a renamed one the new name only.
+        if parts.len() == changes.len() {
+            for k in 0..parts.len() {
+                let renamed = !parts[k].renamed.is_empty() && parts[k].renamed != parts[k].file
+                if !renamed || !changes[k].renamed.is_empty() { continue }
+                changes[k] = past.patch.Change { file: parts[k].file.clone(), how: .Changed, renamed: changes[k].file.clone() }
+            }
+        }
+        for (file, how) in past.patch.by_file(if changes.is_empty() { parts } else { changes }) {
+            let _ = program.next(file)
+            m.found(file, how, mut log)
+        }
         return
     }
     let file = past.json.text_in(input, "path")?
     if file.is_empty() { file = past.json.text_in(input, "filePath")? }
     let how: past.entry.How = match name {
         "read" => .Read,
+        // Older versions have no such list, and nothing says there whether the file is new.
+        _ if program.runs => program.next(file) ?? .Changed,
         // The tool can create a file, too.
         "edit" => if changes.len() == 1 { changes[0].how } else { .Changed },
-        _ => if changes.len() == 1 { changes[0].how } else if past.json.truth_in(about, "exists")? || first_text(state)?.starts_with("Wrote ") { .Changed } else { .Created },
+        _ => {
+            // Version 1 notes whether the file was there. Its text is always the same, also once version 2 has the session.
+            let there = if past.json.field(about, "exists")? is .Some(_) { past.json.truth_in(about, "exists")? } else { first_text(state)?.starts_with("Wrote ") }
+            if changes.len() == 1 { changes[0].how } else if there { .Changed } else { .Created }
+        }
     }
     m.found(file, how, mut log)
 }
@@ -161,16 +222,21 @@ fn Message.found(m: Message, file: str, how: past.entry.How, mut log: past.entry
     log.found.push(past.entry.Entry { line: m.number, time: m.time.clone(), what: .Touched { file: file.clone(), how, command: "" } })
 }
 
-/// Adds what happened to one file to `out`. Version 1 has other names for the same.
-fn changed(f: std.json.Cursor, mut out: Vec<past.patch.Change>) fails { std.json.Bad } {
+/// The files that the app noted.
+fn listed(about: std.json.Cursor) -> Vec<past.patch.Change> fails { std.json.Bad } {
+    let out: Vec<past.patch.Change> = []
+    if past.json.field(about, "files")? is .Some(files) { past.json.each(files) { f => out.push(changed(f)?) }? }
+    out
+}
+
+/// What happened to one file. Version 1 has other names for the same.
+fn changed(f: std.json.Cursor) -> past.patch.Change fails { std.json.Bad } {
     let file = past.json.text_in(f, "file")?
     if file.is_empty() { file = past.json.text_in(f, "filePath")? }
     let kind = past.json.text_in(f, "status")?
     if kind.is_empty() { kind = past.json.text_in(f, "type")? }
     let how: past.entry.How = match kind { "added" | "add" => .Created, "deleted" | "delete" => .Deleted, _ => .Changed }
-    out.push(past.patch.Change { file, how })
-    let moved = past.json.text_in(f, "movePath")?
-    if !moved.is_empty() { out.push(past.patch.Change { file: moved, how: .Created }) }
+    past.patch.Change { file, how, renamed: past.json.text_in(f, "movePath")? }
 }
 
 /// A command of the agent.
@@ -204,7 +270,7 @@ fn result(state: std.json.Cursor, about: std.json.Cursor) -> (past.entry.Ending,
     if status == "error" {
         // A call inside a program has no reason with it.
         let error = past.json.field(state, "error")? ?? return (past.entry.Ending.of(.Failed), printed(text))
-        let why = if error.kind()? == .Str { past.json.text(error)? } else { past.json.text_in(error, "message")? }
+        let why = reason(error)?
         if past.json.truth_in(about, "interrupted")? { return (past.entry.Ending.of(.Ended), without_notice(why, past.json.text_in(about, "notice")?)) }
         return (past.entry.Ending.of(failure(past.json.text_in(error, "type")?, why)), printed(if text.is_empty() { why } else { text }))
     }
@@ -254,7 +320,8 @@ fn typed(m: Message, data: std.json.Cursor, mut log: past.entry.Log) fails { std
     if command.is_empty() { return }
     if m.want.touched() { log.start("", command, m.number, m.time, .Touched) }
     if !m.want.ran() { return }
-    let output = match past.json.field(data, "output")? { .Some(o) => past.json.text_in(o, "output")?, .None => "" }
+    // Before version 2.0, this was the text itself.
+    let output = match past.json.field(data, "output")? { .Some(o) => if o.kind()? == .Str { past.json.text(o)? } else { past.json.text_in(o, "output")? }, .None => "" }
     let ending = match past.json.whole_in(data, "exit")? {
         .Some(n) => past.entry.Ending.with(n),
         .None => past.entry.Ending.of(match past.json.text_in(data, "status")? { "running" => .Unknown, "timeout" => .Failed, _ => .Ended }),
@@ -276,7 +343,8 @@ fn ended(data: std.json.Cursor, mut log: past.entry.Log) fails { std.json.Bad } 
                 "cancelled" => past.entry.Ending.of(.Ended),
                 _ => exit_in(about, "")?,
             }
-            log.found.push(past.entry.Entry { line: p.line, time: p.time.clone(), what: .Ran { command: command.clone(), ending, output: report(text, command) } })
+            let output = report(text, command, past.json.whole_in(about, "outputLength")?)
+            log.found.push(past.entry.Entry { line: p.line, time: p.time.clone(), what: .Ran { command: command.clone(), ending, output } })
         }
     }
 }
@@ -285,13 +353,15 @@ fn ended(data: std.json.Cursor, mut log: past.entry.Log) fails { std.json.Bad } 
 const WORDS: [str; 5] = ["Exit code: ", "Command timed out ", "Command exited with code ", "Command cancelled", "Command was killed"]
 
 /// What the command printed, from the message about its end: `<background-result … command="…">`, the output, the app's
-/// words about the end, and the closing tag. The command can have any sign in it, so it is looked for as a whole.
-fn report(text: str, command: str) -> str {
+/// words about the end, and the closing tag. The command can have any sign in it, so it is looked for as a whole. Newer
+/// versions note how long the output is, in units of UTF-16.
+fn report(text: str, command: str, length: Option<i64>) -> str {
     let head = " command=\"$command\">\n"
     let from = (text.find(head) ?? return "") + head.len()
     let to = (try text.rfind("\n</")).ok() ?? text.len()
     if to < from { return "" }
     let own = text[from..to].clone()
+    if length is .Some(units) { return printed(own[0..past.text.end_of_units(own, units)].clone()) }
     if (try own.rfind("\n\n")).ok() is .Some(at) {
         for start in WORDS { if own[at + 2..].starts_with(start) { return printed(own[0..at].clone()) } }
     }

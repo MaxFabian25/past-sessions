@@ -33,6 +33,7 @@ const TABLES: str = "orchestration_v2_projection_"
 
 /// The threads in the database at `path`, without the deleted ones.
 pub fn all(path: str, mut db: past.sqlite.Database) -> Vec<Thread> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    db.spent = 0
     past.sqlite.ask(path, mut db) { d, files => try all_in(mut d, files) }?
 }
 
@@ -121,6 +122,7 @@ fn Session.names(mut s: Session, payload: [u8], reference: str) fails { std.json
 
 /// Which subagent of an app each of `children` was made for, by the thread's ID.
 pub fn subagents(path: str, children: Vec<str>, mut db: past.sqlite.Database) -> Map<str, Session> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    db.spent = 0
     past.sqlite.ask(path, mut db) { d, files => try subagents_in(mut d, files, children) }?
 }
 
@@ -191,6 +193,7 @@ pub fn read(
     file: past.logs.File, sift: Sift, mut room: past.reader.Room, each: ([u8], u64) -> bool from { each },
 ) -> Vec<u64> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
     let bytes = std.mem.replace(mut room.lines, std.bytes.Bytes.new())
+    room.database.spent = 0
     let out = try pieces(file, sift, mut room.database, mut bytes, each)
     // The next log uses that memory again.
     room.lines = bytes

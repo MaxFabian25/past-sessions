@@ -2,9 +2,11 @@
 
 `past` reads these from version 0.2.0 on. OpenCode has no log files. It keeps its sessions in a SQLite database, and [sqlite.md](sqlite.md) says how `past` reads that. The forms below come from OpenCode's [public source](https://github.com/anomalyco/opencode), read at 1.2.0, 1.19.6, 2.0.0, 2.2.7, 2.3.2, 2.5.1, and at its newest state of 24 December 2026. They were then compared with the real databases of three computers, which hold 143 sessions of the versions 2.0.30 to 2.6.6, by counting the names of tables, fields, types, and tools.
 
+`tests/opencode-rows.json` has rows that OpenCode itself wrote: 1.19.6, then 2.6.7, which took the session over, and then 1.19.6 again. Both ran in an empty home folder, with a stand-in for the model that calls each tool. `bun scripts/record-opencode.ts` does that again with other versions. The tests check what `past` finds in those rows, and that the made-up databases have the same forms.
+
 ## Where they are
 
-The databases are in `~/.local/share/opencode`, also on a Mac, or in the folder `opencode` below `XDG_DATA_HOME`. The usual one is `opencode.db`. Versions that people try before a release write their own, such as `opencode-pr-12.db`, and `past` reads those too. When `OPENCODE_DB` names a database, `past` reads that one only. T3 Code starts the OpenCode that is installed, so its sessions are in the same place.
+The databases are in `~/.local/share/opencode`, also on a Mac, or in the folder `opencode` below `XDG_DATA_HOME`. The usual one is `opencode.db`. Versions that people try before a release write their own, such as `opencode-pr-12.db` or `opencode-next.db`, and `past` reads those too. When `OPENCODE_DB` names a database, `past` reads that one only. T3 Code starts the OpenCode that is installed, so its sessions are in the same place.
 
 Before version 1.2, of February 2026, OpenCode had a folder of small files, `storage`. Later versions take the sessions from there into the database. `past` doesn't read that folder.
 
@@ -17,7 +19,11 @@ Before version 1.2, of February 2026, OpenCode had a folder of small files, `sto
 | `session_part`               | 173            | The parts of a message of the agent, in the order of `ordinal`. Newer versions keep them here          |
 | `session`, `message`, `part` | none           | The same from version 1, for people who haven't moved to version 2                                     |
 
-Version 2 copies the sessions of version 1 into its own tables and keeps the old ones. A session that is in both is read from the new ones.
+**Version 2 takes the sessions of version 1 over** once: it copies them into its own tables, with the same IDs, and keeps the old ones. In the table `kv`, the row `migration.v1-v2` has the time when it started. Version 1 still gets releases and uses the same database, and what someone adds with it later is only in its own table. So `past` reads a session that is in both from the new tables, together with the messages of version 1 that are newer than that time and that the new tables lack. Each stands where its time puts it. An older message that the new tables lack was taken back in version 2, or is one of the app's own, so it is left out.
+
+**The beta of version 2,** from May to August 2026, kept its messages in `session_message` beside the table `session` of version 1, and had no `session_v2`. `past` reads that form as well. Before June, that table had no `seq`, and the time of a message gives its place. A tool's `metadata` was called `structured` then, and what your own command printed was the text in `output` itself. This is read after the source of that time. There was no real database of the beta to compare it with.
+
+**The same session in two databases** counts once. Version 2 takes the sessions of its beta over from `opencode-next.db` and leaves that database there. `past` reads the one that changed last. When the other one went on after that too, its matches are shown as well, and `past show` takes the newer one.
 
 **The number of a message is its place in the session,** and `past` shows it where a log has the number of a line. When someone takes messages back, the ones after them move up.
 
@@ -49,9 +55,9 @@ The other 31 tables are left out:
 
 **An agent's report to the agent that started it** is found once, in the subagent's session. The parent has a copy in a `synthetic` message, which is left out. The same is true for a message that an agent sends to another session. When someone has deleted the subagent's session, `past` doesn't find its report, although the copy is still there.
 
-**A session can go on from another one** as a copy of its messages. The ID of a copy ends with `_` and the message's `seq`. `past` leaves the copies out as long as the first session is there, as it does for Claude Code.
+**A session can go on from another one** as a copy of its messages. A copy has the `seq` and the `time_created` of the message, and an ID that ends with `_` and that number. `past` leaves a copy out as long as the first session still has the message. When someone took it back there, the copy is all that is left, and is found.
 
-A message of version 1 has its `role` in the data, `user` or `assistant`, and everything else in the table `part`. `past` puts the texts of a message of yours together, and leaves out those that are marked `synthetic` or `ignored`, because the app wrote them. A command that you ran with `!` is a tool of the agent there.
+A message of version 1 has its `role` in the data, `user` or `assistant`, and everything else in the table `part`. `past` puts the texts of a message of yours together, and leaves out those that are marked `synthetic` or `ignored`, because the app wrote them. A command that you ran with `!` is a tool of the agent there. A message with `"summary": true` is the app's summary of what came before, and is left out as in version 2.
 
 ## Parts
 
@@ -68,20 +74,22 @@ A message of version 1 has its `role` in the data, `user` or `assistant`, and ev
 
 A tool and its result are in one place: `state.input`, `state.status`, and `state.metadata`. The name is in `name`, and in `tool` in version 1. Its time is when it ran, `time.ran`, or else `time.created`, and in version 1 `state.time.start`.
 
-| Tool                                | Used on the three computers | Argument                         | What `past` makes of it                                                                |
-| ----------------------------------- | --------------------------- | -------------------------------- | -------------------------------------------------------------------------------------- |
-| `shell`, in version 1 also `bash`   | 4,261                       | `command`                        | A command                                                                              |
-| `read`                              | 1,405                       | `path`                           | A file that was read                                                                   |
-| `edit`                              | 641                         | `path`                           | A file that was changed, or created when `metadata.files` says `added`                 |
-| `write`                             | 317                         | `path`                           | A file that was created, or changed as the next list says                              |
-| `patch`, in version 1 `apply_patch` | 100                         | `patchText`                      | The files in `metadata.files`, or else those in the patch                              |
-| `question`                          | 72                          | `questions[]` with their options | A message of the agent, and your answers from `metadata.answers`                       |
-| `execute`                           | 395                         | `code`                           | The commands and files of the tools that the program called, from `metadata.toolCalls` |
+| Tool                                | Used on the three computers | Argument                         | What `past` makes of it                                                                                     |
+| ----------------------------------- | --------------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `shell`, in version 1 also `bash`   | 4,261                       | `command`                        | A command                                                                                                   |
+| `read`                              | 1,405                       | `path`                           | A file that was read                                                                                        |
+| `edit`                              | 641                         | `path`                           | A file that was changed, or created when `metadata.files` says `added`                                      |
+| `write`                             | 317                         | `path`                           | A file that was created, or changed as the next list says                                                   |
+| `patch`, in version 1 `apply_patch` | 100                         | `patchText`                      | The files in `metadata.files` and the old names in the patch, or else all from there                        |
+| `question`                          | 72                          | `questions[]` with their options | A message of the agent, and your answers from `metadata.answers`                                            |
+| `execute`                           | 395                         | `code`                           | The commands and files of the tools that the program called, from `metadata.toolCalls` and `metadata.files` |
 
 - **Files count when `status` is `completed`.** Version 1 calls the path `filePath`. A path can start at the session's folder.
-- **`write` replaced a file that was there** when `metadata.files` says `modified`, when `metadata.exists` is `true`, as in version 1, or when the first text in `state.content` starts with `Wrote`, as in version 2 up to 2.6.7.
-- **A renamed file** has `movePath` in version 1, and is two files, one deleted and one added, in version 2.
-- **`execute` runs a program that the agent wrote.** The program itself is left out. OpenCode notes each call with its name, input, and status, and shortens long inputs. A call that `Bun.file`, `Bun.write`, or a file's `unlink` made is noted as `read`, `write`, or `Bun` with `"method":"unlink"`, which is a deleted file.
+- **`write` replaced a file that was there** when `metadata.files` says `modified`, when `metadata.exists` is `true`, as in version 1, or, without that field, when the first text in `state.content` starts with `Wrote`, as in version 2 up to 2.6.7. Version 1 always has that text, so its field comes first.
+- **A renamed file** has `movePath` in version 1. In version 2, `metadata.files` has one entry for each part of the patch, in its order, and for a renamed file only the new name, as `modified`. The old name is in the patch itself, in the lines `*** Update File: OLD` and `*** Move to: NEW`. `past` shows the old file as changed and the new one as created, as for Codex.
+- **`execute` runs a program that the agent wrote.** The program itself is left out. OpenCode notes each call in `metadata.toolCalls` with its name, input, and status, and shortens long inputs. A call doesn't say what it did to a file. Since version 2.5, `metadata.files` of the whole program says that for each change, in their order. So `past` takes the file from the call and what happened from the list, and what is in no call from the list alone. Without the list, a file that a program wrote counts as changed, because nothing says that it is new.
+- **Bun's own functions in such a program** are noted as `write` for `Bun.write`, and as `read` for `Bun.file`, also when the program then deletes that file. The list has the deletion. People have to turn these functions on.
+- **A program that goes on in the background** leaves only a `jobID` in its message, so `past` can't show what it ran or changed. People have to turn that on, too.
 
 `subagent`, `skill`, `grep`, `glob`, `webfetch`, `websearch`, `cd`, `todowrite`, and the tools of plugins and MCP servers are left out, and `past` doesn't name them.
 
@@ -101,6 +109,8 @@ A tool and its result are in one place: `state.input`, `state.status`, and `stat
 
 Any other error means `refused`, because a command that ran always has its exit status, its signal, or the time limit that stopped it. The errors that are left come from you, a rule, a hook, or the app, before the command started. Version 1 has the error as a text. There, `Tool execution aborted` means that the command was stopped, and one that ran too long has a note about that at the end of its output.
 
-**A command that takes longer than its time limit goes on in the background,** and so does one that the agent started that way. When it ends, the app writes a `synthetic` message whose `metadata` has the same `shellID`, with the `exit`, `signal`, or `timeout`, and `state` as `completed`, `error`, or `cancelled`. `past` shows that end beside the command. The output stands in its text, between a first line with the command and a last line with a closing tag. When the command failed, the last paragraph of that is the app's: it starts with `Exit code: `, `Command timed out `, `Command exited with code `, `Command cancelled`, or `Command was killed`. `past` takes it away, as it does with `(no output)`.
+**A command that takes longer than its time limit goes on in the background,** and so does one that the agent started that way. When it ends, the app writes a `synthetic` message whose `metadata` has the same `shellID`, with the `exit`, `signal`, or `timeout`, and `state` as `completed`, `error`, or `cancelled`. `past` shows that end beside the command. The output stands in its text, between a first line with the command and a last line with a closing tag. When the command failed, the last paragraph of that is the app's. Newer versions say where the output ends: `metadata.outputLength` is its length in units of UTF-16. In older ones, up to 2.5.1, `past` knows the app's paragraph by its start: `Exit code: `, `Command timed out `, `Command exited with code `, `Command cancelled`, or `Command was killed`. It takes that away, as it does with `(no output)`. A command that printed such a paragraph itself loses it then.
+
+**What you write when you refuse a call** is a message of yours, and also the output of the command. Version 2 has your words as the `message` of an error with the type `permission.rejected`, and version 1 after `The user rejected permission to use this specific tool call with the following feedback: `. A rule has the same type in version 2. Its message starts with `Permission denied: `, unless whoever wrote the rule gave it a reason of its own. Such a reason can't be told apart from your words.
 
 A command of yours has `status` as `exited`, `running`, `timeout`, or `killed`.
