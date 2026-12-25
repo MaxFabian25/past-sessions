@@ -97,15 +97,20 @@ pub fn all() -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     antigravity(gemini, false, mut db, mut found)
     for account in names_in(accounts, mut found.troubles) { antigravity(std.path.join(accounts, account), true, mut db, mut found) }
     let set = std.sys.Env.var("OPENCODE_DB") ?? ""
-    if set.is_empty() { set = "opencode.db" }
-    opencode_sessions(std.path.join(opencode, set), mut db, mut found)
+    if !set.is_empty() { opencode_sessions(std.path.join(opencode, set), mut db, mut found) }
+    else {
+        // Versions of the app that people try before a release have databases of their own, such as `opencode-pr-12.db`.
+        for name in names_in(opencode, mut found.troubles) {
+            if name == "opencode.db" || (name.starts_with("opencode-") && name.ends_with(".db")) { opencode_sessions(std.path.join(opencode, name), mut db, mut found) }
+        }
+    }
     found
 }
 
 /// Whether there is a database at `path`. Most people don't have all of the apps.
 fn is_there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.exists(path)).ok() ?? true }
 
-/// The sessions of OpenCode, which keeps all of them in one database.
+/// The sessions in a database of OpenCode.
 fn opencode_sessions(path: str, mut db: past.sqlite.Database, mut found: Found) needs { std.sys.Fs, std.sys.Clock } {
     if !is_there(path) { return }
     try {

@@ -123,13 +123,18 @@ fn Message.tool(m: Message, name: str, state: std.json.Cursor, mut log: past.ent
                 if inner != "execute" { m.tool(inner, c, mut log)? }
             }?
         },
-        "read" | "edit" | "write" | "patch" | "apply_patch" if done && m.want.touched() => m.touched(name, input, about, mut log)?,
+        "read" | "edit" | "write" | "patch" | "apply_patch" if done && m.want.touched() => m.touched(name, input, state, mut log)?,
+        // One of Bun's own functions, which such a program can call.
+        "Bun" if done && m.want.touched() => {
+            if past.json.text_in(input, "method")? == "unlink" { m.found(past.json.text_in(input, "path")?, .Deleted, mut log) }
+        }
         _ => (),
     }
 }
 
 /// The files of a tool that did its work.
-fn Message.touched(m: Message, name: str, input: std.json.Cursor, about: std.json.Cursor, mut log: past.entry.Log) fails { std.json.Bad } {
+fn Message.touched(m: Message, name: str, input: std.json.Cursor, state: std.json.Cursor, mut log: past.entry.Log) fails { std.json.Bad } {
+    let about = past.json.field(state, "metadata")? ?? std.json.Cursor.new("{}")
     let changes: Vec<past.patch.Change> = []
     if past.json.field(about, "files")? is .Some(files) { past.json.each(files) { f => changed(f, mut changes)? }? }
     if name == "patch" || name == "apply_patch" {
@@ -143,7 +148,7 @@ fn Message.touched(m: Message, name: str, input: std.json.Cursor, about: std.jso
         "read" => .Read,
         // The tool can create a file, too.
         "edit" => if changes.len() == 1 { changes[0].how } else { .Changed },
-        _ => if changes.len() == 1 { changes[0].how } else if past.json.truth_in(about, "exists")? { .Changed } else { .Created },
+        _ => if changes.len() == 1 { changes[0].how } else if past.json.truth_in(about, "exists")? || first_text(state)?.starts_with("Wrote ") { .Changed } else { .Created },
     }
     m.found(file, how, mut log)
 }
@@ -178,21 +183,38 @@ fn Message.ran(m: Message, command: str, state: std.json.Cursor, about: std.json
     else { log.wait(past.entry.Pending { id: shell, line: m.number, time: m.time.clone(), what: [what] }) }
 }
 
+/// What a tool of version 2 gave back. More texts can come after it, with the app's own words.
+fn first_text(state: std.json.Cursor) -> str fails { std.json.Bad } {
+    let out = ""
+    if past.json.field(state, "content")? is .Some(content) {
+        past.json.each(content) { c => if out.is_empty() { out = past.json.text_in(c, "text")? } }?
+    }
+    out
+}
+
 /// How a command ended, and what it printed.
 fn result(state: std.json.Cursor, about: std.json.Cursor) -> (past.entry.Ending, str) fails { std.json.Bad } {
-    // Version 2 has the output in a list, with the app's own words about it as a second text. Version 1 has one text.
+    // Version 1 has one text.
     let text = past.json.text_in(state, "output")?
-    if past.json.field(state, "content")? is .Some(content) {
-        past.json.each(content) { c => if text.is_empty() { text = past.json.text_in(c, "text")? } }?
-    }
+    if text.is_empty() { text = first_text(state)? }
     let status = past.json.text_in(state, "status")?
     if status == "error" {
+        // A call inside a program has no reason with it.
         let error = past.json.field(state, "error")? ?? return (past.entry.Ending.of(.Failed), printed(text))
         let why = if error.kind()? == .Str { past.json.text(error)? } else { past.json.text_in(error, "message")? }
+        if past.json.truth_in(about, "interrupted")? { return (past.entry.Ending.of(.Ended), without_notice(why, past.json.text_in(about, "notice")?)) }
         return (past.entry.Ending.of(failure(past.json.text_in(error, "type")?, why)), printed(if text.is_empty() { why } else { text }))
     }
     if status != "completed" { return (past.entry.Ending.of(if status == "interrupted" { .Ended } else { .Unknown }), "") }
-    (exit_in(about, text)?, printed(text))
+    let ending = exit_in(about, text)?
+    // The text is the app's then, about a command that goes on.
+    (ending, if ending.result is .Background { "" } else { printed(text) })
+}
+
+/// What a command had printed when the person stopped it. The app's words about that come last.
+fn without_notice(text: str, notice: str) -> str {
+    if notice.is_empty() || !text.ends_with(notice) { return text.clone() }
+    text[0..text.len() - notice.len()].trim_end()
 }
 
 /// How a command ended that was started, from the app's notes about it.
@@ -203,17 +225,14 @@ fn exit_in(about: std.json.Cursor, text: str) -> past.entry.Ending fails { std.j
     past.entry.Ending.of(if stopped || text.contains("\nshell tool terminated command after exceeding timeout") || text.contains("\nbash tool terminated command after exceeding timeout") { .Failed } else { .Ended })
 }
 
-/// How the error of version 1 starts when a command never ran.
-const REFUSALS: [str; 3] = ["The user rejected permission to use ", "The user has specified a rule which prevents ", "The user declined this tool call"]
+/// What the app says about a command that ran and was stopped.
+const STOPPED: [str; 2] = ["Tool execution aborted", "Command cancelled"]
 
-/// What an error says about a command.
+/// What an error says about a command. One that ran has its exit status, its signal or the time that it was given, also
+/// when it failed. So any other error means that a person, a rule, a hook or the app kept it from running.
 fn failure(kind: str, why: str) -> past.entry.Result {
-    for start in REFUSALS { if why.starts_with(start) { return .Refused } }
-    match kind {
-        "permission.rejected" | "provider.invalid-request" => .Refused,
-        "aborted" | "tool.interrupted" => .Ended,
-        _ => if why == "Tool execution aborted" { .Ended } else { .Failed },
-    }
+    if why == "The user declined this tool call" { return .Refused }
+    if kind == "aborted" || past.entry.is_among(why, STOPPED) { .Ended } else { .Refused }
 }
 
 /// `text` without what the app adds to what a command printed.
