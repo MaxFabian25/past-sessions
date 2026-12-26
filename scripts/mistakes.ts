@@ -93,39 +93,35 @@ type Outcome = "refused by the compiler" | "noticed" | "NOT NOTICED";
 
 const seconds = (n: number) => AbortSignal.timeout(n * 1000);
 
-/** Null when the command didn't end in time. */
+/** The exit status, which is 124 or 137 when the command didn't end in time. */
 const run = (cwd: string, command: ReadonlyArray<string>, limit: number) =>
-  Effect.promise(async () => {
-    const child = Bun.spawn(["timeout", "-k", "5", String(limit), ...command], {
-      cwd,
-      env: {
-        ...process.env,
-        PAST: path.join(cwd, "past"),
-        // Tests that stop at the first failure leave their folders behind. These go with the copies.
-        TMPDIR: path.dirname(cwd),
-      },
-      stdout: "pipe",
-      stderr: "pipe",
-      signal: seconds(limit + 20),
-    });
-    const [out, err] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    return { code: await child.exited, out: out + err };
-  });
+  Effect.promise(
+    () =>
+      Bun.spawn(["timeout", "-k", "5", String(limit), ...command], {
+        cwd,
+        env: {
+          ...process.env,
+          PAST: path.join(cwd, "past"),
+          // Tests that stop at the first failure leave their folders behind. These go with the copies.
+          TMPDIR: path.dirname(cwd),
+        },
+        stdout: "ignore",
+        stderr: "ignore",
+        signal: seconds(limit + 20),
+      }).exited,
+  );
 
-const blood = process.env["BLOOD"]?.split(" ") ?? ["bun", "scripts/blood.ts"];
+const blood = ["bun", "scripts/blood.ts"];
 
 const judge = Effect.fn("judge")(function* (folder: string) {
   fs.rmSync(path.join(folder, "past"), { force: true });
   const build = ["build", "past.main.main", "-o", "past"];
   const built = yield* run(folder, [...blood, ...build], 300);
-  if (built.code !== 0) return "refused by the compiler" as const;
+  if (built !== 0) return "refused by the compiler" as const;
   const outside = ["bun", "test", "--bail"];
-  if ((yield* run(folder, outside, 600)).code !== 0) return "noticed" as const;
+  if ((yield* run(folder, outside, 600)) !== 0) return "noticed" as const;
   const inside = yield* run(folder, [...blood, "test"], 600);
-  return inside.code === 0 ? "NOT NOTICED" : "noticed";
+  return inside === 0 ? "NOT NOTICED" : "noticed";
 });
 
 const attempt = Effect.fn("attempt")(function* (folder: string, m: Mistake) {

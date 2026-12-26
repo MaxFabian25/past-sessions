@@ -6,7 +6,7 @@ import { argumentsOf, compare, keysOf, PROGRAM, run } from "./compare.ts";
 import { example, writeFiles } from "./example.ts";
 import { homes, ID, last, shown, story } from "./homes.ts";
 import { render, VERSIONS } from "./made-up-logs.ts";
-import type { LogFile, Step, Story, Version } from "./made-up-logs.ts";
+import type { LogFile, Step, Story } from "./made-up-logs.ts";
 import { readAll } from "./oracle.ts";
 import type { Question } from "./oracle.ts";
 import {
@@ -23,11 +23,11 @@ const { root, homeWith, homeOf } = homes();
 const SHELLS = ["bash", "zsh"].filter((shell) => Bun.which(shell) !== null);
 
 const encoder = new TextEncoder();
-const typed = (text: string) =>
+const typed = (text: string, cwd = "/home/ada/web") =>
   JSON.stringify({
     type: "user",
     timestamp: "2026-12-01T10:00:00.000Z",
-    cwd: "/home/ada/web",
+    cwd,
     message: { role: "user", content: text },
   });
 /** A log of Claude Code with exactly this text in it. */
@@ -203,6 +203,7 @@ describe("logs that aren't whole", () => {
         },
       },
     ],
+    ["antigravity", "NEW", { type: "NEW", content: "pool" }],
   ] as const)(
     "a new part of %s's records is named: %s",
     (app, kind, record) => {
@@ -582,7 +583,7 @@ describe("logs that aren't whole", () => {
     const writer = setInterval(() => {
       // Two halves, so that the program can meet a line without its end.
       fs.appendFileSync(file, line.slice(0, 50));
-      fs.appendFileSync(file, line.slice(50).repeat(1));
+      fs.appendFileSync(file, line.slice(50));
     }, 0);
     try {
       let before = 20_000;
@@ -1295,21 +1296,12 @@ describe("the forms that Codex's logs had, by the version that wrote them", () =
   test.each(VERSIONS)("%s", (version) => {
     const home = homeOf(story(steps, { app: "codex", id, version, folder: W }));
     const isScript = version === "0.144";
-    const entries = run(home, ["show", id, "--json"])
-      .stdout.trim()
-      .split("\n")
-      .map((line) => {
-        const value: unknown = JSON.parse(line);
-        const field = (key: string) =>
-          typeof value === "object" && value !== null
-            ? new Map<string, unknown>(Object.entries(value)).get(key)
-            : undefined;
-        return [
-          field("role") ?? field("how") ?? field("result"),
-          field("text") ?? field("file") ?? field("command"),
-          field("exit"),
-        ].filter((x) => x !== undefined);
-      });
+    const entries = shown(home, id).map(
+      ({ role, how, result, text, file, command, exit }) =>
+        [role ?? how ?? result, text ?? file ?? command, exit].filter(
+          (x) => x !== undefined,
+        ),
+    );
     expect(entries).toEqual([
       ["you", "Fix the pool"],
       isScript ? ["ended", inScript("bun test")] : ["failed", "bun test", 1],
@@ -1338,12 +1330,10 @@ describe("the forms that Codex's logs had, by the version that wrote them", () =
     expect(run(home, ["ran", "--output", "timed out"]).exitCode).toBe(0);
   });
 
-  test.each(["0.98", "0.136", "0.137", "0.180"])(
+  test.each(["0.98", "0.137", "0.180"] as const)(
     "a subagent of %s belongs to the session that started it",
-    (name) => {
+    (version) => {
       const other = "01a19c3f-77aa-7d10-8f52-6b1d0c9e4f21";
-      // 0.136 was the last version without a field of its own for the parent.
-      const version: Version = VERSIONS.find((v) => v === name) ?? "0.130";
       const home = homeOf(
         story([{ you: "Go" }], { app: "codex", id, version }),
         story([{ you: "Look at the pool" }], {
@@ -1357,7 +1347,7 @@ describe("the forms that Codex's logs had, by the version that wrote them", () =
       const { stdout } = run(home, ["said", "pool"]);
       expect(stdout).toContain("(subagent)\n");
       expect(stdout).toContain("lead agent  Look at the pool\n");
-      expect(stdout).toContain(`codex resume ${id}\n`.replace("\n", ""));
+      expect(stdout).toContain(`codex resume ${id}`);
     },
   );
 });
@@ -1607,11 +1597,8 @@ describe("Antigravity", () => {
     );
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const said = () => {
-      const { exitCode, stdout } = Bun.spawnSync([PROGRAM, "said", "pool"], {
-        env: { HOME: home },
-        timeout: 20_000,
-      });
-      return { exitCode, head: stdout.toString().split("\n")[0] ?? "" };
+      const { exitCode, stdout } = run(home, ["said", "pool"], {}, 20_000);
+      return { exitCode, head: stdout.split("\n")[0] ?? "" };
     };
     fs.writeFileSync(file, `title:"${"long ".repeat(100_000)}"\n`);
     const { exitCode, head } = said();
@@ -1678,18 +1665,6 @@ describe("Antigravity", () => {
     );
   });
 
-  test("a new type of record is named", () => {
-    const home = homeOf(
-      story(
-        [{ you: "hello" }, { raw: '{"type":"NEW","content":"pool"}' }],
-        agy,
-      ),
-    );
-    const { exitCode, stderr } = run(home, ["said", "pool"]);
-    expect(exitCode).toBe(1);
-    expect(stderr).toContain("in a form that past doesn't know: 'NEW'");
-  });
-
   test("other files in its folders are no trouble", () => {
     const at = `.gemini/antigravity/brain/${agy.id}`;
     const home = homeWith([
@@ -1754,19 +1729,16 @@ describe("the folder that a session started in", () => {
         extra: [],
       });
   });
-  const at = (cwd: string, text: string) =>
-    JSON.stringify({
-      type: "user",
-      timestamp: "2026-12-01T10:00:00.000Z",
-      cwd,
-      message: { role: "user", content: text },
-    });
+  const long = JSON.stringify({
+    type: "file-history-snapshot",
+    snapshot: "x".repeat(60_000),
+  });
 
   test("is the first one in the log, also when a later line has the text and another folder", () => {
     const lines = [
       '{"type":"summary","summary":"Hello"}',
-      at("/home/ada/web", "hello"),
-      at("/home/ada/other", "the pool"),
+      typed("hello"),
+      typed("the pool", "/home/ada/other"),
     ];
     const home = homeWith([log(`${lines.join("\n")}\n`)]);
     const found = (project: string) =>
@@ -1787,10 +1759,6 @@ describe("the folder that a session started in", () => {
 
   test("can be far above the first message, which is the title when there is no other", () => {
     const start = '{"type":"system","cwd":"/home/ada/web"}';
-    const long = JSON.stringify({
-      type: "file-history-snapshot",
-      snapshot: "x".repeat(60_000),
-    });
     const lines = [
       start,
       ...Array.from({ length: 10 }, () => long),
@@ -1803,10 +1771,6 @@ describe("the folder that a session started in", () => {
   });
 
   test("is found below a long start that doesn't name it", () => {
-    const long = JSON.stringify({
-      type: "file-history-snapshot",
-      snapshot: "x".repeat(60_000),
-    });
     const lines = [
       ...Array.from({ length: 10 }, () => long),
       typed("the pool"),

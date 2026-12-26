@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { answersIn, PROGRAM, run } from "./compare.ts";
 import { filesOf } from "./files.ts";
-import { EVERY_THREAD, threadFormsIn } from "./forms.ts";
+import { EVERY_THREAD, THREADS, threadFormsIn } from "./forms.ts";
 import { writeFiles } from "./example.ts";
 import { emptied, homes, ID, last, misfiled, shown, story } from "./homes.ts";
 import type { InT3, LogFile, Step, Story } from "./made-up-logs.ts";
@@ -128,13 +128,7 @@ describe("a thread whose app has no log of it", () => {
     expect(stdout).toContain(`  open again: ${LINK}${THREAD}\n`);
     expect(stdout).not.toContain(isCodex ? "bash -lc" : "in T3 Code:");
     expect(
-      run(home, ["ran", "--failed", "--json"])
-        .stdout.trim()
-        .split("\n")
-        .map((line) => {
-          const value: unknown = JSON.parse(line);
-          return value;
-        }),
+      answersIn(run(home, ["ran", "--failed", "--json"]).stdout),
     ).toMatchObject(
       [...(knowsRefused ? [] : ["rm -r lib"]), "bun test"].map((command) => ({
         app: agent ?? app,
@@ -281,7 +275,13 @@ describe("a thread whose app has a log of it", () => {
   });
 });
 
-const P = "orchestration_v2_projection_";
+/** Who said what in a session or a thread. */
+const said = (home: string, id = ID) =>
+  shown(home, id).map(({ role, text }) => [role, text]);
+/** The same home folder without the database of T3 Code. */
+const homeWithoutT3 = (...stories: ReadonlyArray<Story>) =>
+  homeWith(filesOf(stories).filter((file) => !file.path.startsWith(".t3/")));
+const P = THREADS;
 const change = (home: string, ...statements: ReadonlyArray<string>) => {
   const db = new Database(path.join(home, ".t3/userdata/statev2.sqlite"));
   for (const statement of statements) db.run(statement);
@@ -302,13 +302,7 @@ describe("a thread of which some runs have a log", () => {
       ),
     );
   const threadsIn = (home: string, ...args: ReadonlyArray<string>) =>
-    run(home, [...args, "--json"])
-      .stdout.trim()
-      .split("\n")
-      .map((line) => {
-        const value: unknown = JSON.parse(line);
-        return value;
-      });
+    answersIn(run(home, [...args, "--json"]).stdout);
 
   test("a session that went on under another ID keeps its thread", () => {
     const home = twice(false);
@@ -993,9 +987,6 @@ describe("a message from the agent of another thread, to one in Codex", () => {
     ["lead agent", TEXT],
     ["agent", "Nine it is"],
   ];
-  const told = (home: string, id: string) =>
-    shown(home, id).map(({ role, text }) => [role, text]);
-
   test.each([
     ["0.144", false],
     ["0.180", false],
@@ -1011,7 +1002,7 @@ describe("a message from the agent of another thread, to one in Codex", () => {
       ];
       expect(saidIn(home, "nine metres")).toEqual(found);
       expect(saidIn(home, "NINE METRES", "spring")).toEqual(found);
-      expect(told(home, ID)).toEqual(whole);
+      expect(said(home, ID)).toEqual(whole);
       // The place that the search names is the one that `show` has.
       const place =
         /^ +(\S+:\d+) /m.exec(run(home, ["said", "nine metres"]).stdout)?.[1] ??
@@ -1047,7 +1038,7 @@ describe("a message from the agent of another thread, to one in Codex", () => {
     expect(saidIn(claude, "nine metres")).toEqual([
       { role: "lead agent", text: TEXT, session: ID, thread: THREAD },
     ]);
-    expect(told(claude, ID)).toEqual(whole);
+    expect(said(claude, ID)).toEqual(whole);
   });
 
   test("your own words can stand below it, and come after it", () => {
@@ -1063,7 +1054,7 @@ describe("a message from the agent of another thread, to one in Codex", () => {
       log ?? "",
       text.replaceAll(end, String.raw`${end}\n\nUser message:\nAnd paint it`),
     );
-    expect(told(home, ID)).toEqual([
+    expect(said(home, ID)).toEqual([
       ...whole.slice(0, 3),
       ["you", "And paint it"],
       ["agent", "Nine it is"],
@@ -1074,9 +1065,7 @@ describe("a message from the agent of another thread, to one in Codex", () => {
     const codex = inT3(steps, {}, { app: "codex" });
     const home = homeOf(codex);
     change(home, `DELETE FROM ${P}turn_items WHERE turn_item_id = '${item}'`);
-    const alone = homeWith(
-      filesOf([codex]).filter(({ path: at }) => !at.startsWith(".t3/")),
-    );
+    const alone = homeWithoutT3(codex);
     for (const at of [home, alone]) {
       const { stderr, exitCode } = run(at, ["said", "nine metres"]);
       expect(stderr).toMatch(
@@ -1382,9 +1371,6 @@ describe("what you quote from the agent", () => {
 });
 
 describe("a message that the log doesn't say the writer of", () => {
-  const said = (home: string, id: string) =>
-    shown(home, id).map(({ role, text }) => [role, text]);
-
   test.each(["claude", "codex", "antigravity", "opencode"] as const)(
     "T3 Code tells who wrote it: %s",
     (app) => {
@@ -1414,9 +1400,7 @@ describe("a message that the log doesn't say the writer of", () => {
           .map(({ role }) => role),
       ).toEqual([...roles, "lead agent", "you"]);
       // Without the thread, it counts as yours.
-      const alone = homeWith(
-        filesOf([thread]).filter(({ path: at }) => !at.startsWith(".t3/")),
-      );
+      const alone = homeWithoutT3(thread);
       expect(said(alone, id).filter(([role]) => role === "lead agent")).toEqual(
         [],
       );
@@ -1546,8 +1530,6 @@ describe("/compact in the log of Claude Code", () => {
     { sent: "/compact", compaction: "onReturn" },
     { you: "And the nests" },
   ];
-  const said = (home: string, id = ID) =>
-    shown(home, id).map(({ role, text }) => [role, text]);
   const [first, second, ...rest] = [
     ["you", "Count the herons"],
     ["agent", "Twelve"],
@@ -1695,12 +1677,7 @@ describe("/compact in the log of Claude Code", () => {
   test("a copy that no thread goes on in has none of yours", () => {
     const own = inT3([{ you: "Count the herons" }, { you: "/compact" }]);
     const copy = { ...story(forCopy, { id: apart(1) }), entrypoint: "t3-code" };
-    for (const home of [
-      homeOf(own, copy),
-      homeWith(
-        filesOf([own, copy]).filter(({ path: at }) => !at.startsWith(".t3/")),
-      ),
-    ]) {
+    for (const home of [homeOf(own, copy), homeWithoutT3(own, copy)]) {
       expect(said(home, apart(1))).toEqual([
         ["you", "Count the herons"],
         ["agent", "Shorter"],
@@ -1814,9 +1791,7 @@ describe("/compact in the log of Claude Code", () => {
 
   test("without the thread, nothing tells who sent it, and it stays yours", () => {
     const own = inT3(steps);
-    const alone = homeWith(
-      filesOf([own]).filter(({ path: at }) => !at.startsWith(".t3/")),
-    );
+    const alone = homeWithoutT3(own);
     const other = homeOf(
       { ...story(steps), entrypoint: "t3-code" },
       inT3([{ you: "Hello" }], {}, { id: apart(1) }),

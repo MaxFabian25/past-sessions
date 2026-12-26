@@ -4,7 +4,7 @@ import { afterAll } from "bun:test";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { run } from "./compare.ts";
+import { answersIn, run } from "./compare.ts";
 import { writeFiles } from "./example.ts";
 import { filesOf } from "./files.ts";
 import type { Kept } from "./made-up-databases.ts";
@@ -27,31 +27,26 @@ export const story = (
 
 export const last = (text: string) => text.trimEnd().split("\n").at(-1);
 
+/** The fields that every line of a session has. */
+const SAME = new Set([
+  "app",
+  "session",
+  "thread",
+  "line",
+  "time",
+  "log",
+  "open",
+  "link",
+]);
+
 /** The objects that `show --json` prints, without the fields that every line of a session has. */
 export const shown = (home: string, ...args: ReadonlyArray<string>) =>
-  run(home, ["show", ...args, "--json"])
-    .stdout.trim()
-    .split("\n")
-    .map((line) => {
-      const value: unknown = JSON.parse(line);
-      const fields = new Map<string, unknown>(
-        typeof value === "object" && value !== null
-          ? Object.entries(value)
-          : [],
-      );
-      for (const name of [
-        "app",
-        "session",
-        "thread",
-        "line",
-        "time",
-        "log",
-        "open",
-        "link",
-      ])
-        fields.delete(name);
-      return Object.fromEntries(fields);
-    });
+  answersIn(run(home, ["show", ...args, "--json"]).stdout).map(
+    (entry): Record<string, unknown> =>
+      Object.fromEntries(
+        Object.entries(entry).filter(([name]) => !SAME.has(name)),
+      ),
+  );
 
 /** Rows that OpenCode wrote, as the scripts save them, with the statements for their tables. */
 export interface Recorded {
@@ -155,19 +150,25 @@ export function emptied(file: string, table: string): void {
   fs.writeFileSync(file, bytes);
 }
 
-/** The file of a database, and where in it the last page of a table starts. */
-function lastPage(file: string, table: string) {
+/** The bytes of a database, how large its pages are, and the first page of a table or an index. */
+export function opened(file: string, name: string) {
   const db = new Database(file);
   const numberIn = (sql: string, ...of: ReadonlyArray<string>) =>
     Number(db.query(sql).values(...of)[0]?.[0]);
   const size = numberIn("PRAGMA page_size");
-  let page = numberIn(
+  const root = numberIn(
     "SELECT rootpage FROM sqlite_schema WHERE name = ?",
-    table,
+    name,
   );
   db.run("PRAGMA journal_mode = DELETE");
   db.close();
-  const bytes = fs.readFileSync(file);
+  return { bytes: fs.readFileSync(file), size, root };
+}
+
+/** The file of a database, and where in it the last page of a table starts. */
+function lastPage(file: string, table: string) {
+  const { bytes, size, root } = opened(file, table);
+  let page = root;
   const start = () => (page - 1) * size;
   // An inner page of a table has the number of the last page below it in its head.
   while (bytes[start()] === 5) page = bytes.readUInt32BE(start() + 8);
@@ -190,16 +191,7 @@ export function misfiled(
   key: string,
   { nth, smaller = false }: { nth: number; smaller?: boolean },
 ): void {
-  const db = new Database(file);
-  const [size = 0] = db.query("PRAGMA page_size").values().flat().map(Number);
-  const [root = 0] = db
-    .query("SELECT rootpage FROM sqlite_schema WHERE name = ?")
-    .values(index)
-    .flat()
-    .map(Number);
-  db.run("PRAGMA journal_mode = DELETE");
-  db.close();
-  const bytes = fs.readFileSync(file);
+  const { bytes, size, root } = opened(file, index);
   /** A number in as few bytes as possible, and the place after it. */
   const numberAt = (from: number): readonly [number, number] => {
     let value = 0;

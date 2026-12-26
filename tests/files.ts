@@ -1,11 +1,10 @@
-/** The files that all apps together would have for some made-up sessions. */
+/** The files that all apps together would have for some made-up sessions, below the home folder. */
 import { databasesOf } from "./made-up-databases.ts";
 import type { Kept } from "./made-up-databases.ts";
 import { besides, render } from "./made-up-logs.ts";
 import type { LogFile, Story } from "./made-up-logs.ts";
 import { threadsOf } from "./made-up-threads.ts";
 
-/** Every file that the apps would have for these sessions, below the home folder. */
 export function filesOf(
   stories: ReadonlyArray<Story>,
   kept: Kept = {},

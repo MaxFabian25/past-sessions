@@ -4,7 +4,15 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { PROGRAM, run } from "./compare.ts";
-import { homes, last, misfiled, misnumbered, shown, story } from "./homes.ts";
+import {
+  homes,
+  last,
+  misfiled,
+  misnumbered,
+  opened,
+  shown,
+  story,
+} from "./homes.ts";
 import type { LogFile, Step, Story } from "./made-up-logs.ts";
 import { OPENCODE, readAll } from "./oracle.ts";
 
@@ -1257,9 +1265,7 @@ describe("OpenCode", () => {
 
   test("no session yet, and a database that isn't there, are no trouble", () => {
     const home = homeOf(own([{ you: "pool" }]));
-    const db = new Database(path.join(home, FILE));
-    db.run("DELETE FROM session_v2");
-    db.close();
+    change(home, (db) => db.run("DELETE FROM session_v2"));
     for (const env of [{}, { OPENCODE_DB: "none.db" }]) {
       const { exitCode, stderr } = run(home, ["said", "pool"], env);
       expect(exitCode).toBe(1);
@@ -1353,8 +1359,8 @@ describe("OpenCode", () => {
 
 describe("a file that someone made to keep the program busy", () => {
   /**
-   * Makes every cell in the only page of `name` lead to its first row, whose text goes on in a page that leads to itself.
-   * So a small file seems to have much more in it than its length.
+   * Makes every cell in the only page of `name` lead to its first row, which has a long text. So a small file seems to have much
+   * more in it than its length.
    */
   const inflated = (
     name: "session_v2" | "i",
@@ -1395,7 +1401,6 @@ describe("a file that someone made to keep the program busy", () => {
     const roots = new Map(rows);
     db.close();
     const bytes = fs.readFileSync(file);
-    // The last page that the long text goes on in leads to itself, and the length of the text says that more come.
     const start = roots.get(name) ?? 0;
     const cell = bytes.readUInt16BE(start + 8);
     const cells = 1000;
@@ -1546,14 +1551,7 @@ describe("the databases that apps write to", () => {
     ]) {
       const home = homeKept({ pageSize: 512 }, own(long));
       const file = path.join(home, FILE);
-      const db = new Database(file);
-      const { root } = db
-        .query<{ root: number }, string>(
-          "SELECT rootpage root FROM sqlite_schema WHERE name = ?",
-        )
-        .get(wanted) ?? { root: 0 };
-      db.close();
-      const bytes = fs.readFileSync(file);
+      const { bytes, root } = opened(file, wanted);
       const page = (root - 1) * 512;
       // Each page below the first one is that one again.
       expect([2, 5]).toContain(bytes[page] ?? 0);

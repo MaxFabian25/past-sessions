@@ -211,7 +211,7 @@ type Json = Readonly<Record<string, unknown>>;
 
 const encoder = new TextEncoder();
 
-function clock(story: Story) {
+export function clock(story: Story) {
   let at = Date.parse(story.start);
   return () => {
     const now = new Date(at).toISOString();

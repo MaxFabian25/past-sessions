@@ -119,7 +119,7 @@ await Effect.runPromise(
   Effect.gen(function* () {
     const { places, size, more } = yield* logs;
     yield* Console.log(
-      `${(size / 1e6).toFixed(0)} MB of logs, ${(more / 1e6).toFixed(0)} MB of OpenCode's databases that only \`past\` reads, ${String(cpus().length)} threads, load ${load()} at the start`,
+      `${(size / 1e6).toFixed(0)} MB of logs, ${(more / 1e6).toFixed(0)} MB of OpenCode's databases that only \`past\` reads, without T3 Code's, ${String(cpus().length)} threads, load ${load()} at the start`,
     );
     const got = new Map<string, Array<{ ms: number; mb: number }>>();
     // One after the other in each round, so that a busy moment meets all of them. The first round fills the cache.

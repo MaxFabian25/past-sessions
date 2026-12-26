@@ -96,7 +96,7 @@ const heldOf = (row: Any): Held => {
   // The button to go on sends this in the person's name.
   const isButton =
     item.get("text").text.trim() === "Continue where you left off.";
-  const isT3s = isButton || source === "server" || about !== "";
+  const isT3s = source === "server" || about !== "";
   const isYours = by === "user" || item.get("scheduledTaskId").text !== "";
   return {
     id: item.get("messageId").text || item.get("id").text,

@@ -55,6 +55,16 @@ const Json = Schema.fromJsonString(Schema.Unknown);
 const jsonOf = Schema.decodeEffect(Json, { onExcessProperty: "error" });
 const textOf = Schema.encodeEffect(Json);
 
+export const QUESTIONS = [
+  {
+    question: "How big?",
+    header: "Size",
+    options: [
+      { label: "Small", description: "one file" },
+      { label: "Large", description: "all" },
+    ],
+  },
+];
 export const MODEL = "m";
 /** Models with such a name change files with patches. */
 export const PATCHES = "gpt-5.2";
@@ -356,17 +366,7 @@ const old = (call: Call, web: string) =>
     turns.length = 0;
     const asks = yield* call("POST", "/session", { title: "Asked before" });
     const other = asks.get("id").text;
-    const questions = [
-      {
-        question: "How big?",
-        header: "Size",
-        options: [
-          { label: "Small", description: "one file" },
-          { label: "Large", description: "all" },
-        ],
-      },
-    ];
-    turns.push([["question", { questions }]]);
+    turns.push([["question", { questions: QUESTIONS }]]);
     yield* call("POST", `/session/${other}/prompt_async`, say(other, "Ask me"));
     const open = yield* until(Effect.map(call("GET", "/question"), firstOf));
     yield* call("POST", `/question/${open.get("id").text}/reply`, {
@@ -521,23 +521,7 @@ const second = (call: Call, web: string) =>
       yield* wait(runs);
       turns.length = 0;
     }
-    turns.push([
-      [
-        "question",
-        {
-          questions: [
-            {
-              question: "How big?",
-              header: "Size",
-              options: [
-                { label: "Small", description: "one file" },
-                { label: "Large", description: "all" },
-              ],
-            },
-          ],
-        },
-      ],
-    ]);
+    turns.push([["question", { questions: QUESTIONS }]]);
     yield* say(runs, "Ask me");
     const form = yield* until(
       Effect.map(call("GET", `/api/session/${runs}/form`), (all) =>
@@ -691,10 +675,7 @@ const record = (paths: ReadonlyArray<string>) =>
 
 if (import.meta.main)
   await Effect.gen(function* () {
-    const paths = yield* Effect.try({
-      try: () => process.argv.slice(2),
-      catch: problem,
-    });
+    const paths = process.argv.slice(2);
     if (paths.length !== 2)
       return yield* problem(
         "usage: bun scripts/record-opencode.ts VERSION-1 VERSION-2",
