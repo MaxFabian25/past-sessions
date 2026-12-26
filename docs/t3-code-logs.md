@@ -64,6 +64,8 @@ When an app goes on with such a thread, it gets the old messages as history, and
 
 **A long message from the agent of another thread** isn't in Codex's log. Since 18 December 2026, T3 Code writes only a pointer there: `Read the message with t3_thread_read {"threadId":…,"itemId":…}`. `past` takes the text from the entry with that ID and shows it at the pointer's line in the log. When T3 Code doesn't have the entry any more, a note names that line.
 
+**A run can be in two sessions.** When one app can't go on, T3 Code starts another one for the rest of the same run, and `run_attempts` has a row for each. The entries say in `provider_thread_id` which of the two they are from. So `past` takes the part whose log is there from the log, and the other one from the database.
+
 **An app can go on under a new ID,** for example when it shortens a long session. T3 Code then has the new ID in `provider_threads`, and the older ones only in `run_attempts`. The logs of both belong to the thread.
 
 **A log of a subagent** belongs to the thread that T3 Code made for it. For Claude Code, the IDs in `subagents` say which one. For the others, `past` takes such a thread as one that has a log when the thread above it has one.

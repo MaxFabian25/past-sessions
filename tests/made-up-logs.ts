@@ -132,6 +132,8 @@ export interface InT3 {
   readonly unsent?: ReadonlyArray<Step>;
   /** The app was started for the same run in this session before. */
   readonly earlier?: string;
+  /** This session went on with the run of the one before in the same thread, when another app couldn't. */
+  readonly goesOn?: boolean;
   /** T3 Code didn't note in which session the run was. */
   readonly unnamed?: boolean;
   /**

@@ -521,8 +521,12 @@ const driverOf = (story: Story, t3: InT3) => t3.agent ?? DRIVERS[story.app];
 const partOf = (story: Story, t3: InT3) =>
   `provider-thread:${driverOf(story, t3)}:${t3.renamed ?? story.id}`;
 
-const runOf = (t3: InT3, run: number) =>
-  `run:${t3.thread}:ordinal:${String(run)}`;
+/** The run of the session with this number in the thread. */
+const runOf = (t3: InT3, number: number) =>
+  `run:${t3.thread}:ordinal:${String(t3.goesOn === true ? number - 1 : number)}`;
+/** The one after it, for which the app never started. */
+const unsentOf = (t3: InT3, number: number) =>
+  `run:${t3.thread}:ordinal:${String(number)}:unsent`;
 
 const endOf = (story: Story) =>
   new Date(
@@ -720,7 +724,10 @@ function putAttempts(
   run: number,
   part: string,
 ): void {
-  const attempt = (id: string, ordinal: number, more: Json) => {
+  const own = runOf(t3, run);
+  const attempt = (id: string, nth: number, more: Json) => {
+    // Each session tries three times at most.
+    const ordinal = id === own && t3.goesOn === true ? nth + 3 : nth;
     put(name("run_attempts"), {
       attempt_id: `${id}:attempt:${String(ordinal)}`,
       thread_id: t3.thread,
@@ -747,18 +754,17 @@ function putAttempts(
       }),
     });
   };
-  const id = runOf(t3, run);
   const isNamed = t3.unnamed !== true && story.id !== "";
   // The first try failed before the app was there.
   const tries = story.id.length % 2 === 0 ? 2 : 1;
-  if (tries === 2) attempt(id, 1, {});
+  if (tries === 2) attempt(own, 1, {});
   if (t3.earlier !== undefined)
-    attempt(id, 3, { nativeThreadId: t3.earlier, startedAt: story.start });
-  attempt(id, tries, {
+    attempt(own, 3, { nativeThreadId: t3.earlier, startedAt: story.start });
+  attempt(own, tries, {
     ...(isNamed ? { nativeThreadId: story.id } : {}),
     startedAt: story.start,
   });
-  if (t3.unsent !== undefined) attempt(`${id}:unsent`, 1, {});
+  if (t3.unsent !== undefined) attempt(unsentOf(t3, run), 1, {});
 }
 
 /** What was said and done in a session. */
@@ -789,7 +795,7 @@ function putEntries(put: Put, story: Story, t3: InT3, run: number): void {
   }
   for (const step of t3.unsent ?? []) {
     const item = itemOf(step, driver, story.folder);
-    if (item !== undefined) add(item, `${runOf(t3, run)}:unsent`);
+    if (item !== undefined) add(item, unsentOf(t3, run));
   }
   // The rows don't stand in the order of the thread.
   for (const { item, number, time, of } of entries.length % 2 === 0

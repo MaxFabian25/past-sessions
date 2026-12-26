@@ -218,7 +218,7 @@ const NOTES: [str; 5] = [
 ]
 
 /// How the first line of the messages starts that T3 Code writes itself, and what else that line has. The table in
-/// `docs/t3-code-logs.md` says when it sends each of them.
+/// `docs/t3-code-messages.md` says when it sends each of them.
 const OWN: [(str, str); 16] = [
     ("Delegated task finished. Read the result with task_status ", ""), ("Delegated tasks finished. Call task_status once ", ""),
     ("Continue where you left off. Your last turn was cut short", ""), ("Handoff succeeded. You're in the new worktree.", ""),

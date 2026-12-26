@@ -525,6 +525,7 @@ export function randomLogs(seed: number): Array<LogFile> {
         ...(isNative || last === undefined || random() < 0.85
           ? {}
           : { earlier: last.id }),
+        ...(isNative || random() < 0.8 ? {} : { goesOn: true }),
       },
     };
     threads.push(own);

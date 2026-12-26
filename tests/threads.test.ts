@@ -481,6 +481,38 @@ describe("a thread of which some runs have a log", () => {
       shown(homeOf(inT3(first, { unnamed: true, gone: true })), THREAD),
     ).toHaveLength(2);
   });
+
+  const start = "2026-12-02T10:00:00.000Z";
+  const parts = (a: Partial<InT3>, b: Partial<InT3>) =>
+    homeOf(
+      inT3(first, a, { id: ID, app: "codex" }),
+      inT3(second, { goesOn: true, ...b }, { id: apart(2), start }),
+    );
+  test("each part of a run that went on in another app counts from its log, or else from T3 Code", () => {
+    for (const [a, b] of [
+      [{}, {}],
+      [{ gone: true }, {}],
+      [{}, { gone: true }],
+      [{ gone: true }, { gone: true }],
+    ] as const)
+      expect(threadsIn(parts(a, b), "said", "pool")).toMatchObject([
+        { session: "gone" in b ? THREAD : apart(2), text: "Now test the pool" },
+        { session: "gone" in a ? THREAD : ID, text: "Fix the pool" },
+      ]);
+  });
+
+  test("a part of a run counts when T3 Code has its session under a newer ID", () => {
+    const home = homeOf(
+      inT3(first, { gone: true, renamed: apart(3) }, { id: apart(1) }),
+      inT3(second, { goesOn: true }, { id: apart(2), app: "codex", start }),
+      inT3([{ you: "Paint it" }], {}, { id: apart(3), start }),
+    );
+    expect(threadsIn(home, "said", "pool")).toMatchObject([
+      { session: apart(2), text: "Now test the pool" },
+      { session: THREAD, text: "Fix the pool" },
+    ]);
+    expect(shown(home, THREAD)).toHaveLength(2);
+  });
 });
 
 test("a run counts from the log of an earlier start, and from no other place", () => {
@@ -1163,7 +1195,7 @@ test.each(["claude", "codex", "antigravity", "opencode"] as const)(
 describe("messages in the log of an app that T3 Code runs", () => {
   const SENT =
     "[T3 Code: agent in thread 12ab sent this message, not the user.]\nMind the pool";
-  // One of each kind in the table of `docs/t3-code-logs.md`.
+  // One of each kind in the table of `docs/t3-code-messages.md`.
   const OWN = [
     'Delegated task "the pool" [completed] (…a1b2):\nThe pool is fine',
     'Delegated task finished. Read the result with task_status {"taskId":"the pool"}',

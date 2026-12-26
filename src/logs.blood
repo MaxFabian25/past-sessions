@@ -284,11 +284,11 @@ fn past.threads.Thread.has_log(t: past.threads.Thread, logs: Map<str, Vec<u64>>)
     t.sessions.any { s => logs.contains(s.id) } || t.older.any { id => logs.contains(id) }
 }
 
-/// The runs that no log has, when a log has others.
+/// The runs that no log has, or a part of them, when a log has others.
 fn past.threads.Thread.open_runs(t: past.threads.Thread, logs: Map<str, Vec<u64>>) -> Vec<str> {
     let out: Vec<str> = []
     if !t.has_log(logs) { return out }
-    for run in t.runs.keys() { if !(t.runs.lookup(run) ?? true) { out.push(run.clone()) } }
+    t.runs.for_each { run, r => if !r.has_log || r.parts.any({ p => !p.1 }) { out.push(run.clone()) } }
     out
 }
 
@@ -296,7 +296,11 @@ fn past.threads.Thread.open_runs(t: past.threads.Thread, logs: Map<str, Vec<u64>
 /// Empty when none has.
 fn past.threads.Thread.logged(t: past.threads.Thread, logs: Map<str, Vec<u64>>, older: Option<bool>) -> Map<str, bool> {
     if !t.has_log(logs) { return Map.new() }
-    let out = t.runs.clone()
+    let out: Map<str, bool> = Map.new()
+    t.runs.for_each { run, r =>
+        out.insert(run.clone(), r.has_log)
+        if r.parts.len() > 1 { for (k, has) in r.parts { out.insert(past.threads.in_part(run, t.sessions[k].part), has) } }
+    }
     if older is .Some(has) { out.insert("", has) }
     for s in t.sessions { out.insert(s.part.clone(), logs.contains(s.id)) }
     out

@@ -21,10 +21,18 @@ pub struct Thread {
     /// Other sessions that its runs name, or that it was imported from. The app went on under a new ID after them, and
     /// `sessions` has only that one.
     pub older: Vec<str>
-    /// The runs that an app was started for, and whether the log is there of a session that the run was in.
-    pub runs: Map<str, bool>
+    /// The runs that an app was started for.
+    pub runs: Map<str, Run>
     /// What the database has of one of these runs isn't whole.
     pub damaged: bool = false
+}
+
+/// What an app did for one message.
+pub struct Run {
+    /// Whether the log is there of a session that it was in.
+    pub has_log: bool
+    /// The same for each of `Thread.sessions` that it was in. Another app can go on with a run when the first one can't.
+    pub parts: Vec<(u64, bool)>
 }
 
 /// A session that another app keeps for a thread.
@@ -241,8 +249,13 @@ fn sent_in(mut d: past.sqlite.Database, files: past.sqlite.Files, thread: str) -
 fn Thread.ran(mut t: Thread, run: str, part: str, move attempt: Attempt, logs: Map<str, Vec<u64>>) {
     let now = t.sessions.find_index { s => s.part == part }
     let id = match move attempt { .In(id) => id, .Unnamed => match now { .Some(k) => t.sessions[k].id.clone(), .None => "" }, .Nowhere => "" }
-    let has_log = logs.contains(id) || (t.runs.lookup(run) ?? false)
-    t.runs.insert(run.clone(), has_log)
+    let has_log = logs.contains(id)
+    let r = t.runs.lookup(run) ?? Run { has_log: false, parts: [] }
+    r.has_log = r.has_log || has_log
+    if now is .Some(k) && !id.is_empty() {
+        if r.parts.find_index({ p => p.0 == k }) is .Some(n) { r.parts[n] = (k, has_log || r.parts[n].1) } else { r.parts.push((k, has_log)) }
+    }
+    t.runs.insert(run.clone(), r)
     if !id.is_empty() && !t.older.contains(id) && !t.sessions.any({ s => s.id == id }) { t.older.push(id) }
 }
 
@@ -539,9 +552,15 @@ fn has_quote(payload: [u8]) -> bool { std.bytes.find(payload, 0, payload.len(), 
 /// Whether a log has this entry, too: that of a session in which its run was, or else of the session that it names. Messages
 /// that T3 Code took over from elsewhere have neither.
 fn is_logged(file: past.logs.File, run: str, session: str) -> bool {
-    if !run.is_empty() && file.logged.lookup(run) is .Some(has) { return has }
+    if !run.is_empty() {
+        if file.logged.lookup(in_part(run, session)) is .Some(has) { return has }
+        if file.logged.lookup(run) is .Some(has) { return has }
+    }
     file.logged.lookup(session) ?? false
 }
+
+/// What a run is called in one of its sessions, when it was in several.
+pub fn in_part(run: str, session: str) -> str { "$run\n$session" }
 
 /// The type of an entry about a task that the agent gave another one.
 const TASK: str = "subagent"

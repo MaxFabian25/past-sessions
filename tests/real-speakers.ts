@@ -5,11 +5,11 @@
  * a new kind. Run it after an update of T3 Code, and before a release.
  *
  * It takes the sessions that ran in T3 Code and have a log, at most the newest 1,000 of each app. The program reads each log
- * without T3 Code's database first, because that takes a tenth of the time. When something is wrong then, or the app is
- * Codex, whose log can point to the database, it reads the log once more with the database, one at a time. For each message
- * of the person in `past show`, the script looks for the same message in the thread. It also looks for the other mistake: a
- * message that the database has from the person, in a run whose session has the log, and that the program doesn't give to the
- * person.
+ * without T3 Code's database first, because that takes a tenth of the time. When something is wrong then, or only the log
+ * has a message, or the app is Codex, whose log can point to the database, it reads the log once more with the database, one
+ * at a time. For each message of the person in `past show`, the script looks for the same message in the thread. It also
+ * looks for the other mistake: a message that the database has from the person, in a run whose session has the log, and that
+ * the program doesn't give to the person.
  * The database is read where it is, by the IDs of the threads. Beside the tables that the program reads, it takes
  * `messages`, because only that one has what T3 Code wrote itself. With one of the person that only the log has, it
  * prints which program wrote the line.
@@ -22,7 +22,7 @@ import { homedir } from "node:os";
 import * as path from "node:path";
 import { Console, Effect } from "effect";
 import { PROGRAM } from "./compare.ts";
-import { Any } from "./oracle.ts";
+import { Any, quotesInLog, quotesInThread } from "./oracle.ts";
 
 const DATABASE = ".t3/userdata/statev2.sqlite";
 const APPS = ["claude", "codex", "antigravity", "opencode"];
@@ -80,12 +80,15 @@ const heldOf = (row: Any): Held => {
   const source = item.get("creationSource").text;
   const idle = item.get("idleCompaction").text;
   const about = item.get("notification").get("source").get("kind").text;
-  const isT3s = idle !== "" || source === "server" || about !== "";
+  // The button to go on sends this in the person's name.
+  const isButton =
+    item.get("text").text.trim() === "Continue where you left off.";
+  const isT3s = isButton || source === "server" || about !== "";
   const isYours = by === "user" || item.get("scheduledTaskId").text !== "";
   return {
     text: item.get("text").text,
     by:
-      idle !== ""
+      idle !== "" || isButton
         ? "T3 Code"
         : isYours
           ? "you"
@@ -101,13 +104,13 @@ const heldOf = (row: Any): Held => {
 };
 
 /**
- * What of a message is the same in the log and in the database. T3 Code writes quotes, attached things and the names of
- * skills in another way for the app, so only the words outside of them count.
+ * What of a message is the same in the log and in the database. T3 Code writes attached things and the names of skills in
+ * another way for the app, so only the words outside of them count. Quotes are put in their place in both.
  */
 const wordsOf = (text: string): string =>
-  text
-    .replace(/\n\n<(assistant_citations|t3_context)[^>]*>\n[^]*?\n<\/\1>/g, " ")
-    .replace(/!?\[[^[\]\n]*\]\(t3-(?:citation|context):[^)\s]*\)/g, " ")
+  quotesInThread(quotesInLog(text))
+    .replace(/\n\n<t3_context[^>]*>\n[^]*?\n<\/t3_context>/g, " ")
+    .replace(/!?\[[^[\]\n]*\]\(t3-context:[^)\s]*\)/g, " ")
     .replace(
       /\[assistant-quote-\d+\]|\[[A-Z][^[\]:;\n]*: [^[\];\n]*; ref=[^[\]\s]+\]/g,
       " ",
@@ -124,6 +127,14 @@ interface Result {
 const add = ({ counts }: Result, kind: string, by = 1) => {
   counts.set(kind, (counts.get(kind) ?? 0) + by);
 };
+
+const ONLY = "only in the log: ";
+
+/** Whether T3 Code's database can't change what the program says about a session. */
+const isSettled = ({ counts, mistakes }: Result): boolean =>
+  mistakes === 0 &&
+  !counts.has("app: codex") &&
+  ![...counts.keys()].some((kind) => kind.startsWith(ONLY));
 
 /** The thread of each session. The runs also have the older sessions of a thread. */
 const threadsIn = (db: Database): ReadonlyMap<string, string> =>
@@ -172,7 +183,11 @@ function threadIn(db: Database, id: string) {
         parsed(row.get("payload_json").text)
           .get("questionAnswer")
           .get("answers")
-          .fields.map(([, answer]) => wordsOf(answer.message)),
+          .fields.map(([, answer]) =>
+            wordsOf(
+              answer.text || answer.list.map((one) => one.text).join(" "),
+            ),
+          ),
       ),
     ),
     /** The runs of each session. */
@@ -245,6 +260,11 @@ function compare(
     }
     lines ??= linesOf(log);
     const line = parsed(lines[(one.get("line").number ?? 0) - 1] ?? "");
+    // One line can have the answers to several questions.
+    if (line.get("toolUseResult").get("questions").list.length > 0) {
+      count("your answer to a question");
+      continue;
+    }
     const origin = line.get("forkedFrom").get("sessionId").text;
     const other = origin === "" ? undefined : threadOf(origin);
     if (other !== undefined && other !== thread) {
@@ -264,7 +284,7 @@ function compare(
       }
     }
     count(
-      `only in the log: ${origin === "" ? "" : "a copy, "}${line.get("entrypoint").text || one.get("app").text}, ${words.startsWith("/") ? (/^\/[a-z-]+$/.test(words) ? words : "a command with words") : "a text"}`,
+      `${ONLY}${origin === "" ? "" : "a copy, "}${line.get("entrypoint").text || one.get("app").text}, ${words.startsWith("/") ? (/^\/[a-z-]+$/.test(words) ? words : "a command with words") : "a text"}`,
     );
   }
   const own = new Set(
@@ -338,8 +358,7 @@ const program = Effect.gen(function* () {
     (session) =>
       look(session, nothing).pipe(
         Effect.map((quick) => {
-          if (quick?.mistakes === 0 && !quick.counts.has("app: codex"))
-            keep(quick);
+          if (quick !== undefined && isSettled(quick)) keep(quick);
           else again.push(session);
         }),
       ),

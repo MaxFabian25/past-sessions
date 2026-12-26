@@ -274,7 +274,7 @@ function withQuotes(
 }
 
 /** An app gets the quotes in a list below the message. */
-function quotesInLog(text: string): string {
+export function quotesInLog(text: string): string {
   const list =
     /^([^]*?)\n\n<assistant_citations>\n[^]*?\n(\[[^]*?)\n<\/assistant_citations>([^]*)$/.exec(
       text,
@@ -1892,8 +1892,11 @@ export interface Thread {
     readonly id: string;
     readonly app: string;
   }>;
-  /** For each run the sessions that it was in. None when the app never started. */
-  readonly runs: ReadonlyMap<string, ReadonlyArray<string>>;
+  /** For each run the sessions that it was in, and what the entries call each. None when the app never started. */
+  readonly runs: ReadonlyMap<
+    string,
+    ReadonlyArray<{ readonly part: string; readonly id: string }>
+  >;
   /** The session that T3 Code made the thread for, or an empty text when its first messages come from another place. */
   readonly source?: string | undefined;
 }
@@ -1955,7 +1958,7 @@ function threadsIn(db: Database): Map<string, Thread> {
         id: json(s).get("nativeThreadRef").get("nativeId").text,
         app: json(s).get("driver").text,
       }));
-      const runs = new Map<string, Array<string>>();
+      const runs = new Map<string, Array<{ part: string; id: string }>>();
       for (const attempt of attempts.get(id) ?? []) {
         const data = json(attempt);
         const part = attempt.get("provider_thread_id").text;
@@ -1966,7 +1969,10 @@ function threadsIn(db: Database): Map<string, Thread> {
             : (own.find((s) => s.part === part)?.id ?? ""));
         const run = attempt.get("run_id").text;
         const before = runs.get(run) ?? [];
-        runs.set(run, session === "" ? before : [...before, session]);
+        runs.set(
+          run,
+          session === "" ? before : [...before, { part, id: session }],
+        );
       }
       return [
         id,
@@ -2287,7 +2293,10 @@ function threadsOf(
     }
     // The app can have gone on under another ID, and only the runs have the old one, or the ID of the thread.
     for (const { id, runs, source = "" } of threads.values())
-      for (const session of [...runs.values()].flat().concat(source))
+      for (const session of [
+        ...[...runs.values()].flat().map((one) => one.id),
+        source,
+      ])
         if (session !== "" && !byId.has(session)) byId.set(session, id);
     const known = new Set<string>();
     read(
@@ -2331,13 +2340,25 @@ function threadsOf(
         isInner && thread.above !== undefined && app === "claudeAgent"
           ? known.has(`agent-${thread.agent?.id ?? ""}`)
           : top.sessions.length > 0 && missing.length === 0 && !isAlone;
-      const hasLog = (run: ReadonlyArray<string>) =>
-        run.some((id) => known.has(id));
+      // An entry of a run is in the session that it names, when the run was there. Another app can go on with a run.
+      type Run = ReadonlyArray<{ readonly part: string; readonly id: string }>;
+      const hasLog = (run: Run, part = "") => {
+        const own = run.filter(
+          (one) =>
+            one.part === part && thread.sessions.some((s) => s.part === part),
+        );
+        return (own.length === 0 ? run : own).some(({ id }) => known.has(id));
+      };
       const all = [...thread.runs.values()];
       const isInLogs =
-        thread.sessions.some((s) => known.has(s.id)) || all.some(hasLog);
-      // In a thread that has logs, some runs can still be in none.
-      const isOpen = isInLogs && !all.every(hasLog);
+        thread.sessions.some((s) => known.has(s.id)) ||
+        all.some((run) => hasLog(run));
+      // In a thread that has logs, some runs can still be in none, or a part of one.
+      const isOpen =
+        isInLogs &&
+        all.some(
+          (run) => !hasLog(run) || run.some(({ part }) => !hasLog(run, part)),
+        );
       if ((isLogged && !isOpen) || !wanted(thread)) continue;
       f(
         threadIn(
@@ -2353,7 +2374,7 @@ function threadsOf(
                   thread.sessions.some(
                     (s) => s.part === part && known.has(s.id),
                   )
-              : hasLog(run);
+              : hasLog(run, part);
           },
         ),
       );
