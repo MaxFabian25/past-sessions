@@ -98,21 +98,15 @@ fn unless_ascii(c: std.text.Char, small: std.text.Char) -> std.text.Char { if c 
 
 fn fold_one(c: std.text.Char) -> std.text.Char { unless_ascii(c, std.text.fold_char(c)) }
 
+/// `text` in lower case, character by character, with one form for a letter that has two, such as the small sigma.
 fn fold(text: str) -> str {
     let out = std.text.with_capacity(text.len())
     for c in text.chars() { out.push_char(fold_one(c)) }
     out
 }
 
-fn small(c: std.text.Char) -> std.text.Char { unless_ascii(c, std.text.lower_char(c)) }
-
-/// `text` in lower case, character by character.
-pub fn lower(text: str) -> str {
-    if text.is_ascii() { return std.text.ascii_lower_str(text) }
-    let out = std.text.with_capacity(text.len())
-    for c in text.chars() { out.push_char(small(c)) }
-    out
-}
+/// The same, and quicker for ASCII.
+pub fn lower(text: str) -> str { if text.is_ascii() { std.text.ascii_lower_str(text) } else { fold(text) } }
 
 /// Where the character stands in `text` that is at byte `at` of `lower(text)`. The lower case of some letters takes more or
 /// fewer bytes.
@@ -123,7 +117,7 @@ pub fn before_lower(text: str, at: u64) -> u64 {
     while passed < at && place < text.len() {
         let next = std.text.decode_char(text, place)
         place += next.len
-        passed += width(small(next.c))
+        passed += width(fold_one(next.c))
     }
     place
 }
@@ -286,14 +280,24 @@ pub fn excerpt(text: str, at: u64) -> str {
     let kept_left = tail(left, BEFORE)
     let joined = kept_left.clone()
     let bytes: [u8] = text
-    if at > from && joined.len() > 0 && std.bytes.is_space(bytes[at - 1]) { joined.push(" ") }
+    // Each side was cleaned alone, so the space between them is lost.
+    if joined.len() > 0 && (std.bytes.is_space(bytes[at - 1]) || (at < bytes.len() && std.bytes.is_space(bytes[at]))) { joined.push(" ") }
     joined.push(right)
     let kept = head(joined, EXCERPT)
+    // The match can be in a word that is too long for the rest of an excerpt. Then the word is cut, and not left out.
+    if kept.len() < joined.len() && kept.char_count() < EXCERPT / 2 { kept = joined[0..end_of(joined, EXCERPT)].clone() }
     let out = ""
     if from > 0 || kept_left.len() < left.len() { out.push("…") }
     out.push(kept)
     if to < text.len() || kept.len() < joined.len() { out.push("…") }
     out
+}
+
+/// Where the first `most` characters of `text` end.
+fn end_of(text: str, most: u64) -> u64 {
+    let at: u64 = 0
+    for _ in 0..most { if at < text.len() { at += std.text.decode_char(text, at).len } }
+    at
 }
 
 /// The first `most` characters of `text`, without the word that would be cut.

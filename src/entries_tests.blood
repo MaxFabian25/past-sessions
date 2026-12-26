@@ -113,6 +113,7 @@ fn ended(result: str, more: str) -> Vec<str> fails { std.json.Bad } {
 test "Claude Code: a command that was refused never ran" {
     for start in ["The user doesn't want to proceed with this tool use. No", "The user doesn't want to take this action right now. No",
         "PreToolUse:Bash hook error: no", "Permission to use Bash has been denied", "Permission for this action has been denied",
+        "Permission for this tool use was denied. No",
         "<tool_use_error>No</tool_use_error>"] {
         assert ended("\"is_error\":true,\"content\":\"$start\"", "")? == ["ran x, Refused, -, $start"]
         // The same words can be the output of a command that ran.
@@ -150,6 +151,8 @@ fn typed(texts: Vec<str>) -> Vec<str> fails { std.json.Bad } {
 
 test "Claude Code: a command that the person ran" {
     let input = "<bash-input>git status</bash-input>"
+    assert typed(["<bash-input>rg '<bash-stdout>'</bash-input>", "<bash-stdout>a.ts</bash-stdout><bash-stderr></bash-stderr>"])? == typed(["<bash-input>rg '<bash-stdout>'</bash-input><bash-stdout>a.ts</bash-stdout>"])?
+    assert typed(["<bash-input>rg '<bash-stdout>'</bash-input>", "<bash-stdout>a.ts</bash-stdout>"])?.any { e => e.ends_with("Ended, -, a.ts") }
     let output = "<bash-stdout>clean</bash-stdout><bash-stderr>oh</bash-stderr>"
     let both = ["InCommand git status", "ran git status, Ended, -, clean\noh"]
     assert typed([input.clone(), output.clone()])? == both
@@ -233,6 +236,12 @@ test "Codex: finished items" {
     assert codex(NEW, [item("{\"type\":\"FileChange\",\"status\":\"completed\",\"changes\":{\"a\":{\"type\":\"update\",\"move_path\":\"b\"},\"c\":{\"type\":\"delete\"}}}")])? == ["Changed a", "Created b", "Deleted c"]
     assert codex(NEW, [item("{\"type\":\"FileChange\",\"status\":\"declined\",\"changes\":{\"a\":{\"type\":\"add\"}}}")])?.is_empty()
     assert codex(NEW, [item("{\"type\":\"Plan\",\"text\":\"1. Test\"}"), item("{\"type\":\"ImageView\",\"path\":\"/a.png\"}")])? == ["Agent 1. Test", "Read /a.png"]
+}
+
+test "Codex: a shell command that made a patch is a command, too" {
+    let shell = "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"shell\",\"call_id\":\"c\",\"arguments\":\"{\\\"command\\\":[\\\"bash\\\",\\\"-lc\\\",\\\"apply_patch x\\\"]}\"}}"
+    let event = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"patch_apply_end\",\"call_id\":\"c\",\"success\":true,\"changes\":{\"/w/a.ts\":{\"type\":\"update\"}}}}"
+    assert codex(OLD, [shell, event, output_of("Exit code: 0\nOutput:\nok")])? == ["InCommand apply_patch x", "Changed /w/a.ts", "ran apply_patch x, Ok, 0, ok"]
 }
 
 test "Codex: a script for a shell, and a command of three words" {

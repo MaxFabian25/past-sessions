@@ -43,10 +43,11 @@ interface Mistake {
 /** The lines of each file in `src` that are new since `commit`, counted from 1. */
 function newLines(commit: string): ReadonlyMap<string, ReadonlySet<number>> {
   const out = new Map<string, Set<number>>();
-  const { stdout } = Bun.spawnSync(
+  const { exitCode, stdout, stderr } = Bun.spawnSync(
     ["git", "diff", "--unified=0", commit, "--", "src"],
     { cwd: ROOT },
   );
+  if (exitCode !== 0) throw new Error(stderr.toString().trim());
   let lines = new Set<number>();
   for (const row of stdout.toString().split("\n")) {
     const file = /^\+\+\+ b\/src\/(.*)$/.exec(row)?.[1];
@@ -147,6 +148,7 @@ const program = Effect.gen(function* () {
     .toSorted(([a], [b]) => a - b)
     .slice(0, Number(count))
     .map(([, m]) => m);
+  const planted = chosen.length;
   const work = fs.mkdtempSync(path.join(tmpdir(), "past-mistakes-"));
   // Blood refuses a link in its package. Bun also finds the modules one folder above.
   fs.symlinkSync(
@@ -186,7 +188,7 @@ const program = Effect.gen(function* () {
     ),
   );
   yield* Console.log(
-    `${String(all.length)} places, ${count} mistakes planted (seed ${seed}):`,
+    `${String(all.length)} places, ${String(planted)} mistakes planted (seed ${seed}):`,
   );
   for (const [outcome, n] of tally)
     yield* Console.log(`  ${outcome}: ${String(n)}`);
