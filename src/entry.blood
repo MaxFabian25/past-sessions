@@ -2,7 +2,14 @@
 namespace past.entry
 
 @derive(Copy, Eq, std.Show)
-pub enum App { Claude, Codex, Antigravity, OpenCode }
+pub enum App {
+    Claude
+    Codex
+    Antigravity
+    OpenCode
+    /// The log of the app that ran is gone, or `past` doesn't know it, and T3 Code has the thread.
+    T3
+}
 
 /// Whether the app's logs name the folder that the session started in. The others have it in a database.
 pub fn App.names_folder(app: App) -> bool { app is .Claude | .Codex }
@@ -83,6 +90,22 @@ pub struct Pending {
     pub sender: str = ""
 }
 
+/// A message that T3 Code's database can tell more about.
+pub struct Pointer {
+    pub line: u64
+    pub time: str
+    /// Codex: the ID of the entry there that has the message, because the log has only this. Otherwise empty.
+    pub item: str
+    /// Otherwise the message, whose writer only the database can know.
+    pub text: str
+    /// Claude Code: the session that its line was copied from, or empty.
+    pub origin: str
+    /// Its writer when that is known, and only the next line can say more about the message.
+    pub role: Option<Role>
+    /// How many of the entries of its line come before it.
+    pub nth: u64
+}
+
 /// What the lines of one log share.
 pub struct Log {
     /// The folder the session started in. Empty until a line names it.
@@ -95,18 +118,57 @@ pub struct Log {
     pub here: str = ""
     pub pending: Vec<Pending>
     pub found: Vec<Entry>
-    /// Codex: whether files, messages and commands come as finished items. Its older logs have them in other events.
+    pub pointers: Vec<Pointer>
+    /// Whether T3 Code's database can tell who wrote the messages, because the session ran in one of its threads.
+    pub asks: bool = false
+    /// Claude Code: the session that the current line was copied from, or empty.
+    pub origin: str = ""
+    /// Who sent each message in that thread, and in those that lines were copied from, once a line asked for it.
+    pub senders: Vec<past.t3.Senders> = []
+    /// Why nobody can say who wrote some of the messages, or empty.
+    pub unsure: str = ""
+    /// Codex and T3 Code: whether files, messages and commands come as finished items. Older logs of Codex have them in other
+    /// events.
     pub items: bool = false
     /// Codex: records before this one were copied from the session that started this one.
     pub own_from: u64 = 0
     /// Types of records, and of parts of them, that this program doesn't know, in the lines it was given.
     pub strange: Vec<str>
+    /// Claude Code: whether the last part of the last line was thinking.
+    pub thought: Thought = Thought {}
     /// OpenCode: how many commands printed something that the app has thrown away since.
     pub cleared: u64 = 0
+    /// Claude Code: whether T3 Code made this log to shorten a long session in the background.
+    pub copy: Copied = .No
 }
 
+/// What the lines so far say about such a copy. It has a title of its own until the thread goes on in it, and T3 Code sends it
+/// `/compact` once.
+@derive(Copy, Eq, std.Show)
+pub enum Copied { No, Made, Shortened }
+
+/// The message that had thinking last, or an empty ID, and the number of that line.
+pub struct Thought { pub line: u64 = 0, pub id: str = "" }
+
 pub fn Log.new(subagent: bool) -> Log {
-    Log { folder: "", subagent, pending: [], found: [], strange: [] }
+    Log { folder: "", subagent, pending: [], found: [], pointers: [], strange: [] }
+}
+
+/// Notes a message that T3 Code's database has to tell more about: its entry there, or who wrote `text`.
+pub fn Log.point(mut log: Log, line: u64, time: str, item: str, text: str, role: Option<Role>) {
+    let nth: u64 = 0
+    for e in log.found { if e.line == line { nth += 1 } }
+    for p in log.pointers { if p.line == line { nth += 1 } }
+    log.pointers.push(Pointer { line, time: time.clone(), item: item.clone(), text: text.clone(), origin: log.origin.clone(), role, nth })
+}
+
+/// Puts what the database says about `p` in its place. `gone` is how many before it in the same line had nothing.
+pub fn Log.place(mut log: Log, p: Pointer, gone: u64, what: What) {
+    let e = Entry { line: p.line, time: p.time.clone(), what: what.clone() }
+    let at = log.found.find_index { e => e.line == p.line } ?? log.found.len()
+    let end = at
+    while end < log.found.len() && log.found[end].line == p.line && end - at + gone < p.nth { end += 1 }
+    let _ = try log.found.insert(end, e)
 }
 
 /// How many commands wait for their end at a time. An agent starts a few at once. This keeps a log with many that

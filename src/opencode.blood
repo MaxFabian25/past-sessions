@@ -30,7 +30,7 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
         "user" => {
             // Another session can write to this one, too.
             if past.json.field(data, "metadata")? is .Some(about) && past.json.field(about, "sessionOrigin")? is .Some(_) { m.role = .LeadAgent }
-            m.said(m.role, without_files(past.json.text_in(data, "text")?), mut log)
+            m.by_person(without_files(past.json.text_in(data, "text")?), mut log)
         }
         "assistant" => {
             if past.json.field(top, "parts")? is .Some(parts) { past.json.each(parts) { p => m.part(p, mut log)? }? }
@@ -47,7 +47,7 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
             if agent {
                 past.json.each(parts) { p => m.part(p, mut log)? }?
             } else {
-                m.said(m.role, words(parts, mut log)?, mut log)
+                m.by_person(words(parts, mut log)?, mut log)
             }
         }
         "" => (),
@@ -55,9 +55,40 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
     }
 }
 
+/// Whether someone has emptied this message of version 1: it has no parts, or a tool in it that ended has neither an output nor
+/// anything that the app always notes beside that. A failed one never has the field `output`, unless someone wrote it.
+pub fn is_emptied(line: [u8]) -> bool {
+    if std.bytes.ends_with(line, "\"parts\":[]}") { return true }
+    // This is quick, and rules out those without a tool.
+    if std.bytes.find(line, 0, line.len(), "\"completed\"") == line.len() && std.bytes.find(line, 0, line.len(), "\"output\"") == line.len() { return false }
+    (try has_emptied(std.json.Cursor.new(line))).ok() ?? false
+}
+
+fn has_emptied(top: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let out = false
+    let parts = past.json.field(top, "parts")? ?? return false
+    past.json.each(parts) { p =>
+        if past.json.field(p, "state")? is .Some(state) {
+            let notes = past.json.field(state, "metadata")? ?? std.json.Cursor.new("{}")
+            if notes.kind()? == .Object && notes.next_field()? is .None {
+                match past.json.field(state, "output")? {
+                    .Some(output) => if past.json.text(output)?.is_empty() { out = true },
+                    .None => if past.json.text_in(state, "status")? == "completed" { out = true },
+                }
+            }
+        }
+    }?
+    out
+}
+
 fn Message.said(m: Message, role: past.entry.Role, text: str, mut log: past.entry.Log) {
     if !m.want.said() || text.trim_view().is_empty() { return }
     log.found.push(past.entry.Entry { line: m.number, time: m.time.clone(), what: .Said { role, text: text.clone() } })
+}
+
+/// A message to the agent.
+fn Message.by_person(m: Message, text: str, mut log: past.entry.Log) {
+    if m.want.said() { past.t3.add(text, m.role is .LeadAgent, m.number, m.time, mut log) }
 }
 
 /// How version 2 starts what it writes in place of a file that it couldn't take over from version 1.

@@ -7,7 +7,7 @@ import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { ANTIGRAVITY, besides, oneText, render } from "./made-up-logs.ts";
+import { ANTIGRAVITY, asInLog, oneText } from "./made-up-logs.ts";
 import type { LogFile, Step, Story } from "./made-up-logs.ts";
 import { OPENCODE } from "./oracle.ts";
 
@@ -23,7 +23,7 @@ export interface Kept {
 
 type Json = Readonly<Record<string, unknown>>;
 type Values = Array<string | number | null>;
-type Put = (
+export type Put = (
   table: string,
   row: Readonly<Record<string, string | number | null>>,
 ) => void;
@@ -155,6 +155,10 @@ interface Row {
   /** A text goes in as it is. */
   readonly data: Json | string;
   readonly parts?: ReadonlyArray<Json>;
+  /** For version 1: when it was written there, if that was later. */
+  readonly written?: number;
+  /** It was only ended then. Its parts are older, apart from the last one of several. */
+  readonly isEnded?: boolean;
 }
 
 const wrong = (error: Json, input: Json, metadata?: Json): Json => ({
@@ -436,6 +440,7 @@ function secondRows(story: Story): Array<Row> {
       });
     else if ("slash" in step)
       put(at, "user", { text: `${step.slash} ${step.args ?? ""}`.trim() });
+    else if ("sent" in step) put(at, "user", { text: step.sent });
     else if ("hears" in step)
       put(at, "user", {
         text: step.hears,
@@ -731,7 +736,13 @@ function firstRows(story: Story): Array<Row> {
         type: "text",
         text: `${step.slash} ${step.args ?? ""}`.trim(),
       });
-    else if ("sends" in step || "hears" in step || "goes" in step) continue;
+    else if (
+      "sends" in step ||
+      "hears" in step ||
+      "sent" in step ||
+      "goes" in step
+    )
+      continue;
     else if ("byHand" in step) {
       person(at, {
         type: "text",
@@ -940,7 +951,10 @@ function putFirst(
   for (const [i, row] of [...all.entries()].toReversed()) {
     const id =
       row.id ?? `msg_${story.id.slice(4)}${String(i).padStart(6, "0")}`;
-    const times = { time_created: row.at, time_updated: row.at };
+    const times = {
+      time_created: row.at,
+      time_updated: row.written ?? row.at,
+    };
     put("message", {
       id,
       session_id: story.id,
@@ -952,7 +966,11 @@ function putFirst(
         id: `prt_${story.id.slice(4)}${String(i).padStart(6, "0")}${String(k).padStart(3, "0")}`,
         message_id: id,
         session_id: story.id,
-        ...times,
+        time_created:
+          row.isEnded === true && (k === 0 || k < (row.parts ?? []).length - 1)
+            ? row.at
+            : times.time_updated,
+        time_updated: times.time_updated,
         data: JSON.stringify(part),
       });
   }
@@ -967,6 +985,21 @@ const isSkipped = ({ early = 0 }: Story, row: Row, i: number) =>
   i < early &&
   typeof row.data !== "string" &&
   (row.data["role"] === "assistant" || i < early / 2);
+
+/** The parts of a message of version 1, after someone made the database smaller. */
+const emptied = (
+  parts: ReadonlyArray<Json> = [],
+  how: Story["emptied"],
+): ReadonlyArray<Json> =>
+  how === "parts"
+    ? []
+    : parts.map((part) => {
+        const { state } = part;
+        if (how === undefined || typeof state !== "object") return part;
+        const none = how === "fields" ? undefined : "";
+        const notes = how === "fields" ? undefined : {};
+        return { ...part, state: { ...state, output: none, metadata: notes } };
+      });
 
 /** What version 2 took over of a session at `taken`, and its own messages. */
 function tookOver(
@@ -992,19 +1025,22 @@ function firstAgain(
 ): Array<Row & { readonly id: string }> {
   const name = `msg_${story.id.slice(4)}`;
   const originals = firstRows(story);
+  const ended =
+    story.running === true ? { written: taken + 900, isEnded: true } : {};
+  const olds = all.filter((row) => row.at < taken);
   return [
     // What version 1 wrote. Version 2 has the same in its own form.
-    ...all
-      .filter((row) => row.at < taken)
-      .flatMap(({ id, at }, i) => {
-        const row = originals[i];
-        if (row === undefined) return [];
-        if (!isSkipped(story, row, i) || typeof row.data === "string")
-          return [{ ...row, id, at }];
-        // That is what it lacks.
-        const { agent: _, ...data } = row.data;
-        return [{ ...row, id, at, data }];
-      }),
+    ...olds.flatMap(({ id, at }, i) => {
+      const old = originals[i];
+      if (old === undefined) return [];
+      const row = { ...old, ...(i >= olds.length - 2 ? ended : {}) };
+      const parts = emptied(row.parts, story.emptied);
+      if (!isSkipped(story, row, i) || typeof row.data === "string")
+        return [{ ...row, id, at, parts }];
+      // That is what it lacks.
+      const { agent: _, ...data } = row.data;
+      return [{ ...row, id, at, data, parts }];
+    }),
     {
       type: "message",
       id: `${name}back`,
@@ -1012,17 +1048,22 @@ function firstAgain(
       at: taken - 400,
       data: { role: "user", agent: "build" },
       parts: [{ type: "text", text: "deploy the pool as before" }],
+      ...ended,
     },
     ...(story.late?.length === 0
       ? []
       : firstRows({
           ...story,
-          start: new Date(wentOn(all)).toISOString(),
+          start: new Date(
+            // Then it can stand before and between what version 2 has.
+            story.brought === true ? Math.max(1, taken - 300_500) : wentOn(all),
+          ).toISOString(),
           steps: story.late ?? [],
         })
     ).map((row, i) => ({
       ...row,
       id: `${name}late${String(i).padStart(3, "0")}`,
+      ...(story.brought === true ? { written: taken + 900 } : {}),
     })),
   ];
 }
@@ -1031,7 +1072,7 @@ function firstAgain(
  * The files of a database with these tables and rows. With a log, a part of the rows is only there, older frames come
  * after the last commit, and one more change isn't finished.
  */
-function database(
+export function database(
   name: string,
   tables: ReadonlyArray<string>,
   rows: (put: Put) => void,
@@ -1093,19 +1134,7 @@ function database(
   }
 }
 
-/** Every file that the apps would have for these sessions, below the home folder. */
-export function filesOf(
-  stories: ReadonlyArray<Story>,
-  kept: Kept = {},
-): Array<LogFile> {
-  const logs = stories.filter((story) => story.app !== "opencode");
-  return [
-    ...logs.flatMap((story) => [render(story), ...besides(story)]),
-    ...databasesOf(stories, kept),
-  ];
-}
-
-/** The databases alone: the sessions of OpenCode, and the folders of those of Antigravity. */
+/** The databases of OpenCode with its sessions, and those of Antigravity with the folders of its own. */
 export function databasesOf(
   stories: ReadonlyArray<Story>,
   kept: Kept,
@@ -1134,7 +1163,7 @@ export function databasesOf(
       ),
     );
   }
-  const all = stories.filter((story) => story.app === "opencode");
+  const all = stories.filter((story) => story.app === "opencode").map(asInLog);
   const first = all.filter(
     (story) => story.deleted !== true && story.written === "first",
   );
@@ -1166,14 +1195,18 @@ export function databasesOf(
       ],
       (put) => {
         // When version 2 lacks one of these, version 1 made it later.
-        for (const story of first)
-          putFirst(
-            put,
-            story,
-            again.length === 0
-              ? Date.parse(story.start)
-              : Math.max(taken, Date.parse(story.start)),
-          );
+        for (const story of first) {
+          const start = Date.parse(story.start);
+          if (again.length === 0) putFirst(put, story, start);
+          else if (story.brought === true)
+            putFirst(
+              put,
+              story,
+              Math.min(taken - 1, start),
+              firstRows(story).map((row) => ({ ...row, written: taken + 900 })),
+            );
+          else putFirst(put, story, Math.max(taken, start));
+        }
         for (const [story, messages] of rows)
           if (story.deleted !== true)
             putSecond(

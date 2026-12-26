@@ -1,6 +1,6 @@
-/// Finds what Claude Code, Codex, Antigravity, or OpenCode said, ran, and changed in past sessions.
+/// Finds what Claude Code, Codex, Antigravity, OpenCode, and T3 Code said, ran, and changed in past sessions.
 Package {
     name: "past"
-    version: "0.2.0-dev"
+    version: "0.2.0"
     entry: "past.main.main"
 }

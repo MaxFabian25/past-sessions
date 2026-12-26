@@ -2,14 +2,20 @@
 namespace past.claude
 
 /// Record types that say nothing new. Many of them repeat the text of a message, a command or an output.
-const SILENT: [str; 38] = [
+const SILENT: [str; 37] = [
     "agent-color", "agent-name", "agent-setting", "ai-title", "api-request", "api-request-blob", "api-request-route",
     "api-request-shape", "atis-latch", "attribution-snapshot", "bridge-session", "call-started",
-    "content-replacement", "cost-state", "custom-title", "data-flow-incomplete", "data-flow-records", "derived-from",
+    "content-replacement", "cost-state", "data-flow-incomplete", "data-flow-records", "derived-from",
     "file-history-delta", "file-history-snapshot", "fork-context-ref", "last-prompt", "marble-origami-commit",
     "marble-origami-snapshot", "mode", "permission-mode", "pr-link", "progress", "queue-operation", "relocated",
     "session-owner", "speculation-accept", "summary", "system", "tag", "task-summary", "tools-used", "worktree-state",
 ]
+
+/// The type of a record with the title that someone gave the session.
+pub const TITLE: str = "custom-title"
+
+/// The title that T3 Code gives a copy of a long session which it shortens in the background.
+const COPY: str = "T3 Code (background compaction)"
 
 /// Parts of a message. A later version can have more of them.
 const BLOCKS: [str; 12] = [
@@ -30,6 +36,12 @@ struct Record {
     time: str = ""
     /// The app wrote this text, not the person.
     by_app: bool = false
+    /// Which program ran the app. It is `cli` in a terminal.
+    entrypoint: str = ""
+    /// How many of the texts are the message as it was sent. The app wrote the others.
+    own: u64 = 0
+    /// The session that this line was copied from, or empty.
+    origin: str = ""
 }
 
 fn record(line: std.json.Cursor, mut folder: str) -> Record fails { std.json.Bad } {
@@ -39,6 +51,9 @@ fn record(line: std.json.Cursor, mut folder: str) -> Record fails { std.json.Bad
         if f.key_eq("type") { r.kind = past.json.text(f.value)? }
         else if f.key_eq("timestamp") { r.time = past.json.text(f.value)? }
         else if f.key_eq("cwd") { if folder.is_empty() { folder = past.json.text(f.value)? } }
+        else if f.key_eq("entrypoint") { r.entrypoint = past.json.text(f.value)? }
+        else if f.key_eq("forkedFrom") { r.origin = past.json.text_in(f.value, "sessionId")? }
+        else if f.key_eq("commandTextBlocks") { r.own = (past.json.whole_in(f.value, "own")? ?? 0).to_u64() }
         else if f.key_eq("isMeta") || f.key_eq("isCompactSummary") {
             if f.value.kind()? == .Bool && f.value.as_bool()? { r.by_app = true }
         } else if f.key_eq("origin") {
@@ -58,6 +73,8 @@ pub fn copied_from(line: [u8]) -> str fails { std.json.Bad } {
 pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.Log) fails { std.json.Bad } {
     let top = std.json.Cursor.new(line)
     let r = record(top, mut log.folder)?
+    if r.kind != "assistant" || log.thought.line + 1 != number { log.thought.id = "" }
+    log.thought.line = number
     if r.kind == "assistant" {
         let .Some(message) = past.json.field(top, "message")? else { return }
         let .Some(content) = past.json.field(message, "content")? else { return }
@@ -65,13 +82,17 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
             if want.said() { said(.Agent, content.as_str()?, number, r.time, mut log) }
             return
         }
-        past.json.each(content) { block => from_agent(block, number, r.time, want, mut log)? }?
+        past.json.each(content) { block => from_agent(block, message, number, r.time, want, mut log)? }?
     } else if r.kind == "user" {
         let .Some(message) = past.json.field(top, "message")? else { return }
         let .Some(content) = past.json.field(message, "content")? else { return }
         let text = past.json.message(content)?
         by_hand(text, number, r.time, want, mut log)
-        if want.said() && !r.by_app { said(if log.subagent { .LeadAgent } else { .You }, typed(text), number, r.time, mut log) }
+        if want.said() && r.own > 0 {
+            // A command that isn't at the start of a message has a line of its own above this one, without the words before it.
+            if log.pointers.any({ p => p.line + 1 == number }) { let _ = try log.pointers.pop() }
+            r.heard(first_texts(content, r.own)?, number, log.subagent, mut log)
+        } else if want.said() && !r.by_app { r.heard(typed(text), number, log.subagent, mut log) }
         let result = past.json.field(top, "toolUseResult")?
         past.json.each(content) { block =>
             if sort_of(block, "user", mut log)? == "tool_result" { ended(block, result, number, r.time, want, mut log)? }
@@ -86,11 +107,51 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
             if !who.is_empty() && who != "human" { return }
         }
         if past.json.field(a, "prompt")? is .Some(prompt) {
-            said(.You, typed(past.json.message(prompt)?), number, r.time, mut log)
+            r.heard(typed(past.json.message(prompt)?), number, false, mut log)
         }
+    } else if r.kind == TITLE {
+        // The app writes the same title again below.
+        if past.json.text_in(top, "customTitle")? != COPY { log.copy = .No } else if log.copy is .No { log.copy = .Made }
     } else if !r.kind.is_empty() && !past.entry.is_among(r.kind, SILENT) {
         log.strange.push(r.kind.clone())
     }
+}
+
+/// Adds a message to the agent. T3 Code can have put words around one, or written it itself, unless the person typed it in
+/// a terminal.
+fn Record.heard(r: Record, text: str, number: u64, to_subagent: bool, mut log: past.entry.Log) {
+    if r.entrypoint != "cli" {
+        // The copy can be in another thread than the session that has the message, or in none.
+        let asks = log.asks
+        log.asks = asks || !r.origin.is_empty()
+        log.origin = r.origin.clone()
+        past.t3.add(text, to_subagent, number, r.time, mut log)
+        log.asks = asks
+        log.origin = ""
+        return
+    }
+    let role: past.entry.Role = if to_subagent { .LeadAgent } else { .You }
+    if text.starts_with("/") { log.point(number, r.time, "", text, .Some(role)) } else { said(role, text.clone(), number, r.time, mut log) }
+}
+
+/// The first `count` texts of a message, one below the other.
+fn first_texts(content: std.json.Cursor, count: u64) -> str fails { std.json.Bad } {
+    let out = ""
+    let left = count
+    past.json.each(content) { part =>
+        if left > 0 && past.json.text_in(part, "type")? == "text" {
+            left -= 1
+            past.text.Seam.Line.add(mut out, past.json.text_in(part, "text")?)
+        }
+    }?
+    out
+}
+
+/// Which message has thinking last in `line`, for the line after it.
+pub fn thought(line: [u8], number: u64) -> past.entry.Thought {
+    let log = past.entry.Log.new(false)
+    let _ = try read(line, number, .Said, mut log)
+    log.thought
 }
 
 /// What the person typed, or empty when the app wrote the text. The app keeps `/review the pool` as tags.
@@ -141,9 +202,20 @@ fn said(role: past.entry.Role, move text: str, number: u64, time: str, mut log: 
     log.found.push(past.entry.Entry { line: number, time: time.clone(), what: .Said { role, text } })
 }
 
-/// One part of an agent's message: a text, or a tool that it called.
-fn from_agent(block: std.json.Cursor, number: u64, time: str, want: past.entry.Want, mut log: past.entry.Log) fails { std.json.Bad } {
+/// One part of an agent's `message`: a text, or a tool that it called.
+fn from_agent(
+    block: std.json.Cursor, message: std.json.Cursor, number: u64, time: str, want: past.entry.Want, mut log: past.entry.Log,
+) fails { std.json.Bad } {
     let kind = sort_of(block, "assistant", mut log)?
+    let before = std.mem.replace(mut log.thought.id, "")
+    if kind == "thinking" {
+        log.thought.id = past.json.text_in(message, "id")?
+        // Newer models write as a second block of thinking what they tell the person before they use a tool.
+        if want.said() && !before.is_empty() && before == log.thought.id && past.json.text_in(message, "model")?.starts_with("claude") {
+            said(.Agent, past.json.text_in(block, "thinking")?, number, time, mut log)
+        }
+        return
+    }
     if kind == "text" {
         if want.said() { said(.Agent, past.json.text_in(block, "text")?, number, time, mut log) }
         return
@@ -173,7 +245,7 @@ fn from_agent(block: std.json.Cursor, number: u64, time: str, want: past.entry.W
 }
 
 /// A question with its options, as the person saw it.
-fn asked(question: std.json.Cursor) -> str fails { std.json.Bad } {
+pub fn asked(question: std.json.Cursor) -> str fails { std.json.Bad } {
     let out = past.json.text_in(question, "question")?
     if past.json.field(question, "options")? is .Some(options) {
         past.json.each(options) { o =>

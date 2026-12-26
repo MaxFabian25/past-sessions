@@ -13,6 +13,8 @@ const Answer = Schema.fromJsonString(
     app: Schema.String,
     session: Schema.String,
     parent: Schema.optional(Schema.String),
+    thread: Schema.optional(Schema.String),
+    link: Schema.optional(Schema.String),
     line: Schema.Finite,
     project: Schema.optional(Schema.String),
     title: Schema.optional(Schema.String),
@@ -36,9 +38,11 @@ export function run(
   home: string,
   args: ReadonlyArray<string>,
   env: Readonly<Record<string, string>> = {},
+  timeout?: number,
 ) {
   const { exitCode, stdout, stderr } = Bun.spawnSync([PROGRAM, ...args], {
     env: { HOME: home, TZ: "Europe/Copenhagen", PWD: "/", ...env },
+    ...(timeout === undefined ? {} : { timeout }),
   });
   return { exitCode, stdout: stdout.toString(), stderr: stderr.toString() };
 }
@@ -55,6 +59,7 @@ export function typedOf(q: Question): Array<string> {
     command,
     ...(q.failed === true ? ["--failed"] : []),
     ...(q.output === true ? ["--output"] : []),
+    ...(q.app === undefined ? [] : ["--app", q.app]),
     ...(q.project === undefined ? [] : ["--project", q.project]),
     ...(q.since === undefined ? [] : ["--since", q.since.slice(0, 10)]),
     "--",
@@ -67,31 +72,33 @@ export function argumentsOf(q: Question): Array<string> {
   return [command, "--json", "--limit", "1000", ...rest];
 }
 
-/** The matches in the program's answer, each as the same line that `keyOf` makes. */
-export function keysOf(stdout: string): Array<string> {
-  return stdout
+/** The lines of the program's answer. */
+export const answersIn = (stdout: string) =>
+  stdout
     .split("\n")
     .slice(0, -1)
-    .map((line) => {
-      const {
-        cut,
-        time = "",
-        text,
-        command,
-        ...rest
-      } = Schema.decodeSync(Answer, {
-        onExcessProperty: "error",
-      })(line);
-      return keyOf({
-        ...rest,
-        time,
-        ...(text === undefined ? {} : { text: cut === true ? LONG : text }),
-        ...(command === undefined
-          ? {}
-          : { command: cut === true ? LONG : command }),
-      });
+    .map((line) =>
+      Schema.decodeSync(Answer, { onExcessProperty: "error" })(line),
+    );
+
+/** The matches in the program's answer, each with the same line that `keyOf` makes. */
+export function foundIn(stdout: string) {
+  return answersIn(stdout).map(({ cut, time = "", text, command, ...rest }) => {
+    const key = keyOf({
+      ...rest,
+      time,
+      ...(text === undefined ? {} : { text: cut === true ? LONG : text }),
+      ...(command === undefined
+        ? {}
+        : { command: cut === true ? LONG : command }),
     });
+    const { session, parent = "", thread = "", log } = rest;
+    return { key, time, session, parent, thread, log };
+  });
 }
+
+export const keysOf = (stdout: string): Array<string> =>
+  foundIn(stdout).map(({ key }) => key);
 
 /** A text that counts as long. */
 const LONG = "x".repeat(8001);

@@ -49,6 +49,10 @@ describe("the answers are those of a simple reader", () => {
     { ran: [], failed: true },
     { ran: [], since: "2026-11-25T00:00:00.000Z" },
     { touched: "pool.ts", since: "2026-11-25T00:00:00.000Z", project: "SRC" },
+    ...["t3", "claude", "cursor"].flatMap((app) => [
+      { said: ["pool"], app },
+      { ran: [], app },
+    ]),
   ];
   test.each([1, 2, 3, 4, 5, 6, 7, 8])(
     "random logs %i",
@@ -559,6 +563,37 @@ describe("logs that aren't whole", () => {
     },
     60_000,
   );
+
+  test("what Claude says as a second thought, also where a piece ends", () => {
+    const thinks = (id: number, thinking: string) =>
+      JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-12-01T10:00:00.000Z",
+        message: {
+          id: `msg_${String(id)}`,
+          model: "claude-opus-5-6",
+          content: [{ type: "thinking", thinking }],
+        },
+      });
+    const count = 4000;
+    const text = Array.from({ length: count }, (_, i) =>
+      [
+        thinks(i, `A pool ${"x".repeat(i % 97)}`),
+        thinks(i, `Now the pool ${"y".repeat(i % 89)}`),
+      ].join("\n"),
+    ).join("\n");
+    const home = homeWith([log(`${typed("Go")}\n${text}\n`)]);
+    for (const [word, found] of [
+      ["pool", count],
+      ["now", count],
+      ["a pool", 0],
+    ] as const)
+      expect(last(run(home, ["said", word]).stdout) ?? "").toMatch(
+        found === 0
+          ? /^No match in 1 session/
+          : new RegExp(`^${String(found)} matches in 1 of 1`),
+      );
+  });
 
   test("a log that grows while it is read", async () => {
     const home = homeWith([log(`${typed("pool")}\n`.repeat(20_000))]);
@@ -1485,7 +1520,9 @@ describe("Antigravity", () => {
         ["said", "pool"],
       );
       expect(stdout).toContain("  you  The pool\n");
-      expect(stdout).toContain("Antigravity · Pool\n");
+      expect(stdout).toContain(
+        `Antigravity${place === "t3" ? " in T3 Code" : ""} · Pool\n`,
+      );
       return /open again: (.*)\n/.exec(stdout)?.[1];
     };
     expect(opened("cli")).toBe(
@@ -1722,7 +1759,7 @@ describe("Antigravity", () => {
     const { exitCode, stdout, stderr } = run(home, ["said", "pool"]);
     expect([exitCode, last(stdout), stderr]).toEqual([
       0,
-      "1 match in 1 of 2 sessions.",
+      "1 match in 1 of 1 session.",
       "",
     ]);
   });

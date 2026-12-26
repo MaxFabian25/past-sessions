@@ -21,6 +21,21 @@ pub struct File {
     pub title: str = ""
     pub origin: str = ""
     pub since: i64 = 0
+    /// The thread of T3 Code that this session belongs to, the one whose agent started that thread, and whether an agent
+    /// did. Its title is in `title`.
+    pub thread: str = ""
+    pub lead: str = ""
+    pub delegated: bool = false
+    /// T3 Code: the app that ran in this thread, as T3 Code names it.
+    pub agent: str = ""
+    /// T3 Code: the runs and the sessions of this thread, and whether each has a log. An empty name stands for the messages
+    /// that were taken over from elsewhere. Empty when nothing of the thread has a log.
+    pub logged: Map<str, bool> = Map.new()
+    /// T3 Code: the runs that no log has, when all else of the thread is in one. Nothing else of the thread counts then.
+    pub runs: Vec<str> = []
+    /// The database of T3 Code, or empty without it. A log of Codex can point to a message that only this has, and only this
+    /// tells who sent some of the others.
+    pub messages: str = ""
     /// OpenCode: someone deleted the session in version 2, and version 1 went on with it.
     pub deleted: bool = false
     /// When it last changed, in nanoseconds since 1970.
@@ -34,6 +49,8 @@ pub struct Trouble {
     pub why: str
 }
 
+pub fn Trouble.told(t: Trouble) -> str { "can't read ${t.path}: ${t.why}" }
+
 pub struct Found {
     pub files: Vec<File>
     pub troubles: Vec<Trouble>
@@ -41,6 +58,12 @@ pub struct Found {
     pub roots: Vec<str>
     /// Codex: the names of sessions, by ID.
     pub names: Map<str, str>
+    /// How the address of each thread of T3 Code starts, or empty.
+    pub address: str = ""
+    /// T3 Code: the thread of each session that an app ran for it, by the ID that the app gave the session.
+    pub threads: Map<str, str>
+    /// The database that was read last, as it was then. A search can start from that.
+    pub database: past.sqlite.Database
 }
 
 fn home_of(variable: str, folder: str) -> str needs { std.sys.Env } {
@@ -73,7 +96,7 @@ pub fn all() -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let gemini = home_of("GEMINI_HOME", ".gemini")
     if gemini.starts_with("$accounts/") { gemini = in_home(".gemini") }
     let opencode = std.path.join(home_of("XDG_DATA_HOME", ".local/share"), "opencode")
-    let found = Found { files: [], troubles: [], roots: [claude.clone(), codex.clone(), gemini.clone(), opencode.clone(), t3], names: Map.new() }
+    let found = Found { files: [], troubles: [], roots: [claude.clone(), codex.clone(), gemini.clone(), opencode.clone(), t3.clone()], names: Map.new(), threads: Map.new(), database: past.sqlite.Database.new() }
     let projects = std.path.join(claude, "projects")
     for project in names_in(projects, mut found.troubles) {
         let folder = std.path.join(projects, project)
@@ -95,7 +118,7 @@ pub fn all() -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     }
     rollouts(std.path.join(codex, "archived_sessions"), true, mut found)
     found.names = codex_names(std.path.join(codex, "session_index.jsonl"))
-    let db = past.sqlite.Database.new()
+    let db = std.mem.replace(mut found.database, past.sqlite.Database.new())
     antigravity(gemini, false, mut db, mut found)
     for account in names_in(accounts, mut found.troubles) { antigravity(std.path.join(accounts, account), true, mut db, mut found) }
     let set = std.sys.Env.var("OPENCODE_DB") ?? ""
@@ -108,7 +131,217 @@ pub fn all() -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
         }
     }
     found.files.append_move(without_copies(move sessions))
+    threads(std.path.join(t3, "userdata"), mut db, mut found)
+    found.database = move db
     found
+}
+
+/// Titles that T3 Code gives a thread until it has one.
+const UNTITLED: [str; 2] = ["New thread", "Untitled thread"]
+
+/// Whether the app keeps this thread inside another one.
+fn past.threads.Thread.is_inner(t: past.threads.Thread) -> bool { t.native && t.sessions.is_empty() }
+
+/// Notes that `file` belongs to `t`. The log of a subagent keeps its own title.
+fn File.belong(mut file: File, t: past.threads.Thread) {
+    if !file.thread.is_empty() { return }
+    file.thread = t.id.clone()
+    file.lead = t.parent.clone()
+    file.delegated = t.delegated
+    if !t.is_inner() && !past.entry.is_among(t.title, UNTITLED) { file.title = t.title.clone() }
+}
+
+/// Adds the threads of T3 Code whose folder is `home`. T3 Code runs other apps, and most of them keep logs of their own.
+/// So a log gets the ID and the title of its thread, and a thread stands for itself only as far as no log has it.
+fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { std.sys.Fs, std.sys.Clock } {
+    let path = std.path.join(home, "statev2.sqlite")
+    if !is_there(path) { return }
+    found.address = address(home)
+    let logs: Map<str, Vec<u64>> = Map.new()
+    for k in 0..found.files.len() {
+        found.files[k].messages = path.clone()
+        let id = found.files[k].session()
+        let same = logs.lookup(id) ?? []
+        same.push(k)
+        logs.insert(id, same)
+    }
+    let all = try { past.threads.all(path, logs, mut db)? } catch { problem => {
+        found.troubles.push(Trouble { path, why: problem.message() })
+        return
+    } }
+    let place: Map<str, u64> = Map.new()
+    for k in 0..all.len() { place.insert(all[k].id.clone(), k) }
+    for t in all { for s in t.sessions { for k in logs.lookup(s.id) ?? [] { found.files[k].belong(t) } } }
+    for t in all { for id in t.older { for k in logs.lookup(id) ?? [] { found.files[k].belong(t) } } }
+    // A subagent of an app has a thread without a session. The thread above it that has one says where its log would be.
+    let above: Vec<u64> = []
+    let children: Vec<str> = []
+    for k in 0..all.len() {
+        let top = k
+        for _ in 0..16 {
+            if !all[top].is_inner() { break }
+            top = place.lookup(all[top].parent) ?? break
+        }
+        above.push(top)
+        // To ask for each of them would take long. The app of the thread above says enough about most.
+        if all[k].is_inner() && (top == k || !all[top].has_one_app()) { children.push(all[k].id.clone()) }
+    }
+    let (made, bad_children): (Map<str, past.threads.Session>, Vec<str>) = if children.is_empty() { (Map.new(), []) } else {
+        try { past.threads.subagents(path, children, mut db)? } catch { problem => {
+            found.troubles.push(Trouble { path: path.clone(), why: problem.message() })
+            (Map.new(), [])
+        } }
+    }
+    // Claude Code has a log for each of its subagents. The thread of the session above can have forgotten that session.
+    let agents: Vec<str> = []
+    for file in found.files { if file.app is .Claude && !file.parent.is_empty() && file.id.starts_with(AGENT) { agents.push(file.id[AGENT.len()..].clone()) } }
+    let (made_for, bad_agents): (Map<str, str>, Vec<str>) = if agents.is_empty() { (Map.new(), []) } else {
+        try { past.threads.made_for(path, agents, mut db)? } catch { problem => {
+            found.troubles.push(Trouble { path: path.clone(), why: problem.message() })
+            (Map.new(), [])
+        } }
+    }
+    // Messages that T3 Code took over from elsewhere are in a log only when they came from there.
+    let imported: Vec<str> = []
+    for t in all { if t.imported && t.has_log(logs) { imported.push(t.id.clone()) } }
+    let (first, bad_imports): (Map<str, str>, Vec<str>) = if imported.is_empty() { (Map.new(), []) } else {
+        try { past.threads.first_entries(path, imported, mut db)? } catch { problem => {
+            found.troubles.push(Trouble { path: path.clone(), why: problem.message() })
+            (Map.new(), [])
+        } }
+    }
+    let damaged: Vec<str> = []
+    for t in all { if t.damaged || bad_children.contains(t.id) || bad_imports.contains(t.id) { damaged.push("thread ${t.id}") } }
+    for id in bad_agents { damaged.push("the thread of $AGENT$id") }
+    found.name_damaged(path, damaged)
+    for k in 0..all.len() {
+        let t = all[k]
+        let top = above[k]
+        let agent = last_app(all[top], logs)
+        let open = t.open_runs(logs)
+        // Without its first entry, the thread is read, so that nothing is lost.
+        let one = first.lookup(t.id) ?? "?"
+        let older: Option<bool> = if !t.imported || one.is_empty() { .None } else { .Some(one.starts_with(past.threads.FROM_APP) && logs.contains(t.source())) }
+        let is_whole = !(older is .Some(false)) && t.is_whole(logs)
+        if made.lookup(t.id) is .Some(s) { agent = s.app.clone() }
+        if t.is_inner() && agent == CLAUDE {
+            let some: Vec<u64> = match made_for.lookup(t.id) { .Some(id) => logs.lookup("$AGENT$id") ?? [], .None => [] }
+            for i in some { found.files[i].belong(t) }
+            if !some.is_empty() { continue }
+        // The others don't say which log a subagent has, so it counts as one that is there when those above it are.
+        } else if (if top == k { is_whole } else { all[top].is_whole(logs) }) && open.is_empty() { continue }
+        let changed = (try std.time.parse_rfc3339(t.changed)).ok() ?? std.time.Timestamp { ns: 0 }
+        found.files.push(File {
+            app: .T3, id: t.id.clone(), parent: "", path: path.clone(), folder: t.folder.clone(), thread: t.id.clone(), lead: t.parent.clone()
+            title: if past.entry.is_among(t.title, UNTITLED) { "" } else { t.title.clone() }, delegated: t.delegated, agent, logged: t.logged(logs, older), runs: if is_whole { open } else { [] }, messages: path.clone(), modified: changed.ns
+        })
+    }
+    // The logs of other subagents belong to the thread of the session above them. Its own log can be gone.
+    let threads: Map<str, str> = Map.new()
+    for t in all { for s in t.sessions { if threads.lookup(s.id) is .None { threads.insert(s.id.clone(), t.id.clone()) } } }
+    for t in all { for id in t.older { if threads.lookup(id) is .None { threads.insert(id.clone(), t.id.clone()) } } }
+    for k in 0..found.files.len() {
+        if !found.files[k].thread.is_empty() { continue }
+        let up = found.files[k].parent.clone()
+        for _ in 0..16 {
+            if up.is_empty() { break }
+            if threads.lookup(up) is .Some(id) {
+                found.files[k].thread = id
+                break
+            }
+            let some = logs.lookup(up) ?? break
+            up = found.files[some[0]].parent.clone()
+        }
+    }
+    found.threads = threads
+}
+
+/// How many of them are named when a database is damaged for many threads.
+const MOST_NAMED: u64 = 3
+
+/// Notes for which threads the database at `path` is damaged. Those are searched as far as they can be read, and all the
+/// others as ever.
+fn Found.name_damaged(mut found: Found, path: str, which: Vec<str>) {
+    let why = past.reader.Problem.BadDatabase.message()
+    let named = std.num.min(which.len(), MOST_NAMED)
+    for k in 0..named { found.troubles.push(Trouble { path: "${which[k]} in $path", why: why.clone() }) }
+    if which.len() > named { found.troubles.push(Trouble { path: "${past.out.counted(which.len() - named, "more thread", "more threads")} in $path", why }) }
+}
+
+/// What T3 Code calls Claude Code.
+const CLAUDE: str = "claudeAgent"
+
+/// How the name of a log starts that a subagent of Claude Code has.
+const AGENT: str = "agent-"
+
+/// Whether T3 Code names sessions of just one app for this thread.
+fn past.threads.Thread.has_one_app(t: past.threads.Thread) -> bool { !t.sessions.is_empty() && !t.sessions.any { s => s.app != t.sessions[0].app } }
+
+/// Whether each session of this thread has a log, as T3 Code names it now.
+fn past.threads.Thread.is_whole(t: past.threads.Thread, logs: Map<str, Vec<u64>>) -> bool {
+    !t.sessions.is_empty() && !t.sessions.any { s => !logs.contains(s.id) }
+}
+
+/// Whether something of this thread is in a log.
+fn past.threads.Thread.has_log(t: past.threads.Thread, logs: Map<str, Vec<u64>>) -> bool {
+    t.sessions.any { s => logs.contains(s.id) } || t.older.any { id => logs.contains(id) }
+}
+
+/// The runs that no log has, or a part of them, when a log has others.
+fn past.threads.Thread.open_runs(t: past.threads.Thread, logs: Map<str, Vec<u64>>) -> Vec<str> {
+    let out: Vec<str> = []
+    if !t.has_log(logs) { return out }
+    t.runs.for_each { run, r => if !r.has_log || r.parts.any({ p => !p.1 }) { out.push(run.clone()) } }
+    out
+}
+
+/// The runs and the sessions of this thread, and whether each has a log. `older` says it for the messages from elsewhere.
+/// Empty when none has.
+fn past.threads.Thread.logged(t: past.threads.Thread, logs: Map<str, Vec<u64>>, older: Option<bool>) -> Map<str, bool> {
+    if !t.has_log(logs) { return Map.new() }
+    let out: Map<str, bool> = Map.new()
+    t.runs.for_each { run, r =>
+        out.insert(run.clone(), r.has_log)
+        if r.parts.len() > 1 { for (k, has) in r.parts { out.insert(past.threads.in_part(run, t.sessions[k].part), has) } }
+    }
+    if older is .Some(has) { out.insert("", has) }
+    for s in t.sessions { out.insert(s.part.clone(), logs.contains(s.id)) }
+    out
+}
+
+/// The app of the last session of `t` that has no log, or of the last one when all have one.
+fn last_app(t: past.threads.Thread, logs: Map<str, Vec<u64>>) -> str {
+    let out = if t.sessions.is_empty() { "" } else { t.sessions[t.sessions.len() - 1].app.clone() }
+    for s in t.sessions { if !logs.contains(s.id) { out = s.app.clone() } }
+    out
+}
+
+/// How the address of each thread starts that this T3 Code has. It opens the thread in the app or in the browser.
+fn address(home: str) -> str needs { std.sys.Fs } {
+    let id = (try read_start(std.path.join(home, "environment-id"), 256)).ok() ?? ""
+    if id.trim_view().is_empty() { "" } else { "https://app.t3.codes/threads/${in_address(id.trim())}/" }
+}
+
+/// `id` as a part of an address, written as T3 Code does.
+fn in_address(id: str) -> str {
+    let bytes: [u8] = id
+    let out = std.bytes.Bytes.new()
+    for b in bytes {
+        if std.text.is_ascii_alnum(b) || b == '-' || b == '_' { out.push_byte(b) }
+        else {
+            out.push_byte('%')
+            out.push_byte(HEX[(b >> 4).to_u64()])
+            out.push_byte(HEX[(b & 15).to_u64()])
+        }
+    }
+    (try out.to_str()).ok() ?? ""
+}
+
+const HEX: [u8; 16] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F']
+
+/// The address that opens the thread of `file`, or empty.
+pub fn Found.link(found: Found, file: File) -> str {
+    if found.address.is_empty() || file.thread.is_empty() { "" } else { "${found.address}${in_address(file.thread)}" }
 }
 
 /// Whether there is a database at `path`. Most people don't have all of the apps.
@@ -237,6 +470,8 @@ fn add(move file: File, mut found: Found) needs { std.sys.Fs } {
     try {
         let about = look_at(mut file)?
         if !(about.kind is .File) { return }
+        // An empty log has nothing of its session, and T3 Code can have all of it. No packed log is empty.
+        if about.len == 0 && !file.compressed { return }
         file.modified = about.modified.ns
         file.size = about.len
         found.files.push(file)
@@ -273,11 +508,38 @@ pub fn File.session(file: File) -> str {
     match (try file.id.find("_")).ok() { .Some(at) => file.id[0..at].clone(), .None => file.id.clone() }
 }
 
-/// Reads `file` as `past.reader.read` does. When it isn't there, Codex may just have packed or unpacked it.
+/// What a search counts as one session: all logs of a thread of T3 Code, and otherwise the log.
+pub fn File.whole(file: File) -> str { if file.thread.is_empty() { file.session() } else { file.thread.clone() } }
+
+/// Whether T3 Code's database can tell more about the messages in this log.
+pub fn File.asks(file: File) -> bool { !(file.app is .T3) && !file.thread.is_empty() && !file.messages.is_empty() }
+
+/// Whether the ID of its thread stands for this log. The log of a subagent can belong to the thread of the whole session.
+pub fn File.names_thread(file: File) -> bool { file.parent.is_empty() || !file.lead.is_empty() }
+
+/// The app that did the work, by the name that `--app` and `--json` have for it.
+pub fn File.app_id(file: File) -> str {
+    match file.app {
+        .Claude => "claude",
+        .Codex => "codex",
+        .Antigravity => "antigravity",
+        .OpenCode => "opencode",
+        .T3 => if file.agent == CLAUDE { "claude" } else if file.agent.is_empty() { "t3" } else { file.agent.clone() },
+    }
+}
+
+/// Whether `--app wanted` keeps this session. `wanted` is in lower case.
+pub fn File.is_of(file: File, wanted: str) -> bool {
+    wanted.is_empty() || std.text.lower(file.app_id()) == wanted || (wanted == "t3" && (file.in_t3 || !file.thread.is_empty()))
+}
+
+/// Reads `file` as `past.reader.read` does. When it isn't there, Codex may just have packed or unpacked it. Only a thread of
+/// T3 Code is looked through with `sift` before that.
 pub fn File.read(
-    file: File, mut room: past.reader.Room, each: ([u8], u64) -> bool from { each },
+    file: File, sift: past.threads.Sift, mut room: past.reader.Room, each: ([u8], u64) -> bool from { each },
 ) -> Vec<u64> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
     if file.app is .OpenCode { return past.database.read(file, mut room, each)? }
+    if file.app is .T3 { return past.threads.read(file, sift, mut room, each)? }
     try { return past.reader.read(file.path, file.compressed, mut room, each)? } catch { problem => {
         if !(file.app is .Codex && problem.is_gone()) { fail problem }
     } }
@@ -294,12 +556,18 @@ pub enum Note {
     NoFolder
     /// A type of record, or of a part of one, that this program doesn't know.
     Strange { kind: str }
+    /// The line only points to a message that T3 Code keeps, and it isn't there.
+    Elsewhere
+    /// T3 Code's database can't say who wrote some of the messages.
+    Unsure { why: str }
     /// OpenCode threw away what this many commands had printed.
     Cleared { commands: u64 }
 }
 
 /// The log in words. A database has many sessions, so its path isn't enough.
-pub fn File.told(file: File) -> str { if file.app is .OpenCode { "session ${file.id} in ${file.path}" } else { file.path.clone() } }
+pub fn File.told(file: File) -> str {
+    match file.app { .OpenCode => "session ${file.id} in ${file.path}", .T3 => "thread ${file.id} in ${file.path}", _ => file.path.clone() }
+}
 
 /// `note` in words, about `line` of the log at `path`.
 pub fn Note.told(note: Note, path: str, line: u64) -> str {
@@ -309,13 +577,22 @@ pub fn Note.told(note: Note, path: str, line: u64) -> str {
         .Broken => "line $line of $path may have your text, but it isn't whole, so it was left out",
         .NoFolder => "can't tell the folder of $path, because its first line isn't whole",
         .Strange { kind } => "line $line of $path may have your text, in a form that past doesn't know: '$kind'",
+        .Elsewhere => "line $line of $path only points to a message of T3 Code that past can't find, and that may have your text",
+        .Unsure { why } => "can't tell who wrote some messages in $path, because T3 Code's database can't be read: $why",
         .Cleared { commands } => "OpenCode has cleared what ${past.out.counted(commands, "command", "commands")} in $path had printed",
     }
 }
 
 /// How much of an ID the results show at least. Codex starts its IDs with the time, so the first ones are alike.
 fn least_shown(file: File) -> u64 {
-    match file.app { .Codex => 13, .Claude if !file.parent.is_empty() => 14, .OpenCode => 12, _ => 8 }
+    match file.app {
+        .Codex => 13,
+        .Claude if !file.parent.is_empty() => 14,
+        .OpenCode => 12,
+        // The first words are the same in many IDs, such as `thread:delegated-task:`.
+        .T3 => match (try file.id.rfind(":")).ok() { .Some(at) => at + 9, .None => 8 },
+        _ => 8,
+    }
 }
 
 /// The shortest start of each file's ID that no other file's ID has, in the order of `files`.
@@ -370,14 +647,14 @@ const NEAR: u64 = 256 * 1024
 const TITLE: u64 = 70
 
 pub fn about(file: File, names: Map<str, str>, mut room: past.reader.Room) -> About needs { std.sys.Fs, std.sys.Clock } {
-    let out = About { folder: file.folder.clone(), title: past.text.clean(file.title, true), parent: file.parent.clone(), subagent: !file.parent.is_empty(), troubles: [] }
-    if !out.title.is_empty() { return out }
+    let out = About { folder: file.folder.clone(), title: past.text.clean(file.title, true), parent: file.parent.clone(), subagent: !file.parent.is_empty() || file.delegated, troubles: [] }
+    if !out.title.is_empty() && !file.app.names_folder() { return out }
     let log = past.entry.Log.new(out.subagent)
     if !file.app.names_folder() { log.parent = file.parent.clone() }
     let first = ""
     let title = Title {}
     let seen: u64 = 0
-    let read = try file.read(mut room) { bytes, line =>
+    let read = try file.read(past.threads.Sift { want: .Said, in_order: true }, mut room) { bytes, line =>
         let at: u64 = 0
         let number = line
         while at < bytes.len() {
@@ -387,7 +664,7 @@ pub fn about(file: File, names: Map<str, str>, mut room: past.reader.Room) -> Ab
                 match (try past.codex.session(row)) {
                     .Ok(.Some(s)) => {
                         out.parent = s.parent.clone()
-                        out.subagent = s.subagent
+                        out.subagent = s.subagent || file.delegated
                     }
                     .Ok(.None) => (),
                     // Without an end, the app is still writing the line.
@@ -409,6 +686,8 @@ pub fn about(file: File, names: Map<str, str>, mut room: past.reader.Room) -> Ab
         .Ok(long) => if out.folder.is_empty() { for line in long { out.troubles.push(Note.TooLong.told(file.told(), line)) } },
         .Err(problem) => out.troubles.push(Note.Unreadable(problem.message()).told(file.told(), 0)),
     }
+    // T3 Code's title for the thread stands above any that the app gave.
+    if !file.title.is_empty() { return out }
     if file.app is .Claude && file.size > NEAR { title_at_end(file, mut title) }
     if file.app is .Codex { title.text = names.lookup(file.session()) ?? "" }
     if file.app is .Antigravity { title.text = noted_title(file) }

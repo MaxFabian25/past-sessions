@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { run } from "./compare.ts";
 import { writeFiles } from "./example.ts";
-import { filesOf } from "./made-up-databases.ts";
+import { filesOf } from "./files.ts";
 import type { Kept } from "./made-up-databases.ts";
 import type { LogFile, Step, Story } from "./made-up-logs.ts";
 import { OPENCODE } from "./oracle.ts";
@@ -39,7 +39,16 @@ export const shown = (home: string, ...args: ReadonlyArray<string>) =>
           ? Object.entries(value)
           : [],
       );
-      for (const name of ["app", "session", "line", "time", "log", "open"])
+      for (const name of [
+        "app",
+        "session",
+        "thread",
+        "line",
+        "time",
+        "log",
+        "open",
+        "link",
+      ])
         fields.delete(name);
       return Object.fromEntries(fields);
     });
@@ -117,10 +126,123 @@ export function recorded({ tables, rows }: Recorded): LogFile {
             .map(() => "?")
             .join(",")})`,
         ).run(...Object.values(row));
+    // The recordings don't say when version 1 wrote a part. In an import, that is right after its message.
+    if (tables.some((sql) => /^CREATE TABLE [`"]?part\b/.test(sql)))
+      db.run(
+        "UPDATE part SET time_created = (SELECT time_updated FROM message WHERE id = message_id)",
+      );
   })();
   const bytes = db.serialize();
   db.close();
   return { path: `${OPENCODE}/opencode.db`, bytes };
+}
+
+/** Damages a database: the last row of a table gets another number, so that its indexes lead to no row. */
+export function misnumbered(file: string, table: string): void {
+  const { bytes, start } = lastPage(file, table);
+  const cells = bytes.readUInt16BE(start + 3);
+  let at = start + bytes.readUInt16BE(start + 8 + 2 * (cells - 1));
+  // The length of the row comes first, and each of its bytes but the last one is above 127.
+  while ((bytes[at] ?? 0) > 127) at += 1;
+  bytes.writeUInt8((bytes[at + 1] ?? 0) + 1, at + 1);
+  fs.writeFileSync(file, bytes);
+}
+
+/** Puts zeros into the last page of a table, as when a disk lost it. */
+export function emptied(file: string, table: string): void {
+  const { bytes, start, size } = lastPage(file, table);
+  bytes.fill(0, start, start + size);
+  fs.writeFileSync(file, bytes);
+}
+
+/** The file of a database, and where in it the last page of a table starts. */
+function lastPage(file: string, table: string) {
+  const db = new Database(file);
+  const numberIn = (sql: string, ...of: ReadonlyArray<string>) =>
+    Number(db.query(sql).values(...of)[0]?.[0]);
+  const size = numberIn("PRAGMA page_size");
+  let page = numberIn(
+    "SELECT rootpage FROM sqlite_schema WHERE name = ?",
+    table,
+  );
+  db.run("PRAGMA journal_mode = DELETE");
+  db.close();
+  const bytes = fs.readFileSync(file);
+  const start = () => (page - 1) * size;
+  // An inner page of a table has the number of the last page below it in its head.
+  while (bytes[start()] === 5) page = bytes.readUInt32BE(start() + 8);
+  return { bytes, start: start(), size };
+}
+
+/** How many bytes a value has in a row, by its type. */
+const lengthOf = (type: number) =>
+  type >= 12
+    ? Math.floor((type - 12) / 2)
+    : ([0, 1, 2, 3, 4, 6, 8, 8, 0, 0][type] ?? 0);
+
+/**
+ * Damages one entry of an index: of those whose first column is `key`, the one with the number `nth`. It leads to no row
+ * then, or it is `smaller` than the entries before it.
+ */
+export function misfiled(
+  file: string,
+  index: string,
+  key: string,
+  { nth, smaller = false }: { nth: number; smaller?: boolean },
+): void {
+  const db = new Database(file);
+  const [size = 0] = db.query("PRAGMA page_size").values().flat().map(Number);
+  const [root = 0] = db
+    .query("SELECT rootpage FROM sqlite_schema WHERE name = ?")
+    .values(index)
+    .flat()
+    .map(Number);
+  db.run("PRAGMA journal_mode = DELETE");
+  db.close();
+  const bytes = fs.readFileSync(file);
+  /** A number in as few bytes as possible, and the place after it. */
+  const numberAt = (from: number): readonly [number, number] => {
+    let value = 0;
+    for (let at = from; ; at++) {
+      const byte = bytes.readUInt8(at);
+      value = value * 128 + (byte % 128);
+      if (byte < 128) return [value, at + 1];
+    }
+  };
+  const entries: Array<{ first: number; row: number; length: number }> = [];
+  const look = (page: number) => {
+    const start = (page - 1) * size;
+    const isInner = bytes[start] === 2;
+    for (let k = 0; k < bytes.readUInt16BE(start + 3); k++) {
+      let at = start + bytes.readUInt16BE(start + (isInner ? 12 : 8) + 2 * k);
+      if (isInner) {
+        look(bytes.readUInt32BE(at));
+        at += 4;
+      }
+      const [, head] = numberAt(at);
+      const [length, types] = numberAt(head);
+      const first = head + length;
+      const lengths: Array<number> = [];
+      for (let next = types; next < first;) {
+        const [type, end] = numberAt(next);
+        lengths.push(lengthOf(type));
+        next = end;
+      }
+      if (bytes.toString("utf8", first, first + (lengths[0] ?? 0)) !== key)
+        continue;
+      // The number of the row comes last.
+      const last = lengths.pop() ?? 0;
+      const row = lengths.reduce((sum, n) => sum + n, first);
+      entries.push({ first, row, length: last });
+    }
+    if (isInner) look(bytes.readUInt32BE(start + 8));
+  };
+  look(root);
+  const entry = entries.at(nth);
+  if (entry === undefined || (!smaller && entry.length === 0))
+    throw new Error(`No entry of ${index} to damage`);
+  bytes.writeUInt8(smaller ? 33 : 127, smaller ? entry.first : entry.row);
+  fs.writeFileSync(file, bytes);
 }
 
 /** Makes home folders, which are gone after the last test of the file. */
