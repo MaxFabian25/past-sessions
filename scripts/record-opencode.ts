@@ -580,8 +580,8 @@ const COLUMNS = {
   session_part: "message_id, session_id, ordinal, data",
   session: "id, parent_id, directory, title, time_updated",
   message: "id, session_id, time_created, time_updated, data",
-  part: "id, message_id, session_id, data",
-  kv: "key, value, time_created, time_updated",
+  part: "id, message_id, data",
+  kv: "key, value, time_created",
 };
 
 /** The statements for those tables, and all of their rows. */
