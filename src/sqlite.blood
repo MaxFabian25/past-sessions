@@ -777,7 +777,7 @@ fn closing(part: str) -> u8 { match part.byte(0) { '"' => '"', '`' => '`', '[' =
 fn name_of(part: str) -> str {
     if part.is_empty() { return "" }
     let all = std.text.lower(part)
-    if (all.contains(" as (") || all.contains(" as(")) && !all.ends_with(" stored") { return "" }
+    if (all.contains(" as (") || all.contains(" as(")) && !(all.ends_with(" stored") || all.contains(") stored ")) { return "" }
     let bytes: [u8] = part
     let close = closing(part)
     if close != 0 {

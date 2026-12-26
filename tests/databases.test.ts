@@ -981,6 +981,19 @@ describe("OpenCode", () => {
     expect(stdout).not.toContain("\u001b");
   });
 
+  test.each([
+    ["New session - who pays", "New session - who pays"],
+    ["Child session - 2026 plans", "Child session - 2026 plans"],
+    ["New session - 2026-12-01T10:00:00.000Z", "The pool"],
+    ["Child session - 2026-12-01T10:00:00.000Z", "The pool"],
+    // What a copy of a session without a title is called.
+    ["New session - 2026-12-01T10:00:00.000Z (fork #1)", "The pool"],
+  ])("a title that the app made up isn't one: %s", (title, shown) => {
+    const home = homeOf(own([{ you: "The pool" }], { title }));
+    expect(run(home, ["sessions"]).stdout).toStartWith(
+      `web · OpenCode · ${shown}\n`,
+    );
+  });
   test("the first message is the title until the app has one", () => {
     const { title: _, ...untitled } = own([{ you: "The pool" }]);
     for (const written of ["first", "inside"] as const)
@@ -1644,7 +1657,7 @@ describe("the databases that apps write to", () => {
       const file = path.join(home, seed % 4 === 0 ? `${FILE}-wal` : FILE);
       const bytes = fs.readFileSync(file);
       for (let i = 0; i < 30; i++)
-        bytes[(Math.imul(seed * 31 + i, 0x9e3779b1) % bytes.length) >>> 0] =
+        bytes[(Math.imul(seed * 31 + i, 0x9e3779b1) >>> 0) % bytes.length] =
           (seed * 37 + i * 11) % 256;
       fs.writeFileSync(file, bytes);
       for (const args of [["said", "a"], ["sessions"], ["touched", "src/"]])

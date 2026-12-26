@@ -32,6 +32,8 @@ pub fn Place.is_file(p: Place, file: str, folder: str) -> bool {
     let full = past.text.lower(std.path.normalize(std.path.join(folder, file)))
     let folder_asked = p.path.ends_with("/")
     if p.whole { return if folder_asked { full.starts_with(p.path) } else { full == p.path } }
+    // Without the session's folder, a file that the log names from there on stays as it is.
+    if !full.starts_with("/") { full = "/$full" }
     let end = "/${p.path}"
     if folder_asked { full.contains(end) } else { full.ends_with(end) }
 }
@@ -44,7 +46,7 @@ fn Place.has_all_of(p: Place, folder: str) -> bool { p.path.ends_with("/") && p.
 pub fn Place.in_command(p: Place, command: str, folder: str) -> Option<u64> {
     let lower = past.text.lower(command)
     if named(lower, p.path, !p.whole) is .Some(at) { return .Some(past.text.before_lower(command, at)) }
-    if !p.whole { return .None }
+    if !p.whole || folder.is_empty() { return .None }
     // A command can name a file from the session's folder on.
     let root = past.text.lower(folder)
     if !root.ends_with("/") { root.push("/") }
@@ -161,6 +163,9 @@ pub fn Query.may_be_in(q: Query, line: [u8]) -> bool {
     true
 }
 
-pub fn Query.is_in_project(q: Query, folder: str) -> bool {
-    q.project.is_empty() || std.text.lower(folder).contains(std.text.lower(q.project))
+pub fn Query.is_in_project(q: Query, folder: str) -> bool { has_in_path(folder, q.project) }
+
+/// Whether the path `folder` has `project` in it. The small sigma has two forms.
+pub fn has_in_path(folder: str, project: str) -> bool {
+    std.text.lower(folder).replace("ς", "σ").contains(std.text.lower(project).replace("ς", "σ"))
 }

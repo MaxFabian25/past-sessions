@@ -1305,6 +1305,22 @@ describe("past show", () => {
     });
     expect(new Set(texts)).toEqual(new Set(["first", "second"]));
   });
+  test("a log by its path from the folder that the person is in", () => {
+    const home = homeOf(story([{ you: "pool" }]));
+    const folder = path.join(home, ".claude/projects");
+    const [name = ""] = fs.readdirSync(folder);
+    const whole = run(home, ["show", ID]).stdout;
+    for (const [here, typed] of [
+      [`${folder}/${name}`, `${ID}.jsonl`],
+      [`${folder}/${name}`, `./${ID}.jsonl:1`],
+      [folder, `./${name}/${ID}.jsonl`],
+      [`${folder}/${name}`, `../${name}/${ID}.jsonl`],
+    ] as const) {
+      const shown = run(home, ["show", typed], { PWD: here });
+      expect([typed, shown.exitCode, shown.stdout]).toEqual([typed, 0, whole]);
+    }
+    expect(run(home, ["show", `${ID}.jsonl`]).exitCode).toBe(1);
+  });
   test("a log without one readable line", () => {
     const { exitCode, stderr } = run(homeWith([log('{"a\n{"b\n')]), [
       "show",
@@ -1766,6 +1782,38 @@ describe("Antigravity", () => {
 });
 
 describe("the folder that a session started in", () => {
+  test("is named when it is the top one", () => {
+    const home = homeOf(story([{ you: "pool" }], { folder: "/" }));
+    expect(run(home, ["sessions"]).stdout).toStartWith(
+      "/ · Claude Code · Pool",
+    );
+  });
+  test("is found in the other case, with the letters that have two forms", () => {
+    const home = homeOf(
+      story([{ you: "pool" }, { edits: "/w/ΟΔΟΣ/ΛΟΓΟΣ.ts" }], {
+        folder: "/w/ΟΔΟΣ",
+      }),
+      story([{ you: "pool" }], { id: `${ID}0`, folder: "/w/İzmir" }),
+    );
+    const sessions = readAll(home);
+    for (const project of ["οδος", "οδοσ", "ΟΔΟΣ", "izmir", "İzmir"]) {
+      const q = { said: ["pool"], project };
+      expect({ project, ...compare(home, sessions, q) }).toEqual({
+        project,
+        matches: 1,
+        missing: [],
+        extra: [],
+      });
+      expect(run(home, ["sessions", "--project", project]).exitCode).toBe(0);
+    }
+    for (const touched of ["λογος.ts", "λογοσ.ts", "οδος/"])
+      expect({ touched, ...compare(home, sessions, { touched }) }).toEqual({
+        touched,
+        matches: 1,
+        missing: [],
+        extra: [],
+      });
+  });
   const at = (cwd: string, text: string) =>
     JSON.stringify({
       type: "user",

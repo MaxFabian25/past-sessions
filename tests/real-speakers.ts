@@ -163,7 +163,7 @@ const threadsIn = (db: Database): ReadonlyMap<string, string> =>
     ].flatMap(([table = "", field = ""]) =>
       db
         .query(
-          `SELECT thread_id, json_extract(payload_json, ?) session FROM ${TABLE}${table}`,
+          `SELECT thread_id, json_extract(payload_json, ?) session FROM ${TABLE}${table} WHERE session IS NOT NULL`,
         )
         .all(field)
         .map((row) => new Any(row))

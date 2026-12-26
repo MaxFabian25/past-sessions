@@ -164,7 +164,7 @@ const joined = (between: string, texts: ReadonlyArray<string>) =>
 
 /** What a tool says about a command that never ran. */
 const REFUSED =
-  /^(The user doesn't want to (proceed with this tool use|take this action right now)|PreToolUse:|Permission to use |Permission for this action|<tool_use_error>)/;
+  /^(The user doesn't want to (proceed with this tool use|take this action right now)|PreToolUse:|Permission to use |Permission for this (action|tool use was denied)|<tool_use_error>)/;
 /** What a tool says about a command that goes on. */
 const GOES_ON =
   /^(Command running in background with ID: |Command was manually backgrounded|Command did not complete within its |Monitor started \()/;
@@ -576,8 +576,13 @@ function claude(
         handOver(undefined);
         byHand = { row, command: tag("bash-input") };
       }
-      if (text.startsWith("<bash-") && /<bash-std(out|err)>/.test(text))
-        handOver(joined("\n", [tag("bash-stdout"), tag("bash-stderr")]));
+      const printed = text.replace(/^<bash-input>[^]*?<\/bash-input>/, "");
+      const inOutput = (name: string) =>
+        printed.split(`<${name}>`)[1]?.split(`</${name}>`)[0]?.trim() ?? "";
+      if (text.startsWith("<bash-") && /<bash-std(out|err)>/.test(printed))
+        handOver(
+          joined("\n", [inOutput("bash-stdout"), inOutput("bash-stderr")]),
+        );
       const person = isSubagent ? "lead agent" : "you";
       const whole = wholeIn(json);
       if (whole !== "") hear(row, person, whole);
@@ -2680,7 +2685,7 @@ export function readAll(home: string): Array<Session> {
 
 /**
  * Each letter in its small form. A letter from outside ASCII whose small form is in ASCII, such as the Kelvin sign, is a
- * letter of its own.
+ * letter of its own. The small sigma has two forms, which count as one.
  */
 const lower = (text: string) =>
   text
@@ -2688,12 +2693,17 @@ const lower = (text: string) =>
     .replaceAll(/[^\0-\x7f]/gu, (c) => {
       const small = c.toLowerCase();
       return /^[^\0-\x7f]$/u.test(small) ? small : c;
-    });
+    })
+    .replaceAll("ς", "σ");
 
-/** Without regard to case. The small sigma has two forms. */
-function has(text: string, word: string): boolean {
-  const fold = (s: string) => lower(s).replaceAll("ς", "σ");
-  return fold(text).includes(fold(word));
+/** Without regard to case. */
+const has = (text: string, word: string) => lower(text).includes(lower(word));
+
+/** The same for a folder, where `İ` and the Kelvin sign count as `i` and `k`, too. */
+function hasFolder(folder: string, word: string): boolean {
+  const plain = (s: string) =>
+    lower(s.replaceAll("İ", "i").replaceAll("\u212a", "k"));
+  return plain(folder).includes(plain(word));
 }
 
 const NAME = String.raw`A-Za-z0-9_\-\u0080-\u{10ffff}`;
@@ -2718,7 +2728,7 @@ function namedIn(command: string, file: string, folder: string): boolean {
   if (!file.startsWith("/")) return match(`(?<![${NAME}.])`, file);
   if (match(`(?<![${NAME}./])`, file)) return true;
   const root = lower(folder);
-  if (!file.startsWith(`${root}/`)) return false;
+  if (root === "" || !file.startsWith(`${root}/`)) return false;
   const rest = file.slice(root.length + 1);
   return (
     rest !== "" &&
@@ -2751,11 +2761,7 @@ export function answer(
         : (q.app ?? s.app).toLowerCase() !== s.app.toLowerCase()
     )
       continue;
-    if (
-      q.project !== undefined &&
-      !s.folder.toLowerCase().includes(q.project.toLowerCase())
-    )
-      continue;
+    if (q.project !== undefined && !hasFolder(s.folder, q.project)) continue;
     if (q.said !== undefined)
       for (const m of s.messages)
         if (m.time >= since && q.said.every((word) => has(m.text, word)))

@@ -253,7 +253,6 @@ fn sessions(which: Which) -> u8
     }
     order.sort_by { a, b => found.files[b].modified.cmp(found.files[a].modified) }
     let style = style(which.json)
-    let project = std.text.lower(which.project ?? "")
     let room = past.reader.Room.at(found.database)
     let shown: u64 = 0
     let out = past.out.Out.new()
@@ -261,7 +260,7 @@ fn sessions(which: Which) -> u8
     let more = for i in order {
         let card = past.print.card(found, i, mut room)
         for text in card.about.troubles { troubles.push(text.clone()) }
-        if card.about.subagent || !std.text.lower(card.about.folder).contains(project) { continue }
+        if card.about.subagent || !past.query.has_in_path(card.about.folder, which.project ?? "") { continue }
         if shown == which.limit { break true }
         shown += 1
         let file = found.files[i]
@@ -283,9 +282,10 @@ fn sessions(which: Which) -> u8
 @derive(Copy, Eq)
 enum Name { Path, Id, Thread, Start, ThreadStart }
 
-fn Name.fits(name: Name, file: past.logs.File, wanted: str) -> bool {
+/// `path` is `wanted` as a whole path.
+fn Name.fits(name: Name, file: past.logs.File, wanted: str, path: str) -> bool {
     match name {
-        .Path => file.path == wanted,
+        .Path => file.path == wanted || file.path == path,
         .Id => file.id == wanted,
         .Thread => file.names_thread() && file.thread == wanted,
         .Start => file.id.starts_with(wanted),
@@ -294,11 +294,12 @@ fn Name.fits(name: Name, file: past.logs.File, wanted: str) -> bool {
 }
 
 /// The logs that `wanted` stands for, and what of them it is.
-fn fitting(files: Vec<past.logs.File>, wanted: str) -> (Name, Vec<u64>) {
+fn fitting(files: Vec<past.logs.File>, wanted: str) -> (Name, Vec<u64>) needs { std.sys.Env } {
+    let path = std.path.normalize(std.path.join(std.sys.Env.var("PWD") ?? "/", wanted))
     let names: [Name; 5] = [.Path, .Id, .Thread, .Start, .ThreadStart]
     for name in names {
         let all: Vec<u64> = []
-        for i in 0..files.len() { if name.fits(files[i], wanted) { all.push(i) } }
+        for i in 0..files.len() { if name.fits(files[i], wanted, path) { all.push(i) } }
         if all.is_empty() { continue }
         // Two databases of OpenCode can have the same session, and then only its state can tell them apart.
         if all.len() > 1 && all.all({ i => files[i].app is .OpenCode && files[i].id == files[all[0]].id }) {

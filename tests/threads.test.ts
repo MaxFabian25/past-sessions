@@ -1888,6 +1888,16 @@ describe("the database", () => {
     );
   });
 
+  test("a session that never got an ID keeps the name of its app", () => {
+    // T3 Code notes that when the app failed before it gave one.
+    const home = homeOf(
+      inT3([{ you: "Fix the pool" }], { gone: true }, { id: "" }),
+    );
+    expect(
+      answersIn(run(home, ["said", "pool", "--json"]).stdout),
+    ).toMatchObject([{ app: "claude", session: THREAD, text: "Fix the pool" }]);
+  });
+
   test("an index that leads to no row is damage, and is named", () => {
     const home = homeOf(
       inT3([{ you: "the pool" }, { agent: "a pool" }], { gone: true }),

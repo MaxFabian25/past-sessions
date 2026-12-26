@@ -70,10 +70,7 @@ pub fn card(found: past.logs.Found, index: u64, mut room: past.reader.Room) -> C
     }
 }
 
-fn project_of(folder: str) -> str {
-    let bare = folder.trim_matches("/")
-    match (try bare.rfind("/")).ok() { .Some(at) => bare[at + 1..].clone(), .None => bare.clone() }
-}
+fn project_of(folder: str) -> str { (try std.path.file_name(folder)).ok() ?? folder.clone() }
 
 /// The app by its own name. Those without a log that `past` knows have the names that T3 Code shows.
 fn app_name(file: past.logs.File) -> str {

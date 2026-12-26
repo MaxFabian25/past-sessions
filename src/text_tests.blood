@@ -118,6 +118,20 @@ test "an excerpt keeps the match and says what it left out" {
     assert excerpt(one_word, 0).char_count() == EXCERPT + 1
     let wide = "æ".repeat(3000)
     assert excerpt(wide, 3000).char_count() <= EXCERPT + 2
+    // The space can be the first thing that was looked for.
+    assert excerpt("the connection pool", 14) == "the connection pool"
+    assert excerpt(" pool", 0) == "pool"
+    assert excerpt("a ", 1) == "a "
+    // A word that no excerpt can hold is cut, and not left out.
+    let address = "https://example.com/${"a1b2c3d4".repeat(25)}/end"
+    for at in [8u64, 16u64, 28u64] { assert excerpt("Look at $address please", at) == "Look at ${address[0..EXCERPT - 8]}…" }
+    // It can also be the second word that was looked for.
+    assert excerpt("n deploy ${"x".repeat(300)}", 2) == "n deploy ${"x".repeat(151)}…"
+    let far = "${"æ ".repeat(100)}$address"
+    assert excerpt(far, 300).contains("https://example.com/a1b2")
+    assert excerpt(far, 300).char_count() == EXCERPT + 2
+    let fits = "Look at ${address[0..EXCERPT - 8]}"
+    assert excerpt(fits, 8) == fits
 }
 
 test "the head of a text ends with a whole word, unless all of it fits" {
@@ -170,6 +184,8 @@ test "a place in the lower case leads back to the text" {
     }
     assert lower("\u{212A}Ⱥẞ") == "\u{212A}ⱥß"
     assert before_lower("Ⱥb", 99) == 3
+    // The small sigma has two forms, and its big one has one.
+    assert lower("ΛΌΓΟΣ") == lower("λόγος")
 }
 
 test "what stands between two marks" {

@@ -138,8 +138,9 @@ fn event(p: std.json.Cursor, number: u64, time: str, want: past.entry.Want, mut 
     } else if kind == "agent_message" {
         if want.said() { said(.Agent, past.json.text_in(p, "message")?, number, time, mut log) }
     } else if kind == "patch_apply_end" {
-        // This says more than the patch itself, which came before it.
-        let _ = log.end(past.json.text_in(p, "call_id")?)
+        // This says more than the patch itself, which came before it. A shell command that made the patch has the same ID, and
+        // its own end is still to come.
+        if log.end(past.json.text_in(p, "call_id")?) is .Some(w) && w.what.any({ what => what is .Ran { .. } }) { log.wait(w) }
         if want.touched() && past.json.truth_in(p, "success")? { files(p, number, time, mut log)? }
     }
 }

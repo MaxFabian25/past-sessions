@@ -423,13 +423,13 @@ function claudeLines(story: Story): Array<string> {
     const now = next();
     if ("raw" in step) lines.push(step.raw);
     else if ("you" in step) {
-      const whole = oneText(step.you).replaceAll(
-        `$${step.skill ?? " "}`,
-        `/${step.skill ?? ""}`,
-      );
-      const command = `/${step.skill ?? " "}`;
-      const at = whole.lastIndexOf(command);
-      if (at >= 0 && step.queued !== true) {
+      const command = step.skill === undefined ? undefined : "/" + step.skill;
+      const whole =
+        command === undefined
+          ? oneText(step.you)
+          : oneText(step.you).replaceAll("$" + command.slice(1), command);
+      const at = command === undefined ? -1 : whole.lastIndexOf(command);
+      if (command !== undefined && at >= 0 && step.queued !== true) {
         // The app writes the command first, and then what it stands for, with all of the message when that has more.
         const args = whole.slice(at + command.length).trim();
         person(

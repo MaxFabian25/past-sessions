@@ -364,6 +364,15 @@ fn without_copies(move all: Vec<File>) -> Vec<File> {
     out
 }
 
+/// Whether version 1 of OpenCode made up this title: `New session - 2026-12-01T10:00:00.000Z`, or `Child session` for a
+/// subagent. A copy of such a session has ` (fork #1)` after it.
+fn is_placeholder(title: str) -> bool {
+    for start in ["New session - ", "Child session - "] {
+        if title.starts_with(start) { return (try std.time.parse_rfc3339(title[start.len()..title.find(" (fork #") ?? title.len()])).is_ok() }
+    }
+    false
+}
+
 /// The sessions in a database of OpenCode.
 fn opencode_sessions(path: str, mut db: past.sqlite.Database, mut out: Vec<File>, mut troubles: Vec<Trouble>) needs { std.sys.Fs, std.sys.Clock } {
     if !is_there(path) { return }
@@ -374,7 +383,7 @@ fn opencode_sessions(path: str, mut db: past.sqlite.Database, mut out: Vec<File>
         for s in all {
             let modified = std.num.max(0, std.num.min(s.changed, past.when.LAST)) * 1_000_000
             // The app of version 1 gives each session such a title, until its model finds one.
-            let untitled = s.title.starts_with("New session - ") || s.title.starts_with("Child session - ")
+            let untitled = is_placeholder(s.title)
             out.push(File {
                 app: .OpenCode, id: s.id.clone(), parent: s.parent.clone(), path: path.clone(), folder: s.folder.clone(), origin: s.origin.clone()
                 title: if untitled { "" } else { s.title.clone() }, since: s.since, deleted: s.deleted, modified, size

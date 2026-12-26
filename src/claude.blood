@@ -182,10 +182,12 @@ fn by_hand(text: str, number: u64, time: str, want: past.entry.Want, mut log: pa
         if log.end(BY_HAND) is .Some(before) { log.leave(before) }
         log.start(BY_HAND, tagged(start, "bash-input"), number, time, want)
     }
-    if !start.contains("<bash-stdout>") && !start.contains("<bash-stderr>") { return }
+    // The command itself can have these tags in it.
+    let printed = start[start.find("</bash-input>") ?? 0..]
+    if !printed.contains("<bash-stdout>") && !printed.contains("<bash-stderr>") { return }
     let .Some(p) = log.end(BY_HAND) else { return }
-    let output = tagged(start, "bash-stdout")
-    past.text.Seam.Line.add(mut output, tagged(start, "bash-stderr"))
+    let output = tagged(printed, "bash-stdout")
+    past.text.Seam.Line.add(mut output, tagged(printed, "bash-stderr"))
     for what in p.what {
         if what is .Ran { command, .. } {
             let done: past.entry.What = .Ran { command: command.clone(), ending: past.entry.Ending.of(.Ended), output: output.clone() }
@@ -287,9 +289,10 @@ fn ended(
 
 /// How the result of a command starts that never ran: the person said no, a rule or a hook forbade it, or the call itself
 /// was wrong.
-const REFUSALS: [str; 6] = [
+const REFUSALS: [str; 7] = [
     "The user doesn't want to proceed with this tool use", "The user doesn't want to take this action right now",
-    "PreToolUse:", "Permission to use ", "Permission for this action", "<tool_use_error>",
+    // What a subagent gets when the person says no.
+    "Permission for this tool use was denied", "PreToolUse:", "Permission to use ", "Permission for this action", "<tool_use_error>",
 ]
 
 /// How the result of a command starts that goes on running. The field for that is missing in many logs.

@@ -54,4 +54,4 @@ These were checked with Blood 0.0.22. Check them again when you update the versi
 - **Integer overflow and an index out of range end the program,** in release builds too. Check a bound before the sum.
 - **A normal build runs only on new systems.** It needs AVX2 and glibc 2.36 or later. `scripts/build.ts` builds for every x86-64 processor and glibc 2.17.
 - **Two builds at once need separate stores,** and only an empty one is sure to repeat the bytes. `scripts/build.ts` uses a new store each time.
-- **`--asan`, `--tsan`, and `--ubsan` need Clang's runtime libraries,** which Zig lacks. `BLOOD_CC` can name a Clang that has them.
+- **`--asan`, `--tsan`, and `--ubsan` need Clang's runtime libraries,** which Zig lacks. `BLOOD_CC` can name a Clang that has them, when you call the compiler in `~/.cache/blood-toolchain` directly: `bun run blood` sets its own.

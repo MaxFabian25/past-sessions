@@ -57,6 +57,21 @@ test "a logged file is matched from the end of its path" {
     assert !is_file("pool.ts", "")
     assert is_file("/home/ada/lib/pool.ts", "../lib/pool.ts")
     assert is_file("BÆR.ts", "/home/ada/web/bær.ts")
+    assert is_file("λόγος.ts", "/home/ada/web/ΛΌΓΟΣ.ts")
+}
+
+test "a file can be named by a log that doesn't name the folder" {
+    for typed in ["pool.ts", "src/pool.ts", "src/", "SRC/"] { assert Place.new(typed, "/w").is_file("src/pool.ts", "") }
+    for typed in ["rc/pool.ts", "rc/", "/src/pool.ts", "/w/src/pool.ts", "/w/", "./", "/src/"] { assert !Place.new(typed, "/w").is_file("src/pool.ts", "") }
+    assert Place.new("lib/a.ts", "/w").is_file("../lib/a.ts", "")
+    assert !Place.new("a/", "/w").has_all_of("")
+    assert Place.new("/src/pool.ts", "/w").in_command("cat src/pool.ts", "") is .None
+    assert Place.new("/src/pool.ts", "/w").in_command("cat src/pool.ts", "/") is .Some(_)
+}
+
+test "a project is a part of the folder's path" {
+    for (folder, project) in [("/w/ΟΔΟΣ", "οδος"), ("/w/οδος", "ΟΔΟΣ"), ("/w/ΟΔΟΣ", "οδοσ"), ("/w/İzmir", "izmir"), ("/w/\u{212A}elvin", "kelvin"), ("/w/Web", "wEB"), ("/w", "")] { assert has_in_path(folder, project) }
+    assert !has_in_path("/w/web", "webs")
 }
 
 test "a folder can be the one that the person is in, or one above" {
