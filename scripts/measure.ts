@@ -6,11 +6,10 @@ import * as fs from "node:fs";
 import { cpus, homedir, loadavg } from "node:os";
 import * as path from "node:path";
 import { Console, Effect, Schedule, Schema } from "effect";
+import { PROGRAM } from "../tests/compare.ts";
 import { antigravityFolders, OPENCODE } from "../tests/oracle.ts";
 
 const [rounds = "9", word = "deploy"] = process.argv.slice(2);
-const PROGRAM =
-  process.env["PAST"] ?? path.resolve(import.meta.dirname, "../dist/past");
 
 class NoLogs extends Schema.TaggedError<
   NoLogs,
@@ -108,7 +107,11 @@ const once = (command: ReadonlyArray<string>) =>
       Effect.promise(() => child.exited),
       Effect.repeat(look, Schedule.spaced("2 millis")),
     );
-    return { ms: (Bun.nanoseconds() - start) / 1e6, mb: kilobytes / 1000 };
+    return {
+      ms: (Bun.nanoseconds() - start) / 1e6,
+      mb: kilobytes / 1000,
+      hasFailed: (child.exitCode ?? 2) > 1,
+    };
   });
 
 const middle = (numbers: ReadonlyArray<number>) =>
@@ -121,7 +124,10 @@ await Effect.runPromise(
     yield* Console.log(
       `${(size / 1e6).toFixed(0)} MB of logs, ${(more / 1e6).toFixed(0)} MB of OpenCode's databases that only \`past\` reads, ${String(cpus().length)} threads, load ${load()} at the start`,
     );
-    const got = new Map<string, Array<{ ms: number; mb: number }>>();
+    const got = new Map<
+      string,
+      Array<{ ms: number; mb: number; hasFailed: boolean }>
+    >();
     // One after the other in each round, so that a busy moment meets all of them. The first round fills the cache.
     for (let round = 0; round <= Number(rounds); round++)
       for (const [name, command] of Object.entries(sides(places))) {
@@ -130,8 +136,9 @@ await Effect.runPromise(
       }
     for (const [name, results] of got) {
       const times = results.map((r) => r.ms);
+      const failed = results.filter((r) => r.hasFailed).length;
       yield* Console.log(
-        `${name}: ${middle(times).toFixed(0)} ms (${Math.min(...times).toFixed(0)} to ${Math.max(...times).toFixed(0)}), ${Math.max(...results.map((r) => r.mb)).toFixed(0)} MB`,
+        `${name}: ${middle(times).toFixed(0)} ms (${Math.min(...times).toFixed(0)} to ${Math.max(...times).toFixed(0)}), ${Math.max(...results.map((r) => r.mb)).toFixed(0)} MB${failed === 0 ? "" : `, but ${String(failed)} of ${String(results.length)} runs failed`}`,
       );
     }
     yield* Console.log(`load ${load()} at the end`);
