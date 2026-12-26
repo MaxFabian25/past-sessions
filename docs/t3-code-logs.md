@@ -137,7 +137,7 @@ What you quoted from the agent is in `text` as a link, and `past` shows the word
 - **`[T3 Code: … sent this prompt, not the user typing in this chat.]`:** you had T3 Code send it at a time that you set. It is shown as yours.
 - **Notes about what T3 Code did or saw,** such as `Delegated task finished.`, `Update on pull request #7 (…), which T3 Code is watching for you:`, or `Note: the T3 server restarted, and …`: left out, and your own text below such a note stays.
 - **`Continue where you left off.`:** T3 Code sends this when a usage limit ends, and when you press the button to go on. It is left out, also when you typed exactly that.
-- **No mark at all:** `past` asks T3 Code's database who wrote the message, and shows it as `lead agent` when an agent did. T3 Code's own `/compact`, which it sends to a session that waits, is left out that way, and yours isn't.
+- **No mark at all:** `past` asks T3 Code's database who wrote the message, and shows it as `lead agent` when an agent did. T3 Code's own `/compact`, which it sends to a session that waits, is left out that way, and yours isn't. When the database can't answer, a note says that `past` can't tell who wrote some messages in this log, and these count as yours.
 - **The history of the thread,** from `Context handoff (` on, when another app goes on with it: left out, because each of these messages counts where it was said. The same goes for what happened beside a side chat, and for the answer of a scheduled run.
 - **Its instructions for the agent,** between `<t3_code_instructions>` tags or in a last paragraph that starts with `<runtime_info>`: left out.
 

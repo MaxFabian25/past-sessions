@@ -240,9 +240,8 @@ const ALWAYS: [str; 3] = [CONTINUE, "Continue from where you left off.", "Backgr
 /// What it sends in place of words, when the person sends files alone.
 const NO_WORDS: str = "[User attached one or more files without additional text."
 
-/// How a message starts about a subagent of Codex that has ended. It has one line, or its result below that.
+/// How a message starts about a subagent of Codex that has ended. Its title comes after that, or all of its task without one.
 const SUBAGENTS: [str; 2] = ["Subagent completed: ", "Subagent failed: "]
-const RESULT: str = "\n\nResult:\n"
 
 /// The command that shortens a session. T3 Code sends it, too, before a waiting session gets expensive, and to a copy of
 /// one that is long.
@@ -263,6 +262,11 @@ const ABOUT_TASK: [str; 8] = [
 pub fn add(text: str, to_subagent: bool, number: u64, time: str, mut log: past.entry.Log) {
     let i = Item { number, time: time.clone() }
     for m in passed_on(text) {
+        // T3 Code doesn't note this one in the thread. The next one in the copy can be the person's.
+        if log.copy is .Made && !to_subagent && m.writer is .Person && m.text.trim_view() == COMPACT {
+            log.copy = .Shortened
+            continue
+        }
         match m.writer {
             .Person => {
                 let own = quoting(m.text)
@@ -273,8 +277,13 @@ pub fn add(text: str, to_subagent: bool, number: u64, time: str, mut log: past.e
             }
             .Agent => i.said(.LeadAgent, m.text.clone(), mut log),
             .Elsewhere => log.point(number, time, m.text, "", .None),
-            // An agent can tell its own subagent the same.
-            .T3 => if to_subagent && past.entry.is_among(m.text.trim(), ALWAYS) { i.said(.LeadAgent, m.text.clone(), mut log) },
+            .T3 => if to_subagent {
+                // An agent can tell its own subagent the same.
+                if past.entry.is_among(m.text.trim(), ALWAYS) { i.said(.LeadAgent, m.text.clone(), mut log) }
+            } else if log.asks {
+                // The person can have written the same words, and then the thread says so.
+                log.point(number, time, "", quoting(m.text), .None)
+            },
         }
     }
 }
@@ -282,11 +291,17 @@ pub fn add(text: str, to_subagent: bool, number: u64, time: str, mut log: past.e
 /// A message in a thread: when it was sent, by whom, and its words without what an app can write in another way.
 pub struct Sent { pub time: str, pub by: Writer, pub words: str }
 
+/// Who sent each message in a thread. `gap` says why some of them may be missing, or is empty.
+pub struct Senders { pub thread: str, pub all: Vec<Sent>, pub gap: str }
+
 /// What `line`, an entry about a message, says about that.
 pub fn sent(line: [u8]) -> Sent fails { std.json.Bad } {
     let top = std.json.Cursor.new(line)
+    let text = past.json.text_in(top, "text")?
     let by: Writer = match writer(top)? { .Some(role) => if role is .You { .Person } else { .Agent }, .None => .T3 }
-    Sent { time: item(top, 0)?.time, by, words: words(with_quotes(without_effort(past.json.text_in(top, "text")?))) }
+    // The button to go on sends this in the person's name.
+    if by is .Person && text.trim_view() == CONTINUE { by = .T3 }
+    Sent { time: item(top, 0)?.time, by, words: words(with_quotes(without_effort(text))) }
 }
 
 /// `text` without spaces and lines, because Claude Code's log has a command without some of them. T3 Code also writes
@@ -354,7 +369,8 @@ fn next_message(text: str) -> u64 {
 /// The entry that a pointer names, or empty.
 fn item_of(pointer: str) -> str { (try past.json.text_in(std.json.Cursor.new(pointer[POINTER.len()..]), "itemId")).ok() ?? "" }
 
-fn is_own(text: str) -> bool {
+/// Whether `text` has the words of a message that T3 Code writes itself.
+pub fn is_own(text: str) -> bool {
     if past.entry.is_among(text.trim(), ALWAYS) { return true }
     let first = text[0..text.find("\n") ?? text.len()]
     for (start, inside) in OWN { if first.starts_with(start) && first.contains(inside) { return true } }
@@ -363,8 +379,7 @@ fn is_own(text: str) -> bool {
         let computer = text[DECLINED.len()..].trim()
         return computer.ends_with(".") && !computer.contains(" ") && !computer.contains("\n") && (computer.contains("/") || computer.contains("-"))
     }
-    let rest = text[first.len()..]
-    starts_with_one(first, SUBAGENTS) && (rest.trim_view().is_empty() || rest.starts_with(RESULT))
+    starts_with_one(first, SUBAGENTS)
 }
 
 fn starts_with_one(text: str, starts: [str]) -> bool {
@@ -426,6 +441,13 @@ fn unwrapped(text: str) -> str {
             own = own[0..runtime].trim_end()
             continue
         }
+        // This one can have a line above it with no blank one between them.
+        let bare = own.trim_end()
+        let line = match (try bare.rfind("\n")).ok() { .Some(at) => at + 1, .None => 0 }
+        if bare[line..].starts_with(SOUND) && bare.ends_with("]") {
+            own = bare[0..line].trim_end()
+            continue
+        }
         let last = match (try own.rfind("\n\n")).ok() { .Some(at) => at + 2, .None => 0 }
         if !is_below(own[last..].trim_end()) { break }
         own = own[0..last].trim_end()
@@ -439,6 +461,9 @@ fn unwrapped(text: str) -> str {
 
 /// What it writes behind the name of a skill that Claude Code can't start itself, up to a bracket.
 const SKILL: str = " [The user invoked this skill. Follow the instructions at: "
+
+/// How the line starts that names a sound for an app that hears it, when the message has several files.
+const SOUND: str = "[Audio from "
 
 /// How the block starts that tells an app where it runs.
 const RUNTIME: str = "<runtime_info>In case you're asked: you are running in T3 Code"

@@ -8,6 +8,7 @@ import { filesOf } from "./files.ts";
 import { EVERY_THREAD, threadFormsIn } from "./forms.ts";
 import { writeFiles } from "./example.ts";
 import {
+  emptied,
   homes,
   ID,
   last,
@@ -1231,6 +1232,8 @@ describe("messages in the log of an app that T3 Code runs", () => {
     "The user declined to link a machine.",
     "Background command completed (exit 1): clean the pool\n1 fail",
     "Subagent completed: the pool\n\nResult:\nThe pool is clean",
+    "Subagent completed: Look at the pool.\nCount the nests.\n\nThen stop.\n\nResult:\nTwelve nests by the pool",
+    "Subagent failed: Look at the pool.\nCount the nests.",
     "[User attached one or more files without additional text. Respond using the pool and the attached files.]",
   ];
   /** Yours, although they start like one of those. */
@@ -1243,7 +1246,7 @@ describe("messages in the log of an app that T3 Code runs", () => {
     "The user declined to link the pool.",
     "Linking the pool failed",
     "Background command completed the pool",
-    "Subagent completed: the pool\nand the queue",
+    "Subagents completed: the pool\nand the queue",
     "Continue from where you left off, at the pool",
   ];
   const INFO =
@@ -1439,6 +1442,41 @@ describe("a message that the log doesn't say the writer of", () => {
     expect(said(home, ID)).toEqual([["lead agent", "Count the herons"]]);
   });
 
+  test.each(["claude", "codex"] as const)(
+    "words like T3 Code's own are yours when the thread has them from you: %s",
+    (app) => {
+      const text = "Subagent failed: please count the herons again";
+      const steps: ReadonlyArray<Step> = [
+        { you: "Count the herons" },
+        // T3 Code has no entry for most of its notes.
+        {
+          sent: "Subagent failed: Count the herons\nand the nests",
+          unnoted: true,
+        },
+        { you: text },
+        { hears: "Subagent completed: the herons", sender: "a", bare: true },
+        { sent: "Continue where you left off." },
+      ];
+      const home = homeOf(inT3(steps, {}, { app }));
+      const wanted = [
+        ["you", "Count the herons"],
+        ["you", text],
+        ["lead agent", "Subagent completed: the herons"],
+      ];
+      expect(said(home, ID)).toEqual(wanted);
+      expect(
+        saidIn(home, "herons")
+          .toReversed()
+          .map(({ role, text }) => [role, text]),
+      ).toEqual(wanted);
+      // The button to go on sends it in your name.
+      const button = homeOf(
+        inT3([{ you: "Continue where you left off." }], {}, { app }),
+      );
+      expect(saidIn(button, "left off")).toEqual([]);
+    },
+  );
+
   test("a new note of T3 Code is left out when its database has it", () => {
     const home = homeOf(
       inT3([{ you: "Count" }, { sent: "The lagoon is full. Take a look." }]),
@@ -1573,6 +1611,214 @@ describe("/compact in the log of Claude Code", () => {
       ["you", "/compact"],
     ]);
     expect(saidIn(home, "/compact")).toHaveLength(1);
+  });
+
+  test.each(["claude", "codex"] as const)(
+    "a note says it when the database can't tell the writer: %s",
+    (app) => {
+      // The messages come last, so they are on the page that is lost.
+      const steps: ReadonlyArray<Step> = [
+        { run: "ls", prints: "herons" },
+        { you: "Count the herons" },
+        { hears: "Mind the herons", sender: "a", bare: true },
+        { hears: "Feed the herons", sender: "a", bare: true },
+      ];
+      const all = ["Count the herons", "Mind the herons", "Feed the herons"];
+      const entries = `${P}turn_items`;
+      const spoil = (how: (file: string) => void) => {
+        const home = homeOf(
+          inT3(steps, {}, { app }),
+          // This one never ran in T3 Code.
+          story([{ you: "My herons" }], { app, id: apart(1) }),
+        );
+        how(path.join(home, ".t3/userdata/statev2.sqlite"));
+        return home;
+      };
+      const look = (home: string) => {
+        const answers = [
+          run(home, ["show", ID, "--json"]),
+          run(home, ["said", "the herons", "--json"]),
+        ];
+        // A command needs no writer.
+        expect(run(home, ["ran", "ls"]).stderr).toBe("");
+        return answers.map(({ exitCode, stdout, stderr }) => ({
+          exitCode,
+          stderr: stderr
+            .replace(/ in \S+\.jsonl, /, " in LOG, ")
+            .replace(": the database is damaged", ": WHY"),
+          roles: answersIn(stdout)
+            .flatMap(({ role, text = "" }) =>
+              all.includes(text) ? [`${role ?? ""}: ${text}`] : [],
+            )
+            .toSorted(),
+        }));
+      };
+      const told = (stderr: string, ...agents: ReadonlyArray<number>) => {
+        const roles = all
+          .map((t, i) => `${agents.includes(i) ? "lead agent" : "you"}: ${t}`)
+          .toSorted();
+        const one = { exitCode: 0, stderr, roles };
+        return [one, one];
+      };
+      const NOTE =
+        "past: can't tell who wrote some messages in LOG, because T3 Code's database can't be read: WHY\n";
+      const isGone = (text: string) =>
+        `type = 'user_message' AND json_extract(payload_json, '$.text') = '${text}'`;
+
+      expect(look(spoil(() => undefined))).toEqual(told("", 1, 2));
+      // One page with zeros, as after a disk lost it.
+      expect(
+        look(
+          spoil((file) => {
+            emptied(file, entries);
+          }),
+        ),
+      ).toEqual(told(NOTE));
+      // One entry that isn't whole. The others still tell.
+      const cut = spoil(() => undefined);
+      change(
+        cut,
+        `UPDATE ${entries} SET payload_json = substr(payload_json, 1, 40) WHERE ${isGone("Mind the herons")}`,
+      );
+      expect(look(cut)).toEqual(told(NOTE, 2));
+      // Without an entry, nothing is damaged.
+      const none = spoil(() => undefined);
+      change(none, `DELETE FROM ${entries} WHERE ${isGone("Mind the herons")}`);
+      expect(look(none)).toEqual(told("", 2));
+    },
+  );
+
+  /** T3 Code makes a copy of a long session with this title, and shortens that. */
+  const titled = (customTitle: string): Step => ({
+    raw: JSON.stringify({ type: "custom-title", customTitle, sessionId: ID }),
+  });
+  const COPY = titled("T3 Code (background compaction)");
+  const forCopy: ReadonlyArray<Step> = [
+    { you: "Count the herons" },
+    COPY,
+    { sent: "/compact", unnoted: true },
+    COPY,
+    { agent: "Shorter" },
+  ];
+
+  test("a copy that no thread goes on in has none of yours", () => {
+    const own = inT3([{ you: "Count the herons" }, { you: "/compact" }]);
+    const copy = { ...story(forCopy, { id: apart(1) }), entrypoint: "t3-code" };
+    for (const home of [
+      homeOf(own, copy),
+      homeWith(
+        filesOf([own, copy]).filter(({ path: at }) => !at.startsWith(".t3/")),
+      ),
+    ]) {
+      expect(said(home, apart(1))).toEqual([
+        ["you", "Count the herons"],
+        ["agent", "Shorter"],
+      ]);
+      for (const words of ["/compact", "COMPACT", "mpa", "/", "ct"])
+        expect(saidIn(home, words).map(({ session }) => session)).toEqual([ID]);
+    }
+  });
+
+  test.each(["in no thread", "in another thread"])(
+    "a copied message has its writer in the thread that it comes from, for a copy %s",
+    (where) => {
+      const original = inT3([
+        { you: "Count the herons" },
+        { hears: "Mind the herons", sender: "a", bare: true },
+        { sent: "/compact", compaction: "onReturn" },
+        // One for a copy that this thread went on in, whose title isn't copied.
+        { you: "Go on" },
+      ]);
+      const noted = homeOf(
+        inT3([
+          { you: "Count the herons" },
+          { sent: "/compact", unnoted: true },
+        ]),
+      );
+      const own: ReadonlyArray<Step> = [{ you: "New herons" }];
+      const other =
+        where === "in no thread"
+          ? { ...story(own, { id: apart(1) }), entrypoint: "t3-code" }
+          : inT3(own, { thread: "thread:other" }, { id: apart(1) });
+      const copied = (from: LogFile): string =>
+        new TextDecoder()
+          .decode(from.bytes)
+          .split("\n")
+          .filter((line) => line.includes('"uuid"'))
+          .map(
+            (line) =>
+              `${line.slice(0, -1)},"forkedFrom":{"sessionId":"${ID}","messageUuid":"x"}}\n`,
+          )
+          .join("");
+      const files = filesOf([original, other]);
+      const isLog = (id: string) => (file: LogFile) =>
+        file.path.endsWith(`${id}.jsonl`);
+      const first = files.find(isLog(ID));
+      const second = files.find(isLog(apart(1)));
+      if (first === undefined || second === undefined)
+        throw new Error("No logs");
+      const below = (lines: string) => ({
+        ...second,
+        bytes: Buffer.concat([Buffer.from(lines), second.bytes]),
+      });
+      const rest = files.filter((file) => file !== second);
+      const wanted = [
+        ["you", "Count the herons"],
+        ["lead agent", "Mind the herons"],
+        ["you", "Go on"],
+        ["you", "New herons"],
+      ];
+      const home = homeWith([...rest, below(copied(first))]);
+      expect(said(home, apart(1))).toEqual(wanted);
+      // When the first log is gone, the copy is all there is.
+      fs.rmSync(path.join(home, first.path));
+      expect(said(home, apart(1))).toEqual(wanted);
+      expect(saidIn(home, "/compact")).toEqual([]);
+      expect(saidIn(home, "Mind the herons").map(({ role }) => role)).toContain(
+        "lead agent",
+      );
+      expect(
+        saidIn(home, "Mind the herons").map(({ role }) => role),
+      ).not.toContain("you");
+
+      // T3 Code didn't note this `/compact`, and the title that says so is only in the first log.
+      const bytes = fs.readFileSync(path.join(noted, first.path));
+      const lines = below(copied({ path: first.path, bytes }));
+      fs.writeFileSync(path.join(noted, second.path), lines.bytes);
+      expect(said(noted, apart(1)).filter(([, t]) => t === "/compact")).toEqual(
+        [],
+      );
+    },
+  );
+
+  test("nor has one that the thread goes on in, after one that you typed", () => {
+    // One piece of the log has the title, and a later one the command.
+    const long = Array.from({ length: 4 }, () => ({
+      agent: "y".repeat(100_000),
+    }));
+    const steps: ReadonlyArray<Step> = [
+      { you: "/compact" },
+      ...forCopy.slice(0, 2),
+      ...long,
+      ...forCopy.slice(2),
+      titled("Mend the pool"),
+      ...forCopy.slice(1),
+      titled("Mend the pool"),
+      { you: "/compact" },
+    ];
+    const home = homeOf(inT3(steps));
+    expect(said(home).filter(([role]) => role === "you")).toEqual([
+      ["you", "/compact"],
+      ["you", "Count the herons"],
+      ["you", "/compact"],
+    ]);
+    expect(saidIn(home, "/compact")).toHaveLength(2);
+    // T3 Code can fail before it sends its own, and then only the second title says that the next one is yours.
+    const early = homeOf(
+      inT3([COPY, ...long, titled("Mend the pool"), { you: "/compact" }]),
+    );
+    expect(saidIn(early, "/compact")).toHaveLength(1);
+    expect(said(early).filter(([role]) => role === "you")).toHaveLength(1);
   });
 
   test("without the thread, nothing tells who sent it, and it stays yours", () => {

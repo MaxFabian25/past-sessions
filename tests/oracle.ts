@@ -69,6 +69,10 @@ interface Pointer {
   readonly time: string;
   readonly item?: string | undefined;
   readonly text?: string | undefined;
+  /** The words are T3 Code's own, unless the thread has them from the person. */
+  readonly isT3s?: boolean;
+  /** The session that the line was copied from. Its thread has the message. */
+  readonly origin?: string;
 }
 export interface Session {
   readonly app: string;
@@ -167,19 +171,23 @@ const GOES_ON =
 
 const byApp = (kind: string) => kind !== "" && kind !== "human";
 
-/** A message in the log of an app, with who said it, or the entry of T3 Code that has it. `you` can still be an agent. */
+/**
+ * A message in the log of an app, with who said it, or the entry of T3 Code that has it. `you` can still be an agent, and
+ * `T3 Code` the person.
+ */
 type Heard =
   { readonly role: string; readonly text: string } | { readonly item: string };
 
-/** A message of the person's in a log goes to `ask`, because T3 Code can know better, and every other one to `say`. */
+/** A message that can be the person's goes to `ask`, because T3 Code can know better, and every other one to `say`. */
 const sort = (
   all: ReadonlyArray<Heard>,
   say: (role: string, text: string) => void,
-  ask: (about: Pick<Pointer, "item" | "text">) => void,
+  ask: (about: Pick<Pointer, "item" | "text" | "isT3s">) => void,
 ) => {
   for (const said of all)
     if ("item" in said) ask(said);
     else if (said.role === "you") ask({ text: said.text });
+    else if (said.role === "T3 Code") ask({ text: said.text, isT3s: true });
     else say(said.role, said.text);
 };
 
@@ -201,6 +209,8 @@ const ALWAYS =
 /** In place of the words of a message that only has files. */
 const NO_WORDS = "[User attached one or more files without additional text.";
 const COMPACT = "/compact";
+/** The title of a copy that T3 Code makes of a long session of Claude Code, to shorten it in the background. */
+const COPY = "T3 Code (background compaction)";
 /** Above a message for which the person chose the deepest thinking. */
 const DEEPEST = /^Ultrathink:\n/;
 const T3_OWN = [
@@ -221,7 +231,7 @@ const T3_OWN = [
   /^The user declined to link (?:a machine\.|[^ \n]*[-/][^ \n]*\.\s*$)/,
   // What Codex had in the background.
   /^Background command completed(?:: | \(exit [^\n]*\): )/,
-  /^Subagent (?:completed|failed): [^\n]*(?:\s*$|\n\nResult:\n)/,
+  /^Subagent (?:completed|failed): /,
 ];
 
 /** Where an app runs, below the message, with the paragraphs that can follow. */
@@ -239,6 +249,9 @@ function withoutBelow(text: string): string {
   const info = text.lastIndexOf("<runtime_info>");
   if (info >= 0 && RUNS_IN.test(text.slice(info)))
     return withoutBelow(text.slice(0, info).trimEnd());
+  // A sound for an app that hears it, when there are several files.
+  const sound = /(?:^|\n)\[Audio from [^\n]*\]\s*$/.exec(text);
+  if (sound !== null) return withoutBelow(text.slice(0, sound.index).trimEnd());
   const last = text.lastIndexOf("\n\n");
   const paragraph = text.slice(last < 0 ? 0 : last + 2).trimEnd();
   return BELOW.some((one) => one.test(paragraph))
@@ -394,7 +407,9 @@ function messagesIn(text: string, person: string): ReadonlyArray<Heard> {
       ? { item: parsed(pointer[1] ?? "").get("itemId").text }
       : isAgents || (person === "lead agent" && ALWAYS.test(one))
         ? { role: "lead agent", text: one }
-        : undefined;
+        : person === "you"
+          ? { role: "T3 Code", text: quotesInLog(one) }
+          : undefined;
   const rest = next === undefined ? "" : own.slice(next.index + 2);
   return [
     ...(first === undefined ? [] : [first]),
@@ -461,18 +476,35 @@ function claude(
   /** A command that the person ran, whose output is still to come. */
   let byHand: { readonly row: Row; readonly command: string } | undefined;
   const pointers: Array<Pointer> = [];
+  /** The last title so far. T3 Code gives its own to a copy that it shortens, and sends that `/compact` once. */
+  let title = "";
+  let isShortened = false;
   const hear = (row: Row, person: string, text: string) => {
     const { line, json } = row;
     // Which program ran the app. `cli` is a terminal, where nobody but the person writes.
     if (json.get("entrypoint").text === "cli") say(row, person, text);
     else
       sort(
-        heard(text, person),
+        heard(text, person).filter((one) => {
+          const isForCopy =
+            title === COPY &&
+            !isShortened &&
+            "text" in one &&
+            one.role === "you" &&
+            one.text.trim() === COMPACT;
+          isShortened ||= isForCopy;
+          return !isForCopy;
+        }),
         (role, own) => {
           say(row, role, own);
         },
         (about) =>
-          pointers.push({ line, time: json.get("timestamp").text, ...about }),
+          pointers.push({
+            line,
+            time: json.get("timestamp").text,
+            origin: json.get("forkedFrom").get("sessionId").text,
+            ...about,
+          }),
       );
   };
   /** The lines of commands whose message had words before the command, too. The next line has all of it. */
@@ -514,6 +546,11 @@ function claude(
     const { json } = row;
     const time = json.get("timestamp").text;
     const type = json.get("type").text;
+    if (type === "custom-title") {
+      const next = json.get("customTitle").text;
+      if (next !== title) isShortened = false;
+      title = next;
+    }
     const written =
       json.get("isMeta").value === true ||
       json.get("isCompactSummary").value === true ||
@@ -2030,7 +2067,7 @@ const core = (text: string) =>
 /** What T3 Code has of a message that a log only points to, or who wrote one that looks like the person's there. */
 function entryIn(
   db: Database,
-  { item, text = "", time }: Pointer,
+  { item, text = "", time, isT3s = false }: Pointer,
   thread: string | undefined,
 ): ReturnType<typeof writtenIn> {
   if (item !== undefined)
@@ -2041,7 +2078,7 @@ function entryIn(
     )
       .map((row) => writtenIn(parsed(row.get("payload_json").text)))
       .at(0);
-  const own = { role: "you", text };
+  const own = isT3s ? undefined : { role: "you", text };
   if (thread === undefined) return own;
   const isCompact = text.trim() === COMPACT;
   const all = select(
@@ -2112,7 +2149,9 @@ function threadIn(
           ? heard(item.get("text").text, "you").map((one) =>
               "item" in one
                 ? entryIn(db, { line, time, item: one.item }, undefined)
-                : one,
+                : one.role === "T3 Code"
+                  ? undefined
+                  : one,
             )
           : [writtenIn(item)])
           if (said !== undefined) say(said.role, said.text);
@@ -2282,7 +2321,10 @@ function threadsOf(
   if (!fs.existsSync(file)) {
     read(
       () => undefined,
-      ({ text }) => (text === undefined ? undefined : { role: "you", text }),
+      ({ text, isT3s }) =>
+        text === undefined || isT3s === true
+          ? undefined
+          : { role: "you", text },
     );
     return;
   }
@@ -2310,7 +2352,8 @@ function threadsOf(
           .map((one) => byId.get(one))
           .find((t) => t !== undefined);
       },
-      (pointer, thread) => entryIn(db, pointer, thread),
+      (pointer, thread) =>
+        entryIn(db, pointer, byId.get(pointer.origin ?? "") ?? thread),
     );
     for (const thread of threads.values()) {
       let top = thread;

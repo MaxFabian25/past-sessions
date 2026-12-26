@@ -60,6 +60,8 @@ pub struct Found {
     pub names: Map<str, str>
     /// How the address of each thread of T3 Code starts, or empty.
     pub address: str = ""
+    /// T3 Code: the thread of each session that an app ran for it, by the ID that the app gave the session.
+    pub threads: Map<str, str>
     /// The database that was read last, as it was then. A search can start from that.
     pub database: past.sqlite.Database
 }
@@ -94,7 +96,7 @@ pub fn all() -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let gemini = home_of("GEMINI_HOME", ".gemini")
     if gemini.starts_with("$accounts/") { gemini = in_home(".gemini") }
     let opencode = std.path.join(home_of("XDG_DATA_HOME", ".local/share"), "opencode")
-    let found = Found { files: [], troubles: [], roots: [claude.clone(), codex.clone(), gemini.clone(), opencode.clone(), t3.clone()], names: Map.new(), database: past.sqlite.Database.new() }
+    let found = Found { files: [], troubles: [], roots: [claude.clone(), codex.clone(), gemini.clone(), opencode.clone(), t3.clone()], names: Map.new(), threads: Map.new(), database: past.sqlite.Database.new() }
     let projects = std.path.join(claude, "projects")
     for project in names_in(projects, mut found.troubles) {
         let folder = std.path.join(projects, project)
@@ -251,6 +253,7 @@ fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { st
             up = found.files[some[0]].parent.clone()
         }
     }
+    found.threads = threads
 }
 
 /// How many of them are named when a database is damaged for many threads.
@@ -555,6 +558,8 @@ pub enum Note {
     Strange { kind: str }
     /// The line only points to a message that T3 Code keeps, and it isn't there.
     Elsewhere
+    /// T3 Code's database can't say who wrote some of the messages.
+    Unsure { why: str }
     /// OpenCode threw away what this many commands had printed.
     Cleared { commands: u64 }
 }
@@ -573,6 +578,7 @@ pub fn Note.told(note: Note, path: str, line: u64) -> str {
         .NoFolder => "can't tell the folder of $path, because its first line isn't whole",
         .Strange { kind } => "line $line of $path may have your text, in a form that past doesn't know: '$kind'",
         .Elsewhere => "line $line of $path only points to a message of T3 Code that past can't find, and that may have your text",
+        .Unsure { why } => "can't tell who wrote some messages in $path, because T3 Code's database can't be read: $why",
         .Cleared { commands } => "OpenCode has cleared what ${past.out.counted(commands, "command", "commands")} in $path had printed",
     }
 }

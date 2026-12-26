@@ -167,8 +167,8 @@ fn entry_in(mut d: past.sqlite.Database, files: past.sqlite.Files, item: str) ->
 }
 
 /// Adds to `log`, which is that of `file`, the messages before the line `end` that T3 Code's database can tell more about. The
-/// answer has those that aren't there, and whose words are therefore missing.
-pub fn follow(file: past.logs.File, end: u64, mut log: past.entry.Log, mut db: past.sqlite.Database) -> Vec<past.entry.Pointer> needs { std.sys.Fs, std.sys.Clock } {
+/// answer has those that aren't there, and whose words are therefore missing. `threads` has the thread of each session.
+pub fn follow(file: past.logs.File, threads: Map<str, str>, end: u64, mut log: past.entry.Log, mut db: past.sqlite.Database) -> Vec<past.entry.Pointer> needs { std.sys.Fs, std.sys.Clock } {
     let out: Vec<past.entry.Pointer> = []
     let line: u64 = 0
     let gone: u64 = 0
@@ -183,7 +183,7 @@ pub fn follow(file: past.logs.File, end: u64, mut log: past.entry.Log, mut db: p
         if p.item.is_empty() {
             let role: Option<past.entry.Role> = match p.role {
                 .Some(role) => .Some(role),
-                .None => match writer(file, p, mut log, mut db) { .T3 => .None, .Agent => .Some(.LeadAgent), _ => .Some(.You) },
+                .None => match writer(file, threads, p, mut log, mut db) { .T3 => .None, .Agent => .Some(.LeadAgent), _ => .Some(.You) },
             }
             if role is .Some(role) { log.place(p, gone, .Said { role, text: p.text.clone() }) } else { gone += 1 }
             continue
@@ -203,38 +203,51 @@ pub fn follow(file: past.logs.File, end: u64, mut log: past.entry.Log, mut db: p
 
 /// Who wrote the message at `p`. The thread can have the same words more than once, and then the last one before that time is
 /// it. With several at the same time, it is the person's when one of them is. T3 Code has no entry when it shortens a copy of a
-/// session, so a `/compact` without one before it is T3 Code's. Another message without an entry is the person's, and so is
-/// each one when the thread isn't there.
-fn writer(file: past.logs.File, p: past.entry.Pointer, mut log: past.entry.Log, mut db: past.sqlite.Database) -> past.t3.Writer needs { std.sys.Fs, std.sys.Clock } {
-    if !log.asks { return .Person }
-    if log.sent is .None { log.sent = (try sent(file.messages, file.thread, mut db)).ok() }
-    let .Some(all) = log.sent else {
-        log.asks = false
-        return .Person
+/// session, so a `/compact` without one before it is T3 Code's. The words of another message without an entry say whose it is,
+/// and so do those of each one when the thread isn't there. When the entry can be one that can't be read, `log` gets to know.
+/// A line that was copied has its message in the thread of the session that it comes from.
+fn writer(file: past.logs.File, threads: Map<str, str>, p: past.entry.Pointer, mut log: past.entry.Log, mut db: past.sqlite.Database) -> past.t3.Writer needs { std.sys.Fs, std.sys.Clock } {
+    let by_words: past.t3.Writer = if past.t3.is_own(p.text) { .T3 } else { .Person }
+    let thread = if p.origin.is_empty() { file.thread.clone() } else { threads.lookup(p.origin) ?? file.thread }
+    if thread.is_empty() || file.messages.is_empty() || file.app is .T3 { return by_words }
+    let at_thread = match log.senders.find_index({ s => s.thread == thread }) {
+        .Some(k) => k,
+        .None => {
+            let (all, gap): (Vec<past.t3.Sent>, str) = try { sent(file.messages, thread, mut db)? } catch { problem => ([], problem.message()) }
+            log.senders.push(past.t3.Senders { thread, all, gap })
+            log.senders.len() - 1
+        }
     }
     let is_compact = p.text.trim_view() == past.t3.COMPACT
     let words = past.t3.words(p.text)
     let by: Option<past.t3.Writer> = .None
     let at = ""
-    for s in all {
+    for s in log.senders[at_thread].all {
         if s.words != words || (is_compact && s.time > p.time) { continue }
         let is_nearer = if s.time > p.time { at > p.time && s.time < at } else { at > p.time || s.time > at }
         if !(by is .None || is_nearer || (s.time == at && rank(s.by) > rank(by ?? .T3))) { continue }
         by = .Some(s.by)
         at = s.time.clone()
     }
-    by ?? if is_compact { .T3 } else { .Person }
+    if by is .Some(who) { return who }
+    let gap = log.senders[at_thread].gap.clone()
+    if !gap.is_empty() {
+        log.unsure = gap
+        return by_words
+    }
+    if is_compact { .T3 } else { by_words }
 }
 
 fn rank(by: past.t3.Writer) -> u8 { match by { .Person => 2, .Agent => 1, _ => 0 } }
 
-/// Who sent each message to the agent in a thread.
-fn sent(path: str, thread: str, mut db: past.sqlite.Database) -> Vec<past.t3.Sent> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+/// Who sent each message to the agent in a thread, and why some of them are missing, or nothing.
+fn sent(path: str, thread: str, mut db: past.sqlite.Database) -> (Vec<past.t3.Sent>, str) needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
     past.sqlite.ask(path, mut db) { d, files => try sent_in(mut d, files, thread) }?
 }
 
-fn sent_in(mut d: past.sqlite.Database, files: past.sqlite.Files, thread: str) -> Vec<past.t3.Sent> needs { std.sys.Fs } fails { past.reader.Problem } {
+fn sent_in(mut d: past.sqlite.Database, files: past.sqlite.Files, thread: str) -> (Vec<past.t3.Sent>, str) needs { std.sys.Fs } fails { past.reader.Problem } {
     let out: Vec<past.t3.Sent> = []
+    let gap = ""
     let name = "${TABLES}turn_items"
     d.spent = 0
     let t = past.database.table(d, name, ["type", "payload_json"])?
@@ -242,10 +255,14 @@ fn sent_in(mut d: past.sqlite.Database, files: past.sqlite.Files, thread: str) -
     let (root, by_type) = past.database.index(d, name, ["thread_id"], "type")?
     let key: Vec<str> = if by_type { [thread.clone(), MESSAGE.clone()] } else { [thread.clone()] }
     for e in d.entries(files, root, key)? {
-        if !d.named(files, t.root, e.row, "")? || d.word(at[0]) != MESSAGE { continue }
-        if (try past.t3.sent(d.text(at[1]))).ok() is .Some(s) { out.push(s) }
+        if !d.named(files, t.root, e.row, "")? {
+            gap = "an entry there is longer than 16 MiB"
+            continue
+        }
+        if d.word(at[0]) != MESSAGE { continue }
+        match try past.t3.sent(d.text(at[1])) { .Ok(s) => out.push(s), .Err(_) => gap = past.reader.Problem.BadDatabase.message() }
     }
-    out
+    (out, gap)
 }
 
 /// Notes in which session the app did what this run asked for. `part` is the one that the run began with.

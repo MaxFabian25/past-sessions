@@ -52,8 +52,10 @@ const MOST_WORKERS: u64 = 8
 /// Searches those of `files` whose places are in `wanted`, and answers with the newest `limit` matches, newest first. A
 /// message that a session has from another one counts in that one, whether that one is wanted or not. `database` is one of
 /// them as it was a moment ago. Its app can have written hundreds of megabytes that each worker would go through otherwise.
+/// `threads` has the thread of T3 Code for each session.
 pub fn all(
-    files: Vec<past.logs.File>, database: past.sqlite.Database, wanted: Vec<u64>, q: past.query.Query, limit: u64,
+    files: Vec<past.logs.File>, threads: Map<str, str>, database: past.sqlite.Database, wanted: Vec<u64>, q: past.query.Query,
+    limit: u64,
 ) -> Tally needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let known: Set<str> = Set.new()
     for file in files { if file.app is .Claude | .OpenCode { known.insert(file.id.clone()) } }
@@ -68,7 +70,7 @@ pub fn all(
         while true {
             let k = next.fetch_add(1, .Relaxed)
             if k >= order.len() { break }
-            one(files, order[k], q, known, limit, mut room, mut mine)
+            one(files, threads, order[k], q, known, limit, mut room, mut mine)
         }
         mine
     }
@@ -102,7 +104,7 @@ struct State {
     /// Antigravity: where the next message of the agent is, as long as a command waits that such a message can end.
     calls: Option<u64> = .None
     /// Codex and T3 Code: what has to be read in any case, because the words of the message stand elsewhere or in another
-    /// way, and where the next line with that is.
+    /// way, and where the next line with that is. Claude Code: the last title above `/compact` can say who sent that.
     points: str = ""
     pointer: u64 = std.u64.MAX
 }
@@ -111,7 +113,7 @@ struct Wait { id: str, place: u64 }
 
 /// Searches one log and adds what it found to `mine`.
 fn one(
-    files: Vec<past.logs.File>, index: u64, q: past.query.Query, known: Set<str>, limit: u64,
+    files: Vec<past.logs.File>, threads: Map<str, str>, index: u64, q: past.query.Query, known: Set<str>, limit: u64,
     mut room: past.reader.Room, mut mine: Tally,
 ) needs { std.sys.Fs, std.sys.Clock } {
     let file = files[index]
@@ -127,7 +129,14 @@ fn one(
     // T3 Code has what belongs together in one entry, as Codex does in its finished items.
     s.log.items = file.app is .T3
     s.log.asks = file.asks()
-    if q.want.said() { s.points = match file.app { .Codex => past.t3.POINTER, .T3 => past.t3.LINKED, _ => "" } }
+    if q.want.said() {
+        s.points = match file.app {
+            .Codex => past.t3.POINTER,
+            .T3 => past.t3.LINKED,
+            .Claude => if q.has_all_in(past.t3.COMPACT) { past.claude.TITLE } else { "" },
+            _ => "",
+        }
+    }
     let sift = past.threads.Sift { want: q.want, mark: if s.every { "" } else { mark.clone() }, output: q.output }
     let read = try file.read(sift, mut room) { bytes, line =>
         piece(bytes, line, index, file, q, mark, known, limit, mut s)
@@ -148,9 +157,10 @@ fn one(
     if s.elsewhere { return }
     s.log.pointers.retain { p => q.wants(p) }
     if !s.log.pointers.is_empty() {
-        for p in past.threads.follow(file, std.u64.MAX, mut s.log, mut room.database) { s.remarks.push(Remark { file: index, line: p.line, note: .Elsewhere }) }
+        for p in past.threads.follow(file, threads, std.u64.MAX, mut s.log, mut room.database) { s.remarks.push(Remark { file: index, line: p.line, note: .Elsewhere }) }
         take(index, q, limit, mut s)
     }
+    if !s.log.unsure.is_empty() { s.remarks.push(Remark { file: index, line: 0, note: .Unsure(s.log.unsure.clone()) }) }
     if q.output && s.log.cleared > 0 { s.remarks.push(Remark { file: index, line: 0, note: .Cleared(s.log.cleared) }) }
     for r in move s.remarks { mine.remarks.push(r) }
     // The notes of a log that doesn't name its folder count, and its matches don't.

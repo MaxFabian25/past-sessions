@@ -21,17 +21,20 @@ struct Progress {
     database: past.sqlite.Database
 }
 
-@derive(Copy)
 pub struct Outcome {
     pub shown: u64
     /// Lines that couldn't be read.
     pub skipped: u64
     /// Commands whose output the app has thrown away.
     pub cleared: u64
+    /// Why T3 Code's database can't say who wrote some of the messages, or empty.
+    pub unsure: str
 }
 
+/// `threads` has the thread of T3 Code for each session.
 pub fn session(
-    file: past.logs.File, card: past.print.Card, order: Order, mut room: past.reader.Room, mut out: past.out.Out,
+    file: past.logs.File, threads: Map<str, str>, card: past.print.Card, order: Order, mut room: past.reader.Room,
+    mut out: past.out.Out,
 ) -> Outcome
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { past.reader.Problem } {
     let p = Progress { log: past.entry.Log.new(!file.parent.is_empty()), before: [], database: room.database.clone() }
@@ -48,16 +51,16 @@ pub fn session(
             line += 1
         }
         // The next line can say more about a command in the last one.
-        p.broken += past.threads.follow(file, std.num.max(line, 1) - 1, mut p.log, mut p.database).len()
+        p.broken += past.threads.follow(file, threads, std.num.max(line, 1) - 1, mut p.log, mut p.database).len()
         flush(file, card, order, mut p, mut out)
         !out.closed && !(order.line > 0 && p.shown >= 2 * AROUND)
     }?
     p.log.settle()
-    p.broken += past.threads.follow(file, std.u64.MAX, mut p.log, mut p.database).len()
+    p.broken += past.threads.follow(file, threads, std.u64.MAX, mut p.log, mut p.database).len()
     flush(file, card, order, mut p, mut out)
     if order.line > 0 && p.shown < 2 * AROUND { rest(file, card, order, mut p, mut out) }
     if !order.style.json { out.say(past.print.open_line(order.style, card)) }
-    Outcome { shown: p.shown, skipped: long.len() + p.broken, cleared: p.log.cleared }
+    Outcome { shown: p.shown, skipped: long.len() + p.broken, cleared: p.log.cleared, unsure: p.log.unsure.clone() }
 }
 
 fn one(line: [u8], number: u64, last: bool, file: past.logs.File, mut p: Progress) {

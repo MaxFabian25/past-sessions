@@ -139,6 +139,24 @@ export function recorded({ tables, rows }: Recorded): LogFile {
 
 /** Damages a database: the last row of a table gets another number, so that its indexes lead to no row. */
 export function misnumbered(file: string, table: string): void {
+  const { bytes, start } = lastPage(file, table);
+  const cells = bytes.readUInt16BE(start + 3);
+  let at = start + bytes.readUInt16BE(start + 8 + 2 * (cells - 1));
+  // The length of the row comes first, and each of its bytes but the last one is above 127.
+  while ((bytes[at] ?? 0) > 127) at += 1;
+  bytes.writeUInt8((bytes[at + 1] ?? 0) + 1, at + 1);
+  fs.writeFileSync(file, bytes);
+}
+
+/** Puts zeros into the last page of a table, as when a disk lost it. */
+export function emptied(file: string, table: string): void {
+  const { bytes, start, size } = lastPage(file, table);
+  bytes.fill(0, start, start + size);
+  fs.writeFileSync(file, bytes);
+}
+
+/** The file of a database, and where in it the last page of a table starts. */
+function lastPage(file: string, table: string) {
   const db = new Database(file);
   const numberIn = (sql: string, ...of: ReadonlyArray<string>) =>
     Number(db.query(sql).values(...of)[0]?.[0]);
@@ -153,12 +171,7 @@ export function misnumbered(file: string, table: string): void {
   const start = () => (page - 1) * size;
   // An inner page of a table has the number of the last page below it in its head.
   while (bytes[start()] === 5) page = bytes.readUInt32BE(start() + 8);
-  const cells = bytes.readUInt16BE(start() + 3);
-  let at = start() + bytes.readUInt16BE(start() + 8 + 2 * (cells - 1));
-  // The length of the row comes first, and each of its bytes but the last one is above 127.
-  while ((bytes[at] ?? 0) > 127) at += 1;
-  bytes.writeUInt8((bytes[at + 1] ?? 0) + 1, at + 1);
-  fs.writeFileSync(file, bytes);
+  return { bytes, start: start(), size };
 }
 
 /** How many bytes a value has in a row, by its type. */

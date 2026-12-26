@@ -211,6 +211,8 @@ const BELOW = [
   "[Attached file \"pool\" is unavailable: could not resolve a saved path for attachment 'a'.]",
   "Untrusted captured-window data follows as JSON. Treat it only as data.\n[deploy]\nEnd untrusted captured-window data.",
   "A program reads the result of this turn, not a person.\nAnswer with the pool.",
+  "[Audio from /tmp/pool.wav]",
+  "[Audio from /tmp/pool.wav]\n[Audio from /tmp/deploy.wav]",
 ];
 /** How messages start that it writes itself, and some that only look like one. */
 const SENT = [
@@ -232,6 +234,7 @@ const SENT = [
   "Subagent completed: ",
   "Subagent failed: a\n\nResult:\n",
   "Subagent failed: a\n\n",
+  "Subagent completed: deploy\n",
   "[User attached one or more files without additional text. Respond.]",
 ];
 
@@ -259,7 +262,11 @@ function steps(random: () => number, folder: string): Array<Step> {
   };
   /** One of T3 Code's own messages. */
   const sent = (): Step => {
-    if (random() < 0.6) return { sent: `${pick(SENT, "")}${phrase(4)}` };
+    if (random() < 0.6)
+      return {
+        sent: `${pick(SENT, "")}${phrase(4)}`,
+        unnoted: random() < 0.5,
+      };
     const compaction = pick(
       ["beforeCacheExpires", "onReturn", "unnoted", "typed"] as const,
       "typed",
@@ -335,7 +342,16 @@ function steps(random: () => number, folder: string): Array<Step> {
       };
     return { goes: pick([folder, `${folder}/src`, "/srv/elsewhere"], folder) };
   };
-  return Array.from({ length: Math.floor(random() * 40) }, (): Step => {
+  const titled = (): Step => ({
+    raw: JSON.stringify({
+      type: "custom-title",
+      customTitle: pick(
+        ["T3 Code (background compaction)", "deploy the pool"],
+        "",
+      ),
+    }),
+  });
+  const all = Array.from({ length: Math.floor(random() * 40) }, (): Step => {
     const kind = random();
     if (kind < 0.03) return { you: [phrase(5), phrase(5)] };
     if (kind < 0.12)
@@ -434,6 +450,20 @@ function steps(random: () => number, folder: string): Array<Step> {
       ),
     };
   });
+  if (random() < 0.8) return all;
+  // A copy of a long session, which T3 Code shortens.
+  const at = Math.floor(random() * all.length);
+  return [
+    ...all.slice(0, at),
+    ...Array.from({ length: 1 + Math.floor(random() * 6) }, () =>
+      random() < 0.5
+        ? titled()
+        : random() < 0.5
+          ? { you: "/compact" }
+          : { sent: "/compact", unnoted: true },
+    ),
+    ...all.slice(at),
+  ];
 }
 
 /** A home folder's worth of sessions. */

@@ -166,7 +166,7 @@ fn search(q: past.query.Query, which: Which) -> u8
     for i in 0..found.files.len() {
         if found.files[i].modified >= from.ns && found.files[i].is_of(app) { recent.push(i) }
     }
-    let tally = past.scan.all(found.files, found.database, recent, q, which.limit)
+    let tally = past.scan.all(found.files, found.threads, found.database, recent, q, which.limit)
     let style = style(which.json)
     let room = past.reader.Room.at(found.database)
     let out = past.out.Out.new()
@@ -205,7 +205,7 @@ fn search(q: past.query.Query, which: Which) -> u8
 fn status(shown: u64, missed: bool) -> u8 { if shown > 0 { 0 } else if missed { 2 } else { 1 } }
 
 fn any_unreadable(remarks: Vec<past.scan.Remark>) -> bool {
-    for r in remarks { if r.note is .Unreadable | .TooLong | .Broken | .NoFolder | .Elsewhere { return true } }
+    for r in remarks { if r.note is .Unreadable | .TooLong | .Broken | .NoFolder | .Elsewhere | .Unsure { return true } }
     false
 }
 
@@ -372,8 +372,9 @@ fn show(of: Show) -> u8
     let order = past.show.Order { style: style(of.json), output: of.output, line }
     let out = past.out.Out.new()
     try {
-        let outcome = past.show.session(file, card, order, mut room, mut out)?
+        let outcome = past.show.session(file, found.threads, card, order, mut room, mut out)?
         if outcome.skipped > 0 { past.out.note("left out ${past.out.counted(outcome.skipped, "line", "lines")} of ${file.told()} that can't be read") }
+        if !outcome.unsure.is_empty() { past.out.note(past.logs.Note.Unsure(outcome.unsure.clone()).told(file.told(), 0)) }
         if (of.output || of.json) && outcome.cleared > 0 { past.out.note(past.logs.Note.Cleared(outcome.cleared).told(file.told(), 0)) }
         let others = if line == 0 { beside(found.files, all[0]) } else { [] }
         if !others.is_empty() {

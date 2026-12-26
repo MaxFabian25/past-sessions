@@ -673,12 +673,12 @@ test "T3 Code: messages that it writes itself" {
         "Linking https://b.c failed: it refused. Call t3_environment_link again if the user still wants it.",
         "The user declined to link https://b.c.", "The user declined to link a-b.", "The user declined to link a machine.",
         "Background command completed: ls\na", "Background command completed (exit 1): ls", "Background task completed.",
-        "Subagent completed: a", "Subagent failed: a\n\nResult:\nb", "Continue from where you left off.",
+        "Subagent completed: a", "Subagent failed: a\n\nResult:\nb", "Subagent completed: a\nand b", "Subagent failed: a\n\nand b\n\nResult:\nc", "Continue from where you left off.",
         "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]"] { assert passed(text) == "T3: $text" }
     for text in ["Continue where you left off. Then stop.", "Delegated tasks are slow", "The first part [failed] again", "The thread you launched, a, has ended",
         "The user accepted moving this thread to b", "Your steer to thread a was fine", "Update on pull request #7: it is fine", "Update on pull request #7\nwas late, which T3 Code is watching for you:",
         "Pull request #7 is late", "T3 Code stopped watching pull request #7. Why?", "The user linked b", "Linking a to b failed", "The user declined to link the pool.", "The user declined to link a-b.\nWhy?",
-        "The user declined to link the-pool", "The user declined to link the pool-house.", "Background commands are slow", "Background task completed. Why?", "Subagent completed: a\nand b", "Subagent failed again",
+        "The user declined to link the-pool", "The user declined to link the pool-house.", "Background commands are slow", "Background task completed. Why?", "See\nSubagent completed: a", "Subagent failed again",
         "Continue from where you left off, please"] { assert passed(text) == "Person: $text" }
     assert passed("Delegated task a\nwas [completed]") == "Person: Delegated task a\nwas [completed]"
 }
@@ -689,7 +689,8 @@ test "T3 Code: what it puts below a message, and other words above it" {
     let more = "<pull_request_linking>\nLink it.\n\nAlways.\n</pull_request_linking>\nUse `t3_feedback` only when the user asks.\n\n<workspace_folders>\n/a\n</workspace_folders>"
     for below in [info.clone(), "$info\n\n$more", "A program reads the result of this turn, not a person.\nAnswer with JSON.", "[Attached image \"a.png\" is saved at: /a.png]", window,
         "[Attached file \"a\" is unavailable: could not resolve a saved path for attachment 'b'.]", "[Attached file \"a\" is saved at: /a]\n\n$window\n\n$info",
-        "[Optional captured-window context was truncated to fit the prompt budget. Attachments are listed above.]"] {
+        "[Optional captured-window context was truncated to fit the prompt budget. Attachments are listed above.]",
+        "[Audio from /a.wav]", "[Attached file \"a\" is saved at: /a.wav]\n\n[Audio from /a.wav]\n[Audio from /b.wav]"] {
         assert passed("Hello\n\n$below") == "Person: Hello"
         assert passed(below).is_empty()
         // What the person quotes is the person's, with the words below it.
@@ -697,7 +698,10 @@ test "T3 Code: what it puts below a message, and other words above it" {
         assert passed("$below\n\nWhat is this?\n\n$info") == "Person: $below\n\nWhat is this?"
     }
     assert passed("See [Attached image \"a.png\" is saved at: /a.png]") == "Person: See [Attached image \"a.png\" is saved at: /a.png]"
-    assert passed("Hello\n\n[Attached is the plan]") == "Person: Hello\n\n[Attached is the plan]"
+    assert passed("Hello\n[Audio from /a.wav]") == "Person: Hello"
+    assert passed("See [Audio from /a.wav]") == "Person: See [Audio from /a.wav]"
+    assert passed("Hello\n\n[Audio from /a.wav] is loud") == "Person: Hello\n\n[Audio from /a.wav] is loud"
+    assert passed("Hello\n\n[Attached is the plan]") =="Person: Hello\n\n[Attached is the plan]"
     assert passed("<external_mcp_app_a name=\"b\">\nHi\n</external_mcp_app_a>\n\n<external_mcp_app_c>\nHi\n</external_mcp_app_c>\n\nHello") == "Person: Hello"
     assert passed("<external_mcp_app_a>\nHi") == "Person: <external_mcp_app_a>\nHi"
     assert passed("Ultrathink:\nHello") == "Person: Hello"
@@ -746,6 +750,10 @@ test "T3 Code: who sent a message, and its words" {
         let s = past.t3.sent(line.replace("WHO", who).replace("HOW", how).replace("MORE", more).replace("TEXT", "/compact"))?
         assert last(std.text.show(s.by)) == by && s.time == "t" && s.words == "/compact"
     }
+    // The button to go on sends this in the person's name.
+    let button = line.replace("WHO", "user").replace("HOW", "web").replace("MORE", "")
+    assert past.t3.sent(button.replace("TEXT", "Continue where you left off."))?.by is .T3
+    assert past.t3.sent(button.replace("TEXT", "Continue where you left off, please."))?.by is .Person
     // The log of Claude Code has the same command with other spaces.
     let review = past.t3.sent(line.replace("MORE", "").replace("TEXT", "Ultrathink:\\n$$review  the\\npool $$deploy"))?
     assert review.words == past.t3.words("/review the pool\n/deploy")
@@ -778,6 +786,11 @@ test "T3 Code: a message waits for its writer when a thread can tell" {
     past.t3.add("Three", false, 4, "u", mut log)
     past.t3.add("Four", true, 5, "v", mut log)
     assert told(log) == ["LeadAgent One", "LeadAgent Four", "Asks Two", "Asks Three"]
+    // The person can have the words of T3 Code, too. An agent's subagent has no thread to ask.
+    past.t3.add("Subagent failed: five", false, 6, "w", mut log)
+    past.t3.add("Subagent failed: six", true, 7, "x", mut log)
+    assert told(log) == ["LeadAgent One", "LeadAgent Four", "Asks Two", "Asks Three", "Asks Subagent failed: five"]
+    let _ = log.pointers.pop()?
     let three = log.pointers.pop()?
     let two = log.pointers.pop()?
     log.place(three, 0, .Said { role: .You, text: "Three" })
@@ -807,6 +820,28 @@ test "Claude Code: which program ran it" {
         past.claude.read(line.replace("WHICH", which).replace("TEXT", text), 4, .All, mut log)?
         let said = told(log)
         assert (if said.is_empty() { "" } else { said[0].clone() }) == wanted && log.pointers.len() == points
+    }
+}
+
+test "Claude Code: a copy that T3 Code shortens" {
+    let line = "{\"type\":\"user\",\"timestamp\":\"t\",\"entrypoint\":\"WHICH\",\"message\":{\"role\":\"user\",\"content\":\"TEXT\"}}"
+    let compact = line.replace("WHICH", "t3-code").replace("TEXT", "<command-name>/compact</command-name>")
+    let title = "{\"type\":\"custom-title\",\"customTitle\":\"TEXT\"}"
+    let copy = title.replace("TEXT", "T3 Code (background compaction)")
+    let other = title.replace("TEXT", "The pool")
+    let ways: Vec<(Vec<str>, u64)> = [
+        ([copy.clone(), compact.clone()], 0), ([copy.clone(), copy.clone(), compact.clone(), copy.clone()], 0),
+        // T3 Code sends it once, and the thread goes on in the copy under a title of its own.
+        ([copy.clone(), compact.clone(), copy.clone(), compact.clone()], 1), ([copy.clone(), compact.clone(), other.clone(), compact.clone()], 1),
+        ([copy.clone(), other.clone(), compact.clone()], 1), ([other.clone(), compact.clone()], 1), ([compact.clone(), copy.clone()], 1),
+        ([other, copy.clone(), compact], 0), ([copy.clone(), line.replace("WHICH", "cli").replace("TEXT", "/compact")], 1),
+        ([copy.clone(), line.replace("WHICH", "t3-code").replace("TEXT", "/compact the pool")], 1),
+        ([copy.replace("background", "other"), line.replace("WHICH", "t3-code").replace("TEXT", "/compact")], 1),
+    ]
+    for (lines, left) in ways {
+        let log = past.entry.Log.new(false)
+        for k in 0..lines.len() { past.claude.read(lines[k], k + 1, .All, mut log)? }
+        assert log.pointers.len() == left && log.strange.is_empty()
     }
 }
 
