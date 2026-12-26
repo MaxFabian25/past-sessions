@@ -275,19 +275,21 @@ describe.each([
       ]),
     );
 
-  test("sessions that releases of 2025 wrote", () => {
-    for (const [title, story] of EARLY) {
-      expect(show(before, title)).toEqual([...story]);
-      // Version 2 had the person's messages of this one, so they could take the second one back.
-      const isLess = title === "Taken back later, 1.0.150";
-      expect(show(after, title)).toEqual(
-        isLess ? [you("xi one"), agent("Done")] : [...story],
-      );
-    }
-    if (NUMBERS.length === 0) return;
-    const { stdout } = run(copy, ["said", "nu"]);
-    expect(last(stdout)).toBe("2 matches in 1 of 29 sessions.");
-  });
+  test.skipIf(NUMBERS.length === 0)(
+    "sessions that releases of 2025 wrote",
+    () => {
+      for (const [title, story] of EARLY) {
+        expect(show(before, title)).toEqual([...story]);
+        // Version 2 had the person's messages of this one, so they could take the second one back.
+        const isLess = title === "Taken back later, 1.0.150";
+        expect(show(after, title)).toEqual(
+          isLess ? [you("xi one"), agent("Done")] : [...story],
+        );
+      }
+      const { stdout } = run(copy, ["said", "nu"]);
+      expect(last(stdout)).toBe("2 matches in 1 of 29 sessions.");
+    },
+  );
 
   test.each(Object.keys(STORIES))("%s", (title) => {
     const story = STORIES[title] ?? [];

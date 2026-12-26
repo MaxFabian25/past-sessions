@@ -87,8 +87,8 @@ export function formsIn(file: string): Forms {
   return out;
 }
 
-/** The tables of T3 Code whose data matters here, and what makes a kind of row in each. */
 export const THREADS = "orchestration_v2_projection_";
+/** The tables of T3 Code whose data matters here, and what makes a kind of row in each. */
 export const TABLES: Readonly<Record<string, (data: Any) => string>> = {
   threads: () => "thread",
   provider_threads: (data) => `session of ${data.get("driver").text}`,

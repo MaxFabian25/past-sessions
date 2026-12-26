@@ -22,6 +22,7 @@ import {
   PATCHES,
   person,
   problem,
+  QUESTIONS,
   rowsIn,
   turns,
   until,
@@ -31,16 +32,6 @@ import type { App, Call, RecordError, Turn } from "./record-opencode.ts";
 
 const bash = (command: string, more: object = {}): Turn => [
   ["bash", { command, description: "x", ...more }],
-];
-const QUESTIONS = [
-  {
-    question: "How big?",
-    header: "Size",
-    options: [
-      { label: "Small", description: "one file" },
-      { label: "Large", description: "all" },
-    ],
-  },
 ];
 /** A command that prints more than OpenCode keeps in its notes, and then `end`. */
 const long = (end: string) =>
@@ -133,7 +124,6 @@ const first = (call: Call, web: string) => {
     send,
     done,
     say,
-    messages,
     runs,
     quiet,
     permission,
@@ -712,8 +702,8 @@ const record = (paths: ReadonlyArray<string>) =>
               ]),
             );
             yield* later(second.call, web, ids);
-            for (const one of files.late)
-              yield* once(paths.at(-2) ?? "", home, "import", one);
+            for (const saved of files.late)
+              yield* once(one, home, "import", saved);
             return yield* rowsIn(file);
           }),
         );
@@ -732,10 +722,7 @@ const record = (paths: ReadonlyArray<string>) =>
 
 if (import.meta.main)
   await Effect.gen(function* () {
-    const paths = yield* Effect.try({
-      try: () => process.argv.slice(2),
-      catch: problem,
-    });
+    const paths = process.argv.slice(2);
     if (paths.length < 2)
       return yield* problem(
         "usage: bun scripts/record-takeover.ts OLDER… VERSION-1 VERSION-2",
