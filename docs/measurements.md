@@ -292,3 +292,29 @@ The most memory of any was 64 MB.
 On the laptop, with 4 threads of a processor from 2015, 2.9 GB of logs and a database of 3.3 GB, `past said deploy` took 3.6 s to 4.3 s without T3 Code and 4.0 s to 4.9 s with it, `past ran deploy` 4.9 s and 6.1 s, and `past touched package.json` 3.8 s and 4.9 s.
 
 On the PC, which has four times as much in its database as the runner, and which runs 8 workers in place of 4, the table suggests about 0.2 s more for `said`, 0.5 s for `ran`, and 0.7 s for `touched`, as long as the pages are in memory. The aim is that no search there takes more than half a second longer: `said` meets it, `ran` just meets it, and `touched` misses it. The first search after a start misses it with all three. That couldn't be measured, because the load was above 100 all day. With such a load and little free memory, one search for messages took more than 30 s with T3 Code's database, and 9 s without it.
+
+### After the second review
+
+**A review found notes from T3 Code that counted as yours,** such as `Update on pull request #7 (…), which T3 Code is watching for you:`. Neither reader knew them, so comparing the two couldn't show it. Since then, [t3-code-messages.md](t3-code-messages.md) lists every message that T3 Code's source has, and `tests/real-speakers.ts` asks T3 Code's database who wrote each message that `past` gives to you. This is its result for the PC's real logs on 26 December 2026: 478 sessions, of which 385 ran in T3 Code. Both programs were asked within twenty minutes.
+
+| What `past` said                                    | Before the review | Now   |
+| --------------------------------------------------- | ----------------- | ----- |
+| Messages that count as yours                        | 3,316             | 1,216 |
+| Of these, written by T3 Code                        | 1,182             | 0     |
+| Of these, a `/compact` that T3 Code sent            | 818               | 0     |
+| Of these, written by another agent                  | 57                | 0     |
+| Your messages in the database that the answer lacks | 4 of 193          | 0     |
+
+Now 776 of the 1,216 are yours in the database, too, 131 are yours in the thread that a session was copied from, and 309 are your answers to an agent's questions.
+
+**The check also found a mistake that the review hadn't:** when one app can't go on with a run and T3 Code starts another one for the rest, `past` took all of the run as there when one of the two had a log. So the part of the other one was missing. That is so in 4 of the PC's 34,115 runs. Now each part counts for itself.
+
+| Check since that review                      | Size                                        | Result                         |
+| -------------------------------------------- | ------------------------------------------- | ------------------------------ |
+| Both readers, random logs and databases      | 446 sets, 96,498 questions, 753,878 matches | no difference                  |
+| Beside a program that writes, both databases | 12,647 answers                              | none wrong                     |
+| Damaged databases of both                    | 618 runs                                    | each ended with an exit status |
+| Damaged databases of T3 Code, beside SQLite  | 296 databases, 888 questions                | nothing missing without a note |
+| Planted mistakes, chosen for the new rules   | 51                                          | 50 noticed                     |
+
+The one that wasn't noticed matters only when an entry names a session in which the app never started. No real run has that. The real threads in the table at the top and the times weren't measured again.

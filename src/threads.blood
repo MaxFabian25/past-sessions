@@ -202,8 +202,9 @@ pub fn follow(file: past.logs.File, end: u64, mut log: past.entry.Log, mut db: p
 }
 
 /// Who wrote the message at `p`. The thread can have the same words more than once, and then the last one before that time is
-/// it. T3 Code has no entry when it shortens a copy of a session, so a `/compact` without one before it is T3 Code's. Another
-/// message without an entry is the person's, and so is each one when the thread isn't there.
+/// it. With several at the same time, it is the person's when one of them is. T3 Code has no entry when it shortens a copy of a
+/// session, so a `/compact` without one before it is T3 Code's. Another message without an entry is the person's, and so is
+/// each one when the thread isn't there.
 fn writer(file: past.logs.File, p: past.entry.Pointer, mut log: past.entry.Log, mut db: past.sqlite.Database) -> past.t3.Writer needs { std.sys.Fs, std.sys.Clock } {
     if !log.asks { return .Person }
     if log.sent is .None { log.sent = (try sent(file.messages, file.thread, mut db)).ok() }
@@ -217,13 +218,15 @@ fn writer(file: past.logs.File, p: past.entry.Pointer, mut log: past.entry.Log, 
     let at = ""
     for s in all {
         if s.words != words || (is_compact && s.time > p.time) { continue }
-        let is_nearer = by is .None || (if s.time > p.time { at > p.time && s.time < at } else { at > p.time || s.time >= at })
-        if !is_nearer { continue }
+        let is_nearer = if s.time > p.time { at > p.time && s.time < at } else { at > p.time || s.time > at }
+        if !(by is .None || is_nearer || (s.time == at && rank(s.by) > rank(by ?? .T3))) { continue }
         by = .Some(s.by)
         at = s.time.clone()
     }
     by ?? if is_compact { .T3 } else { .Person }
 }
+
+fn rank(by: past.t3.Writer) -> u8 { match by { .Person => 2, .Agent => 1, _ => 0 } }
 
 /// Who sent each message to the agent in a thread.
 fn sent(path: str, thread: str, mut db: past.sqlite.Database) -> Vec<past.t3.Sent> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {

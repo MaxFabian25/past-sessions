@@ -501,6 +501,18 @@ describe("a thread of which some runs have a log", () => {
       ]);
   });
 
+  test("a part of a run counts from the log of an earlier start, too", () => {
+    const home = homeOf(
+      story(first, { id: apart(1) }),
+      inT3(first, { gone: true, earlier: apart(1) }, { id: ID, app: "codex" }),
+      inT3(second, { goesOn: true }, { id: apart(2), start }),
+    );
+    expect(threadsIn(home, "said", "pool")).toMatchObject([
+      { session: apart(2), text: "Now test the pool" },
+      { session: apart(1), text: "Fix the pool" },
+    ]);
+  });
+
   test("a part of a run counts when T3 Code has its session under a newer ID", () => {
     const home = homeOf(
       inT3(first, { gone: true, renamed: apart(3) }, { id: apart(1) }),
@@ -1525,6 +1537,19 @@ describe("/compact in the log of Claude Code", () => {
     // Without the log, T3 Code's own entries say the same.
     const gone = homeOf(inT3(steps, { gone: true }));
     expect(said(gone, THREAD)).toEqual([first, second, ...rest]);
+  });
+
+  test("one at the same moment as T3 Code's is yours", () => {
+    const all: ReadonlyArray<Step> = [
+      { sent: "/compact", compaction: "beforeCacheExpires" },
+      { you: "/compact" },
+    ];
+    // The index can have them in any order.
+    for (const steps of [all, all.toReversed(), [...all, { agent: "Twelve" }]])
+      expect(said(homeOf(inT3(steps, {}, { pace: 0 }))).slice(0, 2)).toEqual([
+        ["you", "/compact"],
+        ["you", "/compact"],
+      ]);
   });
 
   test("T3 Code doesn't note one that it sends to a copy of a session", () => {

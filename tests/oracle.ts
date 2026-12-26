@@ -2055,13 +2055,17 @@ function entryIn(
         core(quotesInThread(one.get("text").text.replace(DEEPEST, ""))) ===
         core(text),
     )
-    .map((one) => ({ one, at: timeOf(one) }))
+    .map((one) => ({ at: timeOf(one), role: writtenIn(one)?.role }))
     .toSorted((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
   const nearest =
     all.findLast(({ at }) => at <= time) ?? (isCompact ? undefined : all[0]);
   // T3 Code doesn't note each `/compact` of its own.
   if (nearest === undefined) return isCompact ? undefined : own;
-  const role = writtenIn(nearest.one)?.role;
+  // With several at the same time, it is the person's when one of them is.
+  const roles = new Set(
+    all.filter(({ at }) => at === nearest.at).map((one) => one.role),
+  );
+  const role = ["you", "lead agent"].find((one) => roles.has(one));
   return role === undefined ? undefined : { role, text };
 }
 

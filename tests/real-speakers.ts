@@ -72,6 +72,8 @@ interface Held {
   /** Which of its own messages it is, in T3 Code's words. */
   readonly kind: string;
   readonly run: string;
+  /** What the thread calls the session that it is from. */
+  readonly part: string;
 }
 
 const heldOf = (row: Any): Held => {
@@ -100,6 +102,7 @@ const heldOf = (row: Any): Held => {
         ? [by, source, about].filter((word) => word !== "").join(", ")
         : `/compact, ${idle}`,
     run: row.get("run_id").text,
+    part: row.get("provider_thread_id").text,
   };
 };
 
@@ -167,7 +170,7 @@ function threadIn(db: Database, id: string) {
   return {
     entries: once(() =>
       all(
-        `SELECT run_id, payload_json FROM ${TABLE}turn_items WHERE thread_id = ? AND type = 'user_message' ORDER BY ordinal`,
+        `SELECT run_id, provider_thread_id, payload_json FROM ${TABLE}turn_items WHERE thread_id = ? AND type = 'user_message' ORDER BY ordinal`,
       ).map(heldOf),
     ),
     /** Only this table has what T3 Code wrote itself. The index keeps it from going through the agent's messages. */
@@ -190,18 +193,16 @@ function threadIn(db: Database, id: string) {
           ),
       ),
     ),
-    /** The runs of each session. */
+    /** Each session that a run was in. */
     runs: once(() =>
-      Map.groupBy(
-        all(
-          `SELECT run_id, payload_json FROM ${TABLE}run_attempts WHERE thread_id = ?`,
-        ).map((row) => ({
-          run: row.get("run_id").text,
-          session: parsed(row.get("payload_json").text).get("nativeThreadId")
-            .text,
-        })),
-        ({ session }) => session,
-      ),
+      all(
+        `SELECT run_id, provider_thread_id, payload_json FROM ${TABLE}run_attempts WHERE thread_id = ?`,
+      ).map((row) => ({
+        run: row.get("run_id").text,
+        part: row.get("provider_thread_id").text,
+        session: parsed(row.get("payload_json").text).get("nativeThreadId")
+          .text,
+      })),
     ),
   };
 }
@@ -287,14 +288,16 @@ function compare(
       `${ONLY}${origin === "" ? "" : "a copy, "}${line.get("entrypoint").text || one.get("app").text}, ${words.startsWith("/") ? (/^\/[a-z-]+$/.test(words) ? words : "a command with words") : "a text"}`,
     );
   }
-  const own = new Set(
-    thread
-      .runs()
-      .get(session)
-      ?.map(({ run }) => run),
-  );
+  // Another app can go on with a run, and then the entry says which of the two sessions it is from.
+  const isHere = ({ run, part }: Held) => {
+    const all = thread.runs().filter((one) => one.run === run);
+    const some = all.filter((one) => one.part === part);
+    return (some.length === 0 ? all : some).some(
+      (one) => one.session === session,
+    );
+  };
   for (const held of thread.entries()) {
-    if (held.by !== "you" || !own.has(held.run)) continue;
+    if (held.by !== "you" || !isHere(held)) continue;
     const words = wordsOf(held.text);
     if (words === "") continue;
     count("yours in the database, in all");
