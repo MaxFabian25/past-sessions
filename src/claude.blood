@@ -79,7 +79,7 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
         let .Some(message) = past.json.field(top, "message")? else { return }
         let .Some(content) = past.json.field(message, "content")? else { return }
         if content.kind()? == .Str {
-            if want.said() { said(.Agent, content.as_str()?, number, r.time, mut log) }
+            if want.said() { log.said(.Agent, content.as_str()?, number, r.time) }
             return
         }
         past.json.each(content) { block => from_agent(block, message, number, r.time, want, mut log)? }?
@@ -131,7 +131,7 @@ fn Record.heard(r: Record, text: str, number: u64, to_subagent: bool, mut log: p
         return
     }
     let role: past.entry.Role = if to_subagent { .LeadAgent } else { .You }
-    if text.starts_with("/") { log.point(number, r.time, "", text, .Some(role)) } else { said(role, text.clone(), number, r.time, mut log) }
+    if text.starts_with("/") { log.point(number, r.time, "", text, .Some(role)) } else { log.said(role, text.clone(), number, r.time) }
 }
 
 /// The first `count` texts of a message, one below the other.
@@ -199,11 +199,6 @@ fn by_hand(text: str, number: u64, time: str, want: past.entry.Want, mut log: pa
 /// The text of a tag, without white space around it.
 fn tagged(text: str, name: str) -> str { past.text.between(text, "<$name>", "</$name>").trim().clone() }
 
-fn said(role: past.entry.Role, move text: str, number: u64, time: str, mut log: past.entry.Log) {
-    if text.trim_view().is_empty() { return }
-    log.found.push(past.entry.Entry { line: number, time: time.clone(), what: .Said { role, text } })
-}
-
 /// One part of an agent's `message`: a text, or a tool that it called.
 fn from_agent(
     block: std.json.Cursor, message: std.json.Cursor, number: u64, time: str, want: past.entry.Want, mut log: past.entry.Log,
@@ -214,12 +209,12 @@ fn from_agent(
         log.thought.id = past.json.text_in(message, "id")?
         // Newer models write as a second block of thinking what they tell the person before they use a tool.
         if want.said() && !before.is_empty() && before == log.thought.id && past.json.text_in(message, "model")?.starts_with("claude") {
-            said(.Agent, past.json.text_in(block, "thinking")?, number, time, mut log)
+            log.said(.Agent, past.json.text_in(block, "thinking")?, number, time)
         }
         return
     }
     if kind == "text" {
-        if want.said() { said(.Agent, past.json.text_in(block, "text")?, number, time, mut log) }
+        if want.said() { log.said(.Agent, past.json.text_in(block, "text")?, number, time) }
         return
     }
     if kind != "tool_use" { return }
@@ -238,10 +233,10 @@ fn from_agent(
             log.wait(past.entry.Pending { id, line: number, time: time.clone(), what: [.Touched { file, how, command: "" }] })
         }
     }
-    if want.said() && name == "ExitPlanMode" { said(.Agent, past.json.text_in(input, "plan")?, number, time, mut log) }
+    if want.said() && name == "ExitPlanMode" { log.said(.Agent, past.json.text_in(input, "plan")?, number, time) }
     if want.said() && name == "AskUserQuestion" {
         if past.json.field(input, "questions")? is .Some(questions) {
-            past.json.each(questions) { q => said(.Agent, asked(q)?, number, time, mut log) }?
+            past.json.each(questions) { q => log.said(.Agent, asked(q)?, number, time) }?
         }
     }
 }
@@ -301,19 +296,14 @@ const LEFT_RUNNING: [str; 4] = [
     "Monitor started (",
 ]
 
-fn starts_with_one(text: str, starts: [str]) -> bool {
-    for start in starts { if text.starts_with(start) { return true } }
-    false
-}
-
 /// How a command ended. A failed one starts its output with `Exit code 1`.
 fn ending(failed: bool, content: str, result: Option<std.json.Cursor>) -> past.entry.Ending fails { std.json.Bad } {
     if failed {
-        if starts_with_one(content, REFUSALS) { return past.entry.Ending.of(.Refused) }
+        if past.entry.starts_with_one(content, REFUSALS) { return past.entry.Ending.of(.Refused) }
         let exit: Option<i64> = if content.starts_with("Exit code ") { leading_number(content[10..]) } else { .None }
         return past.entry.Ending { result: .Failed, exit }
     }
-    if starts_with_one(content, LEFT_RUNNING) { return past.entry.Ending.of(.Background) }
+    if past.entry.starts_with_one(content, LEFT_RUNNING) { return past.entry.Ending.of(.Background) }
     if result is .Some(r) {
         for id in ["backgroundTaskId", "taskId"] {
             if !past.json.text_in(r, id)?.is_empty() { return past.entry.Ending.of(.Background) }
@@ -355,7 +345,7 @@ fn answered(answers: std.json.Cursor, number: u64, time: str, mut log: past.entr
         let answer = past.json.message(f.value)?
         if answer.is_empty() { continue }
         past.text.Seam.Line.add(mut question, answer)
-        said(.You, question, number, time, mut log)
+        log.said(.You, question, number, time)
     }
 }
 

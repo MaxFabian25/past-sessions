@@ -45,7 +45,6 @@ pub struct Which {
     json: bool
 }
 
-/// Find messages.
 @derive(cli.Command)
 pub struct Said {
     @cli.Command(positional: true, value_name: "TEXT", help: "What to find. Each TEXT has to be in the same message")
@@ -53,7 +52,6 @@ pub struct Said {
     which: Which
 }
 
-/// Find shell commands.
 @derive(cli.Command)
 pub struct Ran {
     @cli.Command(positional: true, value_name: "TEXT", help: "What to find. Each TEXT has to be in the same command")
@@ -65,7 +63,6 @@ pub struct Ran {
     which: Which
 }
 
-/// Find who touched a file.
 @derive(cli.Command)
 pub struct Touched {
     @cli.Command(positional: true, value_name: "FILE", help: "A name, the end of a path, or a whole path. With / at the end, everything in that folder")
@@ -73,11 +70,9 @@ pub struct Touched {
     which: Which
 }
 
-/// List sessions.
 @derive(cli.Command)
 pub struct Sessions { which: Which }
 
-/// Print one session.
 @derive(cli.Command)
 pub struct Show {
     @cli.Command(positional: true, value_name: "SESSION[:LINE]", help: "The start of the ID of a session or of its thread in T3 Code, or the path of its log, and a line of it")
@@ -225,7 +220,7 @@ fn summary(tally: past.scan.Tally, files: Vec<past.logs.File>, matches: u64) -> 
     let with: Set<str> = Set.new()
     for s in tally.searched {
         let top = files[s.file].whole()
-        for _ in 0..16 {
+        for _ in 0..past.logs.MOST_PARENTS {
             let up = parents.lookup(top) ?? ""
             if up.is_empty() { break }
             top = up

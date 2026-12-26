@@ -29,7 +29,7 @@ pub struct Remark {
 /// A log that was searched.
 pub struct Searched {
     pub file: u64
-    /// Codex: the session that started this one as a subagent.
+    /// Codex, Antigravity and OpenCode: the session that started this one as a subagent, or empty.
     pub parent: str
     pub matches: u64
 }

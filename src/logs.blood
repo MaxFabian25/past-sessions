@@ -1,6 +1,9 @@
 /// Finds the logs of all apps, and what a session is called.
 namespace past.logs
 
+/// Subagents can have subagents. This also ends a circle in damaged logs.
+pub const MOST_PARENTS: u64 = 16
+
 pub struct File {
     pub app: past.entry.App
     /// The ID in its name, such as `7c1e52d0-4b0e-4c55-9d0a-2f6f3d1f8a11`, or `agent-a51c0f3e` for a subagent of Claude.
@@ -43,7 +46,7 @@ pub struct File {
     pub size: u64 = 0
 }
 
-/// A folder that could not be looked through.
+/// A folder, a log or a database that could not be read, or a part of one.
 pub struct Trouble {
     pub path: str
     pub why: str
@@ -178,7 +181,7 @@ fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { st
     let children: Vec<str> = []
     for k in 0..all.len() {
         let top = k
-        for _ in 0..16 {
+        for _ in 0..MOST_PARENTS {
             if !all[top].is_inner() { break }
             top = place.lookup(all[top].parent) ?? break
         }
@@ -243,7 +246,7 @@ fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { st
     for k in 0..found.files.len() {
         if !found.files[k].thread.is_empty() { continue }
         let up = found.files[k].parent.clone()
-        for _ in 0..16 {
+        for _ in 0..MOST_PARENTS {
             if up.is_empty() { break }
             if threads.lookup(up) is .Some(id) {
                 found.files[k].thread = id
@@ -324,20 +327,10 @@ fn address(home: str) -> str needs { std.sys.Fs } {
 
 /// `id` as a part of an address, written as T3 Code does.
 fn in_address(id: str) -> str {
-    let bytes: [u8] = id
-    let out = std.bytes.Bytes.new()
-    for b in bytes {
-        if std.text.is_ascii_alnum(b) || b == '-' || b == '_' { out.push_byte(b) }
-        else {
-            out.push_byte('%')
-            out.push_byte(HEX[(b >> 4).to_u64()])
-            out.push_byte(HEX[(b & 15).to_u64()])
-        }
-    }
-    (try out.to_str()).ok() ?? ""
+    let out = ""
+    std.enc.push_percent(mut out, id, .Component)
+    out.replace(".", "%2E").replace("~", "%7E")
 }
-
-const HEX: [u8; 16] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F']
 
 /// The address that opens the thread of `file`, or empty.
 pub fn Found.link(found: Found, file: File) -> str {
@@ -424,7 +417,7 @@ fn antigravity(home: str, in_t3: bool, mut db: past.sqlite.Database, mut found: 
 fn subagents(folder: str, parent: str, depth: u64, mut found: Found) needs { std.sys.Fs } {
     for name in names_in(folder, mut found.troubles) {
         let path = std.path.join(folder, name)
-        if name.starts_with("agent-") && name.ends_with(".jsonl") {
+        if name.starts_with(AGENT) && name.ends_with(".jsonl") {
             add(File { app: .Claude, id: name[0..name.len() - 6].clone(), parent: parent.clone(), path }, mut found)
         } else if depth > 0 && !name.contains(".") {
             subagents(path, parent, depth - 1, mut found)
@@ -613,22 +606,13 @@ pub fn short_ids(files: Vec<File>) -> Vec<str> {
     for k in 0..order.len() {
         let file = files[order[k]]
         let length = least_shown(file)
-        if k > 0 { length = std.num.max(length, shared(file.id, files[order[k - 1]].id) + 1) }
-        if k + 1 < order.len() { length = std.num.max(length, shared(file.id, files[order[k + 1]].id) + 1) }
+        if k > 0 { length = std.num.max(length, std.bytes.common_prefix_len(file.id, files[order[k - 1]].id) + 1) }
+        if k + 1 < order.len() { length = std.num.max(length, std.bytes.common_prefix_len(file.id, files[order[k + 1]].id) + 1) }
         lengths[order[k]] = std.num.min(length, file.id.len())
     }
     let out: Vec<str> = []
     for i in 0..files.len() { out.push(past.text.clean(files[i].id[0..files[i].id.floor_char_boundary(lengths[i])], true)) }
     out
-}
-
-/// How many bytes two IDs have in common from the start.
-fn shared(a: str, b: str) -> u64 {
-    let x: [u8] = a
-    let y: [u8] = b
-    let i: u64 = 0
-    while i < x.len() && i < y.len() && x[i] == y[i] { i += 1 }
-    i
 }
 
 /// What a log says about its session.
