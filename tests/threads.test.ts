@@ -14,6 +14,7 @@ import {
   last,
   misfiled,
   misnumbered,
+  mistyped,
   shown,
   story,
 } from "./homes.ts";
@@ -1685,8 +1686,68 @@ describe("/compact in the log of Claude Code", () => {
       const none = spoil(() => undefined);
       change(none, `DELETE FROM ${entries} WHERE ${isGone("Mind the herons")}`);
       expect(look(none)).toEqual(told("", 2));
+      // The index says that an entry is a message, and the entry says that it isn't.
+      const other = spoil((file) => {
+        mistyped(file, entries, isGone("Feed the herons"));
+      });
+      expect(look(other)).toEqual(told(NOTE, 1));
     },
   );
+
+  test("without the list of threads, all messages are yours, and the note names the database", () => {
+    const home = homeOf(
+      inT3([{ hears: "Mind the herons", sender: "a", bare: true }]),
+    );
+    const ask = () => {
+      const { exitCode, stdout, stderr } = run(home, [
+        "said",
+        "herons",
+        "--json",
+      ]);
+      return {
+        exitCode,
+        roles: answersIn(stdout).map(({ role }) => role),
+        stderr,
+      };
+    };
+    expect(ask()).toEqual({ exitCode: 0, roles: ["lead agent"], stderr: "" });
+    const file = path.join(home, ".t3/userdata/statev2.sqlite");
+    emptied(file, `${P}threads`);
+    expect(ask()).toEqual({
+      exitCode: 0,
+      roles: ["you"],
+      stderr: `past: can't read ${file}: the database is damaged\n`,
+    });
+  });
+
+  test("a note says it when another entry has the words of a bad one", () => {
+    const home = homeOf(
+      inT3([
+        { you: "Go on with the herons" },
+        { hears: "Go on with the herons", sender: "a", bare: true },
+      ]),
+    );
+    const ask = () => {
+      const { stdout, stderr } = run(home, ["said", "herons", "--json"]);
+      return {
+        roles: answersIn(stdout)
+          .map(({ role }) => role ?? "")
+          .toSorted(),
+        stderr,
+      };
+    };
+    expect(ask()).toEqual({ roles: ["lead agent", "you"], stderr: "" });
+    change(
+      home,
+      `UPDATE ${P}turn_items SET payload_json = substr(payload_json, 1, 40) WHERE type = 'user_message' AND json_extract(payload_json, '$.createdBy') = 'agent'`,
+    );
+    const { roles, stderr } = ask();
+    // The first entry answers for both messages.
+    expect(roles).toEqual(["you", "you"]);
+    expect(stderr).toMatch(
+      /^past: can't tell who wrote some messages in \S+\.jsonl, because T3 Code's database can't be read: the database is damaged\n$/,
+    );
+  });
 
   /** T3 Code makes a copy of a long session with this title, and shortens that. */
   const titled = (customTitle: string): Step => ({

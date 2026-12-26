@@ -229,13 +229,11 @@ fn writer(file: past.logs.File, threads: Map<str, str>, p: past.entry.Pointer, m
         by = .Some(s.by)
         at = s.time.clone()
     }
-    if by is .Some(who) { return who }
+    // The entry that can't be read can have the same words as this one.
     let gap = log.senders[at_thread].gap.clone()
-    if !gap.is_empty() {
-        log.unsure = gap
-        return by_words
-    }
-    if is_compact { .T3 } else { by_words }
+    if !gap.is_empty() { log.unsure = gap.clone() }
+    if by is .Some(who) { return who }
+    if is_compact && gap.is_empty() { .T3 } else { by_words }
 }
 
 fn rank(by: past.t3.Writer) -> u8 { match by { .Person => 2, .Agent => 1, _ => 0 } }
@@ -259,7 +257,11 @@ fn sent_in(mut d: past.sqlite.Database, files: past.sqlite.Files, thread: str) -
             gap = "an entry there is longer than 16 MiB"
             continue
         }
-        if d.word(at[0]) != MESSAGE { continue }
+        if d.word(at[0]) != MESSAGE {
+            // The index says that it is one.
+            if by_type { gap = past.reader.Problem.BadDatabase.message() }
+            continue
+        }
         match try past.t3.sent(d.text(at[1])) { .Ok(s) => out.push(s), .Err(_) => gap = past.reader.Problem.BadDatabase.message() }
     }
     (out, gap)

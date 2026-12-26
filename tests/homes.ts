@@ -155,6 +155,34 @@ export function emptied(file: string, table: string): void {
   fs.writeFileSync(file, bytes);
 }
 
+/**
+ * Gives the last message of a thread another type in the table with this name, and leaves the indexes as they were. `where`
+ * finds the message.
+ */
+export function mistyped(file: string, table: string, where: string): void {
+  const [type, other] = ["user_message", "user_messagf"];
+  const db = new Database(file);
+  // The other type comes right after the first one in the order of an index, so the place of the entry stays right.
+  db.run(`UPDATE ${table} SET type = '${other}' WHERE ${where}`);
+  const [size = 0] = db.query("PRAGMA page_size").values().flat().map(Number);
+  db.run("PRAGMA journal_mode = DELETE");
+  db.close();
+  const bytes = fs.readFileSync(file);
+  let changed = 0;
+  for (
+    let at = bytes.indexOf(other);
+    at >= 0;
+    at = bytes.indexOf(other, at + 1)
+  ) {
+    // A page of an index starts with a 2 or a 10.
+    if (![2, 10].includes(bytes[at - (at % size)] ?? 0)) continue;
+    bytes.write(type, at);
+    changed += 1;
+  }
+  if (changed === 0) throw new Error(`No index of ${table} has the type`);
+  fs.writeFileSync(file, bytes);
+}
+
 /** The file of a database, and where in it the last page of a table starts. */
 function lastPage(file: string, table: string) {
   const db = new Database(file);
