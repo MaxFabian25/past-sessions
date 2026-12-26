@@ -118,14 +118,6 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
     else if !log.items { call(p, number, time, want, mut log)? }
 }
 
-fn add(move what: past.entry.What, number: u64, time: str, mut log: past.entry.Log) {
-    log.found.push(past.entry.Entry { line: number, time: time.clone(), what })
-}
-
-fn said(role: past.entry.Role, move text: str, number: u64, time: str, mut log: past.entry.Log) {
-    if !text.trim_view().is_empty() { add(.Said { role, text }, number, time, mut log) }
-}
-
 fn event(p: std.json.Cursor, number: u64, time: str, want: past.entry.Want, mut log: past.entry.Log) fails { std.json.Bad } {
     let kind = past.json.text_in(p, "type")?
     check(kind, EVENTS, "event_msg", mut log)
@@ -136,7 +128,7 @@ fn event(p: std.json.Cursor, number: u64, time: str, want: past.entry.Want, mut 
     } else if kind == "user_message" {
         if want.said() { past.t3.add(past.json.text_in(p, "message")?, log.subagent, number, time, mut log) }
     } else if kind == "agent_message" {
-        if want.said() { said(.Agent, past.json.text_in(p, "message")?, number, time, mut log) }
+        if want.said() { log.said(.Agent, past.json.text_in(p, "message")?, number, time) }
     } else if kind == "patch_apply_end" {
         // This says more than the patch itself, which came before it. A shell command that made the patch has the same ID, and
         // its own end is still to come.
@@ -154,23 +146,23 @@ fn finished(
     if kind == "UserMessage" || kind == "AgentMessage" {
         if want.said() {
             let text = match past.json.field(item, "content")? { .Some(c) => past.json.message(c)?, .None => "" }
-            if kind == "UserMessage" { past.t3.add(text, log.subagent, number, time, mut log) } else { said(.Agent, text, number, time, mut log) }
+            if kind == "UserMessage" { past.t3.add(text, log.subagent, number, time, mut log) } else { log.said(.Agent, text, number, time) }
         }
     } else if kind == "Plan" {
-        if want.said() { said(.Agent, past.json.text_in(item, "text")?, number, time, mut log) }
+        if want.said() { log.said(.Agent, past.json.text_in(item, "text")?, number, time) }
     } else if kind == "CommandExecution" {
         let command = script(past.json.texts_in(item, "command")?)
-        if want.touched() { add(.Touched { file: "", how: .InCommand, command: command.clone() }, number, time, mut log) }
+        if want.touched() { log.add(.Touched { file: "", how: .InCommand, command: command.clone() }, number, time) }
         if want.ran() {
             let ending = ending(past.json.whole_in(item, "exit_code")?, past.json.text_in(item, "status")?)
-            add(.Ran { command, ending, output: past.json.text_in(item, "aggregated_output")? }, number, time, mut log)
+            log.add(.Ran { command, ending, output: past.json.text_in(item, "aggregated_output")? }, number, time)
         }
     } else if kind == "FileChange" {
         let status = past.json.text_in(item, "status")?
         if want.touched() && status != "failed" && status != "declined" { files(item, number, time, mut log)? }
     } else if kind == "ImageView" {
         if want.touched() {
-            add(.Touched { file: path_of(past.json.text_in(item, "path")?), how: .Read, command: "" }, number, time, mut log)
+            log.add(.Touched { file: path_of(past.json.text_in(item, "path")?), how: .Read, command: "" }, number, time)
         }
     }
 }
@@ -197,9 +189,9 @@ fn files(p: std.json.Cursor, number: u64, time: str, mut log: past.entry.Log) fa
     while rest.next_field()? is .Some(f) {
         let kind = past.json.text_in(f.value, "type")?
         let how: past.entry.How = if kind == "add" { .Created } else if kind == "delete" { .Deleted } else { .Changed }
-        add(.Touched { file: f.key_str()?, how, command: "" }, number, time, mut log)
+        log.add(.Touched { file: f.key_str()?, how, command: "" }, number, time)
         let moved = past.json.text_in(f.value, "move_path")?
-        if !moved.is_empty() { add(.Touched { file: moved, how: .Created, command: "" }, number, time, mut log) }
+        if !moved.is_empty() { log.add(.Touched { file: moved, how: .Created, command: "" }, number, time) }
     }
 }
 
@@ -293,11 +285,11 @@ fn over(w: past.entry.Pending, printed: str, mut log: past.entry.Log) {
     let (ending, output) = parted(printed)
     for start in w.what {
         if start is .Ran { command, .. } {
-            add(.Ran { command: command.clone(), ending, output: output.clone() }, w.line, w.time, mut log)
+            log.add(.Ran { command: command.clone(), ending, output: output.clone() }, w.line, w.time)
         } else if start is .Touched { how, .. } {
             // The answer to a picture is the picture, or this text. Any other text says what went wrong.
             let done = if how is .Read { printed.is_empty() || printed == "attached local image path" } else { ending.result is .Ok }
-            if done { add(start.clone(), w.line, w.time, mut log) }
+            if done { log.add(start.clone(), w.line, w.time) }
         }
     }
 }
@@ -318,8 +310,7 @@ fn is_refusal(printed: str) -> bool {
     }
     // The command stands first in this one, and it can have any text.
     if printed.starts_with("`") { return printed.contains("` rejected: ") }
-    for start in REFUSALS { if printed.starts_with(start) { return true } }
-    false
+    past.entry.starts_with_one(printed, REFUSALS)
 }
 
 /// How a call ended, and its output, in what an older log kept for the model. It had these forms over time:

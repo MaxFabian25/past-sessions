@@ -57,9 +57,9 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
         // The app writes these for the agent. In a subagent's log, one of them is its task.
         let (sender, text) = message(s.content)
         if sent_by(sender, mut log) is .Some(p) { left(p, text, mut log) }
-        else if want.said() && log.subagent && sender == log.parent { said(.LeadAgent, text, number, s.time, mut log) }
+        else if want.said() && log.subagent && sender == log.parent { log.said(.LeadAgent, text, number, s.time) }
     } else if s.kind == CALLS {
-        if want.said() { said(.Agent, s.content.clone(), number, s.time, mut log) }
+        if want.said() { log.said(.Agent, s.content.clone(), number, s.time) }
         if s.index < 0 || s.index > std.i64.MAX / 2 { return }
         if past.json.field(top, "tool_calls")? is .Some(calls) {
             let next = s.index
@@ -77,11 +77,6 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
     } else if !s.kind.is_empty() && !past.entry.is_among(s.kind, SILENT) {
         log.strange.push(s.kind.clone())
     }
-}
-
-fn said(role: past.entry.Role, move text: str, number: u64, time: str, mut log: past.entry.Log) {
-    if text.trim_view().is_empty() { return }
-    log.found.push(past.entry.Entry { line: number, time: time.clone(), what: .Said { role, text } })
 }
 
 /// What the person typed. The app puts it between tags and writes the time and its settings below.
@@ -112,13 +107,13 @@ fn called(
             past.json.each(questions) { q =>
                 let text = past.json.text_in(q, "question")?
                 for option in past.json.texts_in(q, "options")? { past.text.Seam.Choice.add(mut text, option) }
-                said(.Agent, text, number, time, mut log)
+                log.said(.Agent, text, number, time)
             }?
         }
     }
     if want.said() && name == "send_message" {
         // The one that receives it has a copy, which `read` leaves out.
-        said(.Agent, past.json.text_in(input, "Message")?, number, time, mut log)
+        log.said(.Agent, past.json.text_in(input, "Message")?, number, time)
     }
     if !want.touched() { return }
     let how: past.entry.How = match name {
@@ -151,7 +146,7 @@ fn answered(content: str, number: u64, time: str, mut log: past.entry.Log) {
         let from = at + "A$k: ".len()
         k += 1
         let end = content.find_from("\nA$k: ", from) ?? content.len()
-        if content[from..end] != "User Skipped" { said(.You, content[from..end].clone(), number, time, mut log) }
+        if content[from..end] != "User Skipped" { log.said(.You, content[from..end].clone(), number, time) }
         at = std.num.min(end + 1, content.len())
     }
 }
@@ -210,8 +205,7 @@ const REFUSALS: [str; 3] = ["tool call denied by ", "permission check failed for
 fn result(s: Step) -> (past.entry.Ending, str) {
     let at = after_times(s.content, 0)
     if s.status == "ERROR" || s.status == "INVALID" {
-        let refused = s.status == "INVALID"
-        for start in REFUSALS { if s.error.starts_with(start) { refused = true } }
+        let refused = s.status == "INVALID" || past.entry.starts_with_one(s.error, REFUSALS)
         return (past.entry.Ending.of(if refused { .Refused } else { .Failed }), s.content[at..].clone())
     }
     if s.content[at..].starts_with(LEFT) {

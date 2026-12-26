@@ -75,7 +75,7 @@ fn Item.add(i: Item, move what: past.entry.What, mut log: past.entry.Log) {
 }
 
 fn Item.said(i: Item, role: past.entry.Role, move text: str, mut log: past.entry.Log) {
-    if !text.trim_view().is_empty() { i.add(.Said { role, text }, mut log) }
+    log.said(role, text, i.number, i.time)
 }
 
 /// The agent's questions, and the answers in the order in which the app has them.

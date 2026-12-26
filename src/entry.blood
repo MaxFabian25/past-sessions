@@ -80,6 +80,11 @@ pub fn is_among(kind: str, known: [str]) -> bool {
     false
 }
 
+pub fn starts_with_one(text: str, starts: [str]) -> bool {
+    for start in starts { if text.starts_with(start) { return true } }
+    false
+}
+
 /// Something an agent started whose end comes in a later line. One patch can touch many files.
 pub struct Pending {
     pub id: str
@@ -152,6 +157,13 @@ pub struct Thought { pub line: u64 = 0, pub id: str = "" }
 
 pub fn Log.new(subagent: bool) -> Log {
     Log { folder: "", subagent, pending: [], found: [], pointers: [], strange: [] }
+}
+
+pub fn Log.add(mut log: Log, move what: What, line: u64, time: str) { log.found.push(Entry { line, time: time.clone(), what }) }
+
+/// Adds a message, unless it is only white space.
+pub fn Log.said(mut log: Log, role: Role, move text: str, line: u64, time: str) {
+    if !text.trim_view().is_empty() { log.add(.Said { role, text }, line, time) }
 }
 
 /// Notes a message that T3 Code's database has to tell more about: its entry there, or who wrote `text`.
