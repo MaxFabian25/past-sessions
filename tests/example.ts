@@ -97,6 +97,7 @@ export function writeFiles(home: string, files: ReadonlyArray<LogFile>): void {
 
 if (import.meta.main) {
   const home = process.argv[2];
+  if (home === undefined) process.exitCode = 1;
   await Effect.runPromise(
     home === undefined
       ? Console.error("usage: bun tests/example.ts FOLDER")

@@ -1,5 +1,5 @@
 /// Short ways to ask a JSON value for what a log might have there. A value of another type counts as missing, because
-/// both apps change their formats, and one odd field shouldn't hide the rest of a record.
+/// the apps change their formats, and one odd field shouldn't hide the rest of a record.
 namespace past.json
 
 pub fn field(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> fails { std.json.Bad } {

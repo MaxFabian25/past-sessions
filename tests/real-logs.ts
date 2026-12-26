@@ -166,9 +166,11 @@ const program = Effect.gen(function* () {
       );
     }
     yield* Console.log(
-      different === 0
-        ? "No difference."
-        : `${String(different)} questions differ.`,
+      logs.length === 0
+        ? "Nothing was compared."
+        : different === 0
+          ? "No difference."
+          : `${String(different)} questions differ.`,
     );
     yield* Console.log(
       `The reader used at most ${(process.resourceUsage().maxRSS / 1024).toFixed(0)} MB.`,
@@ -178,7 +180,7 @@ const program = Effect.gen(function* () {
       yield* Console.log(
         `${String(changed)} logs changed or went away meanwhile, which can be the reason. Run it again.`,
       );
-    if (different > 0) process.exitCode = 1;
+    if (different > 0 || logs.length === 0) process.exitCode = 1;
   }).pipe(
     Effect.ensuring(
       Effect.sync(() => {
