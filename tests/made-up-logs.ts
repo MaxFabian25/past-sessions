@@ -7,13 +7,26 @@ import { zstdCompressSync } from "node:zlib";
 
 export type Step =
   /**
-   * A list stands for a message with a picture between its texts. T3 Code put `above` over the message, and the app has
-   * both as one.
+   * A list stands for a message with a picture between its texts. T3 Code put `above` over the message and `below` under
+   * it, and the app has all of it as one. With `quotes`, the message starts with words of the agent, each with what the
+   * person wrote about it. `skill` is the name of one that is in it as `$review`, and T3 Code starts that in Claude Code.
    */
   | {
       readonly you: string | ReadonlyArray<string>;
+      readonly skill?: string;
       readonly queued?: boolean;
       readonly above?: string;
+      readonly below?: string;
+      readonly quotes?: ReadonlyArray<readonly [string, string?]>;
+    }
+  /**
+   * T3 Code sent this itself. `compaction` says when it shortens a waiting session. Its database doesn't have one that is
+   * `unnoted`.
+   */
+  | {
+      readonly sent: string;
+      readonly compaction?: "beforeCacheExpires" | "onReturn";
+      readonly unnoted?: boolean;
     }
   /** With `thinks`, Claude thinks that, and says the rest as its next thought. */
   | { readonly agent: string; readonly thinks?: string }
@@ -66,13 +79,16 @@ export type Step =
   /**
    * Antigravity, OpenCode and T3 Code: a message to another agent, and one from another agent. The other apps leave these
    * out here. In T3 Code the first is a task for an agent on another computer, and `receiver` is its answer. With `item`,
-   * T3 Code passed the second one on to any app, and that is the ID of its own entry. Codex gets only the ID.
+   * T3 Code passed the second one on to any app, and that is the ID of its own entry. Codex gets only the ID. With `bare`,
+   * no line above it says who sent it, as in the first versions, and still above a command.
    */
   | { readonly sends: string; readonly receiver?: string }
   | {
       readonly hears: string;
       readonly sender: string;
       readonly item?: string;
+      readonly bare?: boolean;
+      readonly skill?: string;
     }
   /** A line that is put in the file as it is. */
   | { readonly raw: string };
@@ -141,6 +157,8 @@ export type Importer = (typeof IMPORTERS)[number];
 export interface Story {
   readonly app: "claude" | "codex" | "antigravity" | "opencode";
   readonly t3?: InT3;
+  /** For Claude Code: which program ran it. When it is absent, T3 Code did with `t3`, and otherwise the person. */
+  readonly entrypoint?: string;
   /** For Codex. The newest one when it is absent. */
   readonly version?: Version;
   /** For Antigravity: where the session ran. In the app itself when it is absent. */
@@ -237,15 +255,51 @@ export const oneText = (texts: string | ReadonlyArray<string>) =>
 export const below = (...texts: ReadonlyArray<string>) =>
   texts.filter((text) => text !== "").join("\n");
 
+/** A message with quotes, as T3 Code writes it for an app. */
+function quoting(
+  text: string,
+  quotes: ReadonlyArray<readonly [string, string?]>,
+): string {
+  if (quotes.length === 0) return text;
+  const list = quotes.map(([words, comment], i) => ({
+    id: `assistant-quote-${String(i + 1)}`,
+    citation: {
+      v: 1,
+      text: words,
+      ...(comment === undefined ? {} : { comment }),
+    },
+  }));
+  const data = JSON.stringify(list, null, 2).replaceAll(
+    "<",
+    String.raw`\u003c`,
+  );
+  return `${list.map(({ id }) => `[${id}] `).join("")}${text}\n\n<assistant_citations>\nThe following excerpts were selected.\n${data}\n</assistant_citations>`;
+}
+
+const skillOf = ({ skill }: { readonly skill?: string }) =>
+  skill === undefined ? {} : { skill };
+
 /** What the app itself has of a session that T3 Code ran. */
 export const asInLog = (story: Story): Story => ({
   ...story,
   steps: story.steps.map((step): Step => {
-    if ("you" in step && step.above !== undefined)
+    if ("sent" in step) return { you: step.sent };
+    if ("hears" in step && step.bare === true)
+      return { you: step.hears, ...skillOf(step) };
+    if ("you" in step) {
+      const { above, below: under, quotes } = step;
+      if (above === undefined && under === undefined && quotes === undefined)
+        return step;
+      const own = quoting(oneText(step.you), quotes ?? []);
       return {
-        you: `${step.above}\n\nUser message:\n${oneText(step.you)}`,
+        you: [
+          above === undefined ? own : `${above}\n\nUser message:\n${own}`,
+          ...(under === undefined ? [] : [under]),
+        ].join("\n\n"),
         queued: step.queued ?? false,
+        ...skillOf(step),
       };
+    }
     if (!("hears" in step) || step.item === undefined) return step;
     const pointer = {
       threadId: story.t3?.thread ?? "a",
@@ -280,7 +334,8 @@ function claudeLines(story: Story): Array<string> {
       ...record,
       uuid: id,
       userType: "external",
-      entrypoint: "cli",
+      entrypoint:
+        story.entrypoint ?? (story.t3 === undefined ? "cli" : "t3-code"),
       cwd: folder,
       sessionId: story.parent ?? story.id,
       version: "2.1.357",
@@ -362,11 +417,38 @@ function claudeLines(story: Story): Array<string> {
       sessionId: story.id,
     });
   for (const step of story.steps) {
-    if ("sends" in step || "hears" in step) continue;
+    if ("sends" in step || "hears" in step || "sent" in step) continue;
     const now = next();
     if ("raw" in step) lines.push(step.raw);
     else if ("you" in step) {
-      if (step.queued === true)
+      const whole = oneText(step.you).replaceAll(
+        `$${step.skill ?? " "}`,
+        `/${step.skill ?? ""}`,
+      );
+      const command = `/${step.skill ?? " "}`;
+      const at = whole.lastIndexOf(command);
+      if (at >= 0 && step.queued !== true) {
+        // The app writes the command first, and then what it stands for, with all of the message when that has more.
+        const args = whole.slice(at + command.length).trim();
+        person(
+          `<command-message>${command.slice(1)}</command-message>\n<command-name>${command}</command-name>${args === "" ? "" : `\n<command-args>${args}</command-args>`}`,
+          now,
+        );
+        const isMore = whole.slice(0, at).trim() !== "";
+        const meant = `Base directory for this skill: /opt${command}\n\nDeploy the pool.`;
+        envelope({
+          type: "user",
+          message: {
+            role: "user",
+            content: [...(isMore ? [whole.trimEnd()] : []), meant].map(
+              (text) => ({ type: "text", text }),
+            ),
+          },
+          isMeta: true,
+          ...(isMore ? { commandTextBlocks: { own: 1, all: 2 } } : {}),
+          timestamp: now,
+        });
+      } else if (step.queued === true)
         envelope({
           attachment: {
             type: "queued_command",
@@ -944,7 +1026,7 @@ function codexLines(story: Story): Array<string> {
   );
   turn(story.start);
   for (const step of story.steps) {
-    if ("sends" in step || "hears" in step) continue;
+    if ("sends" in step || "hears" in step || "sent" in step) continue;
     const now = next();
     calls += 1;
     const id = `call_${story.id.slice(0, 8)}${String(calls).padStart(4, "0")}`;

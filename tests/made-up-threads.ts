@@ -217,6 +217,29 @@ const NOISE: ReadonlyArray<Item> = [
   },
 ];
 
+/** A message with quotes, as T3 Code keeps it: each is a link, with the words around the quote in it, too. */
+const linked = (
+  text: string,
+  quotes: ReadonlyArray<readonly [string, string?]>,
+) =>
+  quotes
+    .map(([words, comment]) => {
+      const query = new URLSearchParams({
+        text: words,
+        start: "7",
+        end: String(7 + words.length),
+        prefix: "deploy ",
+        suffix: " the pool",
+        ...(comment === undefined ? {} : { comment }),
+      });
+      const address = query
+        .toString()
+        .replaceAll("(", "%28")
+        .replaceAll(")", "%29");
+      return `[Assistant quote](t3-citation://v1/environment/thread/message%3A2?${address}) `;
+    })
+    .join("") + text;
+
 /** One step as T3 Code keeps it, or nothing when it has no such thing. */
 function itemOf(step: Step, driver: string, folder: string): Item | undefined {
   const isCodex = driver === "codex";
@@ -240,9 +263,20 @@ function itemOf(step: Step, driver: string, folder: string): Item | undefined {
     return by(
       "user",
       "web",
-      oneText(step.you),
+      linked(oneText(step.you), step.quotes ?? []),
       step.queued === true ? { inputIntent: "queued_turn" } : {},
     );
+  if ("sent" in step)
+    return step.unnoted === true
+      ? undefined
+      : by(
+          step.compaction === "onReturn" ? "user" : "agent",
+          step.compaction === "onReturn" ? "web" : "server",
+          step.sent,
+          step.compaction === undefined
+            ? {}
+            : { idleCompaction: step.compaction },
+        );
   if ("slash" in step)
     return by("user", "web", `${step.slash} ${step.args ?? ""}`.trim());
   if ("hears" in step)

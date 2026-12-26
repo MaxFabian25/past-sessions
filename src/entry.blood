@@ -90,11 +90,18 @@ pub struct Pending {
     pub sender: str = ""
 }
 
-/// Codex: a line that only says where T3 Code has a message, and the ID that the message's entry has there.
+/// A message that T3 Code's database can tell more about.
 pub struct Pointer {
     pub line: u64
     pub time: str
+    /// Codex: the ID of the entry there that has the message, because the log has only this. Otherwise empty.
     pub item: str
+    /// Otherwise the message, whose writer only the database can know.
+    pub text: str
+    /// Its writer when that is known, and only the next line can say more about the message.
+    pub role: Option<Role>
+    /// How many of the entries of its line come before it.
+    pub nth: u64
 }
 
 /// What the lines of one log share.
@@ -110,6 +117,10 @@ pub struct Log {
     pub pending: Vec<Pending>
     pub found: Vec<Entry>
     pub pointers: Vec<Pointer>
+    /// Whether T3 Code's database can tell who wrote the messages, because the session ran in one of its threads.
+    pub asks: bool = false
+    /// Who sent each message in that thread, once a line asked for it.
+    pub sent: Option<Vec<past.t3.Sent>> = .None
     /// Codex and T3 Code: whether files, messages and commands come as finished items. Older logs of Codex have them in other
     /// events.
     pub items: bool = false
@@ -128,6 +139,23 @@ pub struct Thought { pub line: u64 = 0, pub id: str = "" }
 
 pub fn Log.new(subagent: bool) -> Log {
     Log { folder: "", subagent, pending: [], found: [], pointers: [], strange: [] }
+}
+
+/// Notes a message that T3 Code's database has to tell more about: its entry there, or who wrote `text`.
+pub fn Log.point(mut log: Log, line: u64, time: str, item: str, text: str, role: Option<Role>) {
+    let nth: u64 = 0
+    for e in log.found { if e.line == line { nth += 1 } }
+    for p in log.pointers { if p.line == line { nth += 1 } }
+    log.pointers.push(Pointer { line, time: time.clone(), item: item.clone(), text: text.clone(), role, nth })
+}
+
+/// Puts what the database says about `p` in its place. `gone` is how many before it in the same line had nothing.
+pub fn Log.place(mut log: Log, p: Pointer, gone: u64, what: What) {
+    let e = Entry { line: p.line, time: p.time.clone(), what: what.clone() }
+    let at = log.found.find_index { e => e.line == p.line } ?? log.found.len()
+    let end = at
+    while end < log.found.len() && log.found[end].line == p.line && end - at + gone < p.nth { end += 1 }
+    let _ = try log.found.insert(end, e)
 }
 
 /// How many commands wait for their end at a time. An agent starts a few at once. This keeps a log with many that

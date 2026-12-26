@@ -101,8 +101,9 @@ struct State {
     waits: Vec<Wait>
     /// Antigravity: where the next message of the agent is, as long as a command waits that such a message can end.
     calls: Option<u64> = .None
-    /// Codex: whether to look for lines that only point to a message, and where the next one is.
-    points: bool = false
+    /// Codex and T3 Code: what has to be read in any case, because the words of the message stand elsewhere or in another
+    /// way, and where the next line with that is.
+    points: str = ""
     pointer: u64 = std.u64.MAX
 }
 
@@ -125,7 +126,8 @@ fn one(
     }
     // T3 Code has what belongs together in one entry, as Codex does in its finished items.
     s.log.items = file.app is .T3
-    s.points = file.app is .Codex && q.want.said()
+    s.log.asks = file.asks()
+    if q.want.said() { s.points = match file.app { .Codex => past.t3.POINTER, .T3 => past.t3.LINKED, _ => "" } }
     let sift = past.threads.Sift { want: q.want, mark: if s.every { "" } else { mark.clone() }, output: q.output }
     let read = try file.read(sift, mut room) { bytes, line =>
         piece(bytes, line, index, file, q, mark, known, limit, mut s)
@@ -144,8 +146,9 @@ fn one(
     s.log.settle()
     take(index, q, limit, mut s)
     if s.elsewhere { return }
+    s.log.pointers.retain { p => q.wants(p) }
     if !s.log.pointers.is_empty() {
-        for p in past.threads.follow(file.messages, mut s.log, mut room.database) { s.remarks.push(Remark { file: index, line: p.line, note: .Elsewhere }) }
+        for p in past.threads.follow(file, std.u64.MAX, mut s.log, mut room.database) { s.remarks.push(Remark { file: index, line: p.line, note: .Elsewhere }) }
         take(index, q, limit, mut s)
     }
     if q.output && s.log.cleared > 0 { s.remarks.push(Remark { file: index, line: 0, note: .Cleared(s.log.cleared) }) }
@@ -222,7 +225,7 @@ fn look_for_ends(app: past.entry.App, bytes: [u8], at: u64, mut s: State) {
         s.waits.clear()
         s.calls = .None
     }
-    if s.points && (at == 0 || s.pointer < at) { s.pointer = std.bytes.find(bytes, at, bytes.len(), past.t3.POINTER) }
+    if !s.points.is_empty() && (at == 0 || s.pointer < at) { s.pointer = std.bytes.find(bytes, at, bytes.len(), s.points) }
     // A later message of Antigravity can take the number that stands for the ID.
     if !(app is .Antigravity) || !s.log.pending.any({ p => p.sender.is_empty() }) { s.calls = .None }
     else if (s.calls ?? 0) < at || s.calls is .None { s.calls = .Some(std.bytes.find(bytes, at, bytes.len(), past.antigravity.CALLS)) }

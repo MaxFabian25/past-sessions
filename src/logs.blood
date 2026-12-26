@@ -33,7 +33,8 @@ pub struct File {
     pub logged: Map<str, bool> = Map.new()
     /// T3 Code: the runs that no log has, when all else of the thread is in one. Nothing else of the thread counts then.
     pub runs: Vec<str> = []
-    /// Codex and T3 Code: the database of T3 Code, or empty without it. A log can point to a message that only this has.
+    /// The database of T3 Code, or empty without it. A log of Codex can point to a message that only this has, and only this
+    /// tells who sent some of the others.
     pub messages: str = ""
     /// OpenCode: someone deleted the session in version 2, and version 1 went on with it.
     pub deleted: bool = false
@@ -156,7 +157,7 @@ fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { st
     found.address = address(home)
     let logs: Map<str, Vec<u64>> = Map.new()
     for k in 0..found.files.len() {
-        if found.files[k].app is .Codex { found.files[k].messages = path.clone() }
+        found.files[k].messages = path.clone()
         let id = found.files[k].session()
         let same = logs.lookup(id) ?? []
         same.push(k)
@@ -502,6 +503,9 @@ pub fn File.session(file: File) -> str {
 
 /// What a search counts as one session: all logs of a thread of T3 Code, and otherwise the log.
 pub fn File.whole(file: File) -> str { if file.thread.is_empty() { file.session() } else { file.thread.clone() } }
+
+/// Whether T3 Code's database can tell more about the messages in this log.
+pub fn File.asks(file: File) -> bool { !(file.app is .T3) && !file.thread.is_empty() && !file.messages.is_empty() }
 
 /// Whether the ID of its thread stands for this log. The log of a subagent can belong to the thread of the whole session.
 pub fn File.names_thread(file: File) -> bool { file.parent.is_empty() || !file.lead.is_empty() }

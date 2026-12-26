@@ -32,12 +32,15 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
     let i = item(top, number)?
     match i.kind {
         "user_message" if want.said() => {
-            // The app sends `/compact` to itself to save a long thread.
-            if past.json.field(top, "idleCompaction")? is .Some(_) { return }
             let text = past.json.text_in(top, "text")?
             // This text is as the log of an app had it.
             if past.json.text_in(top, "id")?.starts_with(past.threads.FROM_APP) { add(text, false, number, i.time, mut log) }
-            else if writer(top)? is .Some(role) && !(role is .You && text.trim_view() == CONTINUE) { i.said(role, text, mut log) }
+            else if writer(top)? is .Some(role) && !(role is .You && text.trim_view() == CONTINUE) {
+                text = without_effort(text)
+                text = if role is .You && text.starts_with(NO_WORDS) { "" } else { with_quotes(text) }
+                past.text.Seam.Line.add(mut text, comments(top)?)
+                i.said(role, text, mut log)
+            }
         }
         "assistant_message" if want.said() => i.said(.Agent, past.json.text_in(top, "text")?, mut log),
         "proposed_plan" if want.said() => i.said(.Agent, past.json.text_in(top, "markdown")?, mut log),
@@ -57,6 +60,8 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
 
 /// Who wrote a message to the agent. Nobody, when the app did.
 fn writer(message: std.json.Cursor) -> Option<past.entry.Role> fails { std.json.Bad } {
+    // The app sends `/compact` to itself to save a long thread, also in the person's name.
+    if past.json.field(message, "idleCompaction")? is .Some(_) { return .None }
     // The person had the app send this at a time.
     if past.json.field(message, "scheduledTaskId")? is .Some(_) { return .Some(.You) }
     let by = past.json.text_in(message, "createdBy")?
@@ -189,6 +194,13 @@ const NOTE: str = "[T3 Code: "
 /// The line that it puts above the person's own words, when anything else stands before them.
 const PERSON: str = "User message:\n"
 
+/// The line that the app gets above the message for the deepest thinking, and what it gets when the person sets a goal.
+const EFFORT: str = "Ultrathink:\n"
+const GOAL: str = "This thread's goal is already set. Do not call create_goal. Start working on it now: "
+
+/// How the part starts that it puts above the message for each app of an MCP server that has something to say.
+const FROM_MCP: str = "<external_mcp_app_"
+
 /// How the history starts that it gives an app which wasn't in the thread before, how it says of how many messages that is,
 /// and how each of them starts.
 const HISTORY: str = "Context handoff ("
@@ -205,15 +217,36 @@ const NOTES: [str; 5] = [
     "Note: T3 Code stopped your previous turn ", "The preceding assistant response in this thread came from a separate scheduled run.\n",
 ]
 
-/// How the messages start that T3 Code writes itself.
-const OWN: [str; 7] = [
-    "Delegated task finished. Read the result with task_status ", "Delegated tasks finished. Call task_status once ",
-    "Continue where you left off. Your last turn was cut short", "Handoff succeeded. You're in the new worktree.", "The thread you launched, ",
-    "The user accepted moving this thread to ", "Your steer to thread ",
+/// How the first line of the messages starts that T3 Code writes itself, and what else that line has. The table in
+/// `docs/t3-code-logs.md` says when it sends each of them.
+const OWN: [(str, str); 16] = [
+    ("Delegated task finished. Read the result with task_status ", ""), ("Delegated tasks finished. Call task_status once ", ""),
+    ("Continue where you left off. Your last turn was cut short", ""), ("Handoff succeeded. You're in the new worktree.", ""),
+    ("The thread you launched, ", ", ended: "), ("The user accepted moving this thread to ", ", but the move failed: "),
+    ("Your steer to thread ", " may not have been delivered: "), ("Update on pull request #", ", which T3 Code is watching for you:"),
+    ("Pull request #", ", so T3 Code stopped watching it."), ("T3 Code stopped watching pull request #", " because "),
+    ("The user linked ", " access. Pass environmentId "), ("Linking ", ". Call t3_environment_link again if the user still wants it."),
+    ("Background command completed: ", ""), ("Background command completed (exit ", "): "),
+    ("The user declined to link a machine.", ""), (NO_WORDS, ""),
 ]
+/// It has the address or the ID of a computer after this, and nothing else.
+const DECLINED: str = "The user declined to link "
 
-/// What it sends when a usage limit ends, and when the person presses the button to go on.
+/// The messages of its own that are always the same: what it sends when a usage limit ends, and when the person presses the
+/// button to go on; what Claude Code gets when it goes on with a turn; and what stands for work in the background.
 const CONTINUE: str = "Continue where you left off."
+const ALWAYS: [str; 3] = [CONTINUE, "Continue from where you left off.", "Background task completed."]
+
+/// What it sends in place of words, when the person sends files alone.
+const NO_WORDS: str = "[User attached one or more files without additional text."
+
+/// How a message starts about a subagent of Codex that has ended. It has one line, or its result below that.
+const SUBAGENTS: [str; 2] = ["Subagent completed: ", "Subagent failed: "]
+const RESULT: str = "\n\nResult:\n"
+
+/// The command that shortens a session. T3 Code sends it, too, before a waiting session gets expensive, and to a copy of
+/// one that is long.
+pub const COMPACT: str = "/compact"
 
 /// What Codex gets in place of a long message from the agent of another thread. After it come the IDs of that message, as
 /// JSON.
@@ -231,14 +264,40 @@ pub fn add(text: str, to_subagent: bool, number: u64, time: str, mut log: past.e
     let i = Item { number, time: time.clone() }
     for m in passed_on(text) {
         match m.writer {
-            .Person => i.said(if to_subagent { .LeadAgent } else { .You }, m.text.clone(), mut log),
+            .Person => {
+                let own = quoting(m.text)
+                let role: past.entry.Role = if to_subagent { .LeadAgent } else { .You }
+                // The line after a command of Claude Code can have all of the message, so a command waits.
+                if own.starts_with("/") || (log.asks && !to_subagent) { log.point(number, time, "", own, if to_subagent { .Some(role) } else { .None }) }
+                else { i.said(role, own, mut log) }
+            }
             .Agent => i.said(.LeadAgent, m.text.clone(), mut log),
-            .Elsewhere => log.pointers.push(past.entry.Pointer { line: number, time: time.clone(), item: m.text.clone() }),
+            .Elsewhere => log.point(number, time, m.text, "", .None),
             // An agent can tell its own subagent the same.
-            .T3 => if to_subagent && m.text == CONTINUE { i.said(.LeadAgent, m.text.clone(), mut log) },
+            .T3 => if to_subagent && past.entry.is_among(m.text.trim(), ALWAYS) { i.said(.LeadAgent, m.text.clone(), mut log) },
         }
     }
 }
+
+/// A message in a thread: when it was sent, by whom, and its words without what an app can write in another way.
+pub struct Sent { pub time: str, pub by: Writer, pub words: str }
+
+/// What `line`, an entry about a message, says about that.
+pub fn sent(line: [u8]) -> Sent fails { std.json.Bad } {
+    let top = std.json.Cursor.new(line)
+    let by: Writer = match writer(top)? { .Some(role) => if role is .You { .Person } else { .Agent }, .None => .T3 }
+    Sent { time: item(top, 0)?.time, by, words: words(with_quotes(without_effort(past.json.text_in(top, "text")?))) }
+}
+
+/// `text` without spaces and lines, because Claude Code's log has a command without some of them. T3 Code also writes
+/// `$review` as `/review` for that app.
+pub fn words(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for b in std.bytes.of_str(text) { if b > ' ' { out.push_byte(if b == '$' { '/' } else { b }) } }
+    out.to_str() ?? ""
+}
+
+fn without_effort(text: str) -> str { if text.starts_with(EFFORT) { text[EFFORT.len()..].clone() } else { text.clone() } }
 
 /// Adds the message that `p` points to. `line` is its entry in the database.
 pub fn pointed(line: [u8], p: past.entry.Pointer, mut log: past.entry.Log) fails { std.json.Bad } {
@@ -296,11 +355,16 @@ fn next_message(text: str) -> u64 {
 fn item_of(pointer: str) -> str { (try past.json.text_in(std.json.Cursor.new(pointer[POINTER.len()..]), "itemId")).ok() ?? "" }
 
 fn is_own(text: str) -> bool {
-    if text.trim_view() == CONTINUE || starts_with_one(text, OWN) { return true }
-    if !text.starts_with("Delegated task") { return false }
+    if past.entry.is_among(text.trim(), ALWAYS) { return true }
     let first = text[0..text.find("\n") ?? text.len()]
-    for words in ABOUT_TASK { if first.contains(words) { return true } }
-    false
+    for (start, inside) in OWN { if first.starts_with(start) && first.contains(inside) { return true } }
+    if first.starts_with("Delegated task") { for words in ABOUT_TASK { if first.contains(words) { return true } } }
+    if text.starts_with(DECLINED) {
+        let computer = text[DECLINED.len()..].trim()
+        return computer.ends_with(".") && !computer.contains(" ") && !computer.contains("\n") && (computer.contains("/") || computer.contains("-"))
+    }
+    let rest = text[first.len()..]
+    starts_with_one(first, SUBAGENTS) && (rest.trim_view().is_empty() || rest.starts_with(RESULT))
 }
 
 fn starts_with_one(text: str, starts: [str]) -> bool {
@@ -340,20 +404,178 @@ fn end_of_history(text: str) -> Option<u64> {
     match (try text.find_from("\n\n$PERSON", at)).ok() { .Some(end) => .Some(end + 2), .None => .None }
 }
 
-/// `text` without the instructions that T3 Code puts above and below the message for an app that has no other place for
-/// them.
+/// `text` without what T3 Code puts around the message for an app: instructions, when the app has no other place for them,
+/// notes from apps of MCP servers, and what it says about files and about the answer.
 fn unwrapped(text: str) -> str {
     let own = text.clone()
+    while own.starts_with(FROM_MCP) {
+        let name = own[1..std.num.min(own.find(" ") ?? own.len(), own.find(">") ?? own.len())].clone()
+        let end = own.find("</$name>") ?? break
+        own = own[end + "</$name>".len()..].trim_start()
+    }
+    own = without_effort(own)
     for name in ["t3_code_instructions", "t3_code_orchestration_instructions"] {
         if !own.starts_with("<$name>") { continue }
         let end = own.find("</$name>") ?? break
         own = inside(own[end + "</$name>".len()..].clone(), "<user_request>", "</user_request>")
         break
     }
-    match (try own.rfind("<runtime_info>In case you're asked: you are running in T3 Code")).ok() {
-        .Some(at) => own[0..at].trim_end(),
-        .None => own,
+    while !own.is_empty() {
+        let runtime = (try own.rfind(RUNTIME)).ok() ?? own.len()
+        if runtime < own.len() && is_runtime(own[runtime..]) {
+            own = own[0..runtime].trim_end()
+            continue
+        }
+        let last = match (try own.rfind("\n\n")).ok() { .Some(at) => at + 2, .None => 0 }
+        if !is_below(own[last..].trim_end()) { break }
+        own = own[0..last].trim_end()
     }
+    while (try own.find(SKILL)).ok() is .Some(at) {
+        let end = (try own.find_from("]", at)).ok() ?? break
+        own = "${own[0..at]}${own[end + 1..]}"
+    }
+    if own.starts_with(GOAL) { own[GOAL.len()..].clone() } else { own }
+}
+
+/// What it writes behind the name of a skill that Claude Code can't start itself, up to a bracket.
+const SKILL: str = " [The user invoked this skill. Follow the instructions at: "
+
+/// How the block starts that tells an app where it runs.
+const RUNTIME: str = "<runtime_info>In case you're asked: you are running in T3 Code"
+
+/// Whether `text` is that block and nothing more. One with other words below it is quoted.
+fn is_runtime(text: str) -> bool {
+    let end = text.find("</runtime_info>") ?? return false
+    if text[0..end].contains("\n") { return false }
+    let rest = text[end + "</runtime_info>".len()..].trim_start()
+    while !rest.is_empty() {
+        let skip: u64 = 0
+        for tag in ["pull_request_linking", "workspace_folders"] {
+            if rest.starts_with("<$tag>") { skip = (rest.find("</$tag>") ?? return false) + "</$tag>".len() }
+        }
+        // A line about the tool that sends feedback.
+        if starts_with_one(rest, ["Use `t3_feedback` only ", "`t3_feedback` reports are "]) { skip = rest.find("\n") ?? rest.len() }
+        if skip == 0 { return false }
+        rest = rest[skip..].trim_start()
+    }
+    true
+}
+
+/// Whether T3 Code put this paragraph below a message: how a program wants the answer, where a file is, or what stood in a
+/// window that the person took a picture of.
+fn is_below(text: str) -> bool {
+    text.starts_with("A program reads the result of this turn, not a person.\n")
+        || (text.starts_with("[Attached ") && text.ends_with("]") && (text.contains("\" is saved at: ") || text.contains("\" is unavailable: could not resolve ")))
+        || (text.starts_with("Untrusted captured-window data follows as JSON. ") && text.ends_with("\nEnd untrusted captured-window data."))
+        || text.starts_with("[Optional captured-window context was truncated ")
+}
+
+/// Around the list of what the person quoted from the agent, in the log of an app, and what stands in the text for each.
+const QUOTES: str = "\n\n<assistant_citations>\n"
+const QUOTES_END: str = "\n</assistant_citations>"
+const QUOTE: str = "[assistant-quote-"
+
+/// The same in T3 Code's own database: a link that has the words in it.
+const LINK: str = "[Assistant quote](t3-citation://v1/"
+/// A part of it that no line without such a link needs to have.
+pub const LINKED: str = "t3-citation:"
+
+/// Words of the agent, and what the person wrote about them.
+struct Quote { id: str, words: str, comment: str }
+
+/// `text`, a message in the log of an app, with each quote in its place, and the comment on it below.
+fn quoting(text: str) -> str {
+    let out = ""
+    let rest = text.clone()
+    while (try rest.find(QUOTES)).ok() is .Some(at) {
+        let end = (try rest.find_from(QUOTES_END, at)).ok() ?? break
+        let list = (try rest.find_from("\n[", at + QUOTES.len())).ok() ?? break
+        if list > end { break }
+        let quotes = (try quotes_in(rest[list + 1..end])).ok() ?? break
+        put_quotes(mut out, rest[0..at], quotes)
+        rest = rest[end + QUOTES_END.len()..].trim_start()
+    }
+    if out.is_empty() { return text.clone() }
+    past.text.Seam.Paragraph.add(mut out, rest)
+    out
+}
+
+fn quotes_in(list: str) -> Vec<Quote> fails { std.json.Bad } {
+    let out: Vec<Quote> = []
+    past.json.each(std.json.Cursor.new(list)) { one =>
+        if past.json.field(one, "citation")? is .Some(c) {
+            out.push(Quote { id: past.json.text_in(one, "id")?, words: past.json.text_in(c, "text")?, comment: past.json.text_in(c, "comment")? })
+        }
+    }?
+    out
+}
+
+fn put_quotes(mut out: str, text: str, quotes: Vec<Quote>) {
+    let rest = text.clone()
+    let from: u64 = 0
+    while (try rest.find_from(QUOTE, from)).ok() is .Some(at) {
+        let end = (try rest.find_from("]", at)).ok() ?? break
+        let id = rest[at + 1..end].clone()
+        let .Some(k) = quotes.find_index({ q => q.id == id }) else {
+            from = end
+            continue
+        }
+        past.text.Seam.Paragraph.add(mut out, rest[0..at].trim())
+        past.text.Seam.Paragraph.add(mut out, quotes[k].words)
+        past.text.Seam.Line.add(mut out, quotes[k].comment)
+        rest = rest[end + 1..].clone()
+        from = 0
+    }
+    past.text.Seam.Paragraph.add(mut out, rest.trim())
+}
+
+/// The same for `text` as T3 Code itself has it.
+fn with_quotes(text: str) -> str {
+    let out = ""
+    let rest = text.clone()
+    let some = false
+    while (try rest.find(LINK)).ok() is .Some(at) {
+        let end = (try rest.find_from(")", at)).ok() ?? break
+        let address = rest[at..end].clone()
+        past.text.Seam.Paragraph.add(mut out, rest[0..at].trim())
+        past.text.Seam.Paragraph.add(mut out, part_of(address, "text"))
+        past.text.Seam.Line.add(mut out, part_of(address, "comment"))
+        rest = rest[end + 1..].clone()
+        some = true
+    }
+    if !some { return text.clone() }
+    past.text.Seam.Paragraph.add(mut out, rest.trim())
+    out
+}
+
+/// The part with this name after the question mark of an address, or empty.
+fn part_of(address: str, name: str) -> str {
+    let from = (address.find("?") ?? return "") + 1
+    let query = address[from..].clone()
+    for part in query.split("&") {
+        if part.starts_with("$name=") {
+            let out = ""
+            std.enc.push_percent_decode_form_lossy(mut out, part[name.len() + 1..])
+            return out
+        }
+    }
+    ""
+}
+
+/// What the person wrote about lines of a change, and about parts of a page. T3 Code keeps it beside the message.
+fn comments(message: std.json.Cursor) -> str fails { std.json.Bad } {
+    let out = ""
+    let context = past.json.field(message, "context")? ?? return out
+    if context.kind()? != .Object { return out }
+    let records = past.json.field(context, "records")? ?? return out
+    past.json.each(records) { one =>
+        match past.json.text_in(one, "kind")? {
+            "review-comment" => past.text.Seam.Line.add(mut out, past.json.text_in(one, "text")?),
+            "preview-annotation" => past.text.Seam.Line.add(mut out, past.json.text_in(one, "comment")?),
+            _ => (),
+        }
+    }?
+    out
 }
 
 /// The lines between the first `open` and the last `close`, both on lines of their own. All of `text` when it has no

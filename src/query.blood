@@ -140,6 +140,9 @@ pub fn Query.fits(q: Query, e: past.entry.Entry, folder: str) -> Option<Match> {
     }
 }
 
+/// Whether a message can be a match, so that T3 Code's database has to tell more about it.
+pub fn Query.wants(q: Query, p: past.entry.Pointer) -> bool { !p.item.is_empty() || (p.time >= q.since && has_all(q.needles, p.text)) }
+
 /// Whether a command is worth waiting for, before its end is known.
 pub fn Query.may_fit(q: Query, what: past.entry.What, folder: str) -> bool {
     match what {

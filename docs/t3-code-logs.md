@@ -7,7 +7,7 @@ So the same message can be in two places, and `past` finds it once:
 - **When the app has a log of it,** the match comes from the log. It also has the title of the thread, and the address that opens the thread in T3 Code.
 - **When no log has it,** it comes from T3 Code's database. That is so when a log was deleted or never written, and for apps whose logs `past` doesn't know, such as Cursor.
 
-The forms below come from T3 Code's public source, read at `v0.1.18-nightly.20261225.6774`, and from the databases of two computers. `scripts/record-threads.ts` looks at real rows and notes in `tests/t3-forms.json` which names of fields the made-up rows of the tests share with them. The tests name every form that no real row had.
+The forms below come from T3 Code's public source, read at `v0.1.18-nightly.20261225.6787`, and from the databases of two computers. `scripts/record-threads.ts` looks at real rows and notes in `tests/t3-forms.json` which names of fields the made-up rows of the tests share with them. The tests name every form that no real row had.
 
 ## How much only T3 Code has
 
@@ -37,7 +37,7 @@ The names of these tables start with `orchestration_v2_projection_`, apart from 
 | `subagents`           | The thread that T3 Code made for a subagent, and the ID of that subagent in the app                                                     |
 | `projection_projects` | The folder of a project. A thread without a worktree of its own runs there                                                              |
 
-T3 Code also keeps settings, sign-ins, and scheduled tasks in this database. `past` reads no other tables than these six.
+T3 Code also keeps settings, sign-ins, and scheduled tasks in this database. `past` reads no other tables than these six. `tests/real-speakers.ts` also reads `messages`, the table that says which messages T3 Code wrote itself.
 
 ## What counts once
 
@@ -127,18 +127,29 @@ T3 Code sends messages to the agent too, for example when a task that the agent 
 | `text` is `Continue where you left off.`, which a button sends | nothing      |
 | Any other                                                      | `lead agent` |
 
-**The log of an app has all of these as messages of the person,** so there `past` goes by the words that T3 Code puts around them:
+What you quoted from the agent is in `text` as a link, and `past` shows the words in its place. Your comments on a change or on a page are in `context`, and stand below the message.
 
-- **`[T3 Code: … sent this message, not the user.]`** on the first line: another agent wrote it. It is shown as `lead agent`, without that line. T3 Code doesn't write the line above a message that starts with a slash or with a word such as `$deploy`, so `past` shows that one as yours.
+**The log of an app has all of these as messages of the person,** so there `past` goes by the words that T3 Code puts around them or writes itself. [t3-code-messages.md](t3-code-messages.md) lists all of them. These are the most frequent:
+
+- **`[T3 Code: … sent this message, not the user.]`** on the first line: another agent wrote it. It is shown as `lead agent`, without that line.
 - **`[T3 Code: … sent this prompt, not the user typing in this chat.]`:** you had T3 Code send it at a time that you set. It is shown as yours.
-- **Notes about what T3 Code did,** such as `Delegated task finished.` or `Note: the T3 server restarted, and …`: left out, and your own text below such a note stays.
+- **Notes about what T3 Code did or saw,** such as `Delegated task finished.`, `Update on pull request #7 (…), which T3 Code is watching for you:`, or `Note: the T3 server restarted, and …`: left out, and your own text below such a note stays.
 - **`Continue where you left off.`:** T3 Code sends this when a usage limit ends, and when you press the button to go on. It is left out, also when you typed exactly that.
+- **No mark at all:** `past` asks T3 Code's database who wrote the message, and shows it as `lead agent` when an agent did. T3 Code's own `/compact`, which it sends to a session that waits, is left out that way, and yours isn't.
 - **The history of the thread,** from `Context handoff (` on, when another app goes on with it: left out, because each of these messages counts where it was said. The same goes for what happened beside a side chat, and for the answer of a scheduled run.
-- **Its instructions for the agent,** between `<t3_code_instructions>` tags or in a paragraph that starts with `<runtime_info>`: left out.
+- **Its instructions for the agent,** between `<t3_code_instructions>` tags or in a last paragraph that starts with `<runtime_info>`: left out.
 
-**Your own text starts below the line `User message:`** when T3 Code wrote anything above it. An old message in the history can have such a line too, and so can yours. T3 Code says how many old messages there are, so `past` skips that many and takes the first such line after them. Nothing of yours is lost that way. Only when the last old message has the line itself, the rest of that message counts as yours. One message in the log can also hold several, for example one from an agent and then yours below `User message:`. Each counts with who wrote it.
+**Your own text starts below the line `User message:`** when T3 Code wrote anything above it. An old message in the history can have such a line too, and so can yours. T3 Code says how many old messages there are, so `past` skips that many and takes the first such line after them. Nothing of yours is lost that way. Too much counts as yours in two rare cases:
 
-These words can change with every version of T3 Code. A message with new ones is shown as yours.
+- **The last old message has the line itself.** Then the rest of that message counts as yours.
+- **An old message quotes a history,** with a paragraph that starts with `[Historical `. Then `past` stops too early, and what follows the next such line counts as yours.
+
+**One message in the log can hold several,** for example one from an agent and then yours below `User message:`. Each counts with who wrote it, apart from two rare forms:
+
+- **An agent's message below yours counts as yours,** with its line `[T3 Code: …]`. You can write any line yourself, so nothing tells where your words end. Codex can get such a message after a restart.
+- **An agent's message that has the line `User message:` itself ends there.** The rest of it counts as yours.
+
+These words can change with every version of T3 Code. A message with new ones is shown as yours, and `bun tests/real-speakers.ts` finds it.
 
 ## What is left out
 

@@ -4,7 +4,7 @@
 
 Verify changes with `bun run verify`. The first run downloads the pinned compiler and Zig, about 190 MB, into `~/.cache/blood-toolchain`. Linux needs a C compiler such as `gcc` for its system libraries, and `xz`. A Mac needs Xcode or its command line tools.
 
-**Only made-up data goes into this repository.** Real logs hold secrets. `tests/real-logs.ts`, `tests/real-threads.ts`, and `scripts/measure.ts` read the logs of your computer and print counts and times, never content. T3 Code's database also has sign-ins in it: read only the tables that [docs/t3-code-logs.md](docs/t3-code-logs.md) names.
+**Only made-up data goes into this repository.** Real logs hold secrets. `tests/real-logs.ts`, `tests/real-threads.ts`, `tests/real-speakers.ts`, and `scripts/measure.ts` read the logs of your computer and print counts and times, never content. T3 Code's database also has sign-ins in it: read only the tables that [docs/t3-code-logs.md](docs/t3-code-logs.md) names.
 
 ## Files
 
@@ -30,6 +30,7 @@ Verify changes with `bun run verify`. The first run downloads the pinned compile
 | `scripts/record-takeover.ts`                                   | Does that for each state in which its version 2 can take a session over from version 1                     |
 | `scripts/record-threads.ts`                                    | Notes in `tests/t3-forms.json` which forms of the made-up threads the real database of T3 Code has, too    |
 | `tests/real-threads.ts`                                        | Compares the program with the second reader on the real database of T3 Code                                |
+| `tests/real-speakers.ts`                                       | Asks that database who wrote each message that the program takes for one of the person                     |
 
 A change in what counts as a match goes into the README, the program and `tests/oracle.ts`. Write the last one from the README and not from the Blood code, because a copied mistake would go unnoticed.
 

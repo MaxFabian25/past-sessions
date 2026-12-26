@@ -440,6 +440,7 @@ function secondRows(story: Story): Array<Row> {
       });
     else if ("slash" in step)
       put(at, "user", { text: `${step.slash} ${step.args ?? ""}`.trim() });
+    else if ("sent" in step) put(at, "user", { text: step.sent });
     else if ("hears" in step)
       put(at, "user", {
         text: step.hears,
@@ -735,7 +736,13 @@ function firstRows(story: Story): Array<Row> {
         type: "text",
         text: `${step.slash} ${step.args ?? ""}`.trim(),
       });
-    else if ("sends" in step || "hears" in step || "goes" in step) continue;
+    else if (
+      "sends" in step ||
+      "hears" in step ||
+      "sent" in step ||
+      "goes" in step
+    )
+      continue;
     else if ("byHand" in step) {
       person(at, {
         type: "text",

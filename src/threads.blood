@@ -158,14 +158,81 @@ fn entry_in(mut d: past.sqlite.Database, files: past.sqlite.Files, item: str) ->
     .None
 }
 
-/// Adds to `log` the messages that it only points to, and answers with those that aren't in the database at `path`.
-pub fn follow(path: str, mut log: past.entry.Log, mut db: past.sqlite.Database) -> Vec<past.entry.Pointer> needs { std.sys.Fs, std.sys.Clock } {
+/// Adds to `log`, which is that of `file`, the messages before the line `end` that T3 Code's database can tell more about. The
+/// answer has those that aren't there, and whose words are therefore missing.
+pub fn follow(file: past.logs.File, end: u64, mut log: past.entry.Log, mut db: past.sqlite.Database) -> Vec<past.entry.Pointer> needs { std.sys.Fs, std.sys.Clock } {
     let out: Vec<past.entry.Pointer> = []
+    let line: u64 = 0
+    let gone: u64 = 0
     let all = std.mem.replace(mut log.pointers, [])
     for p in move all {
-        let line: Option<Vec<u8>> = (try entry(path, p.item, mut db)).ok() ?? .None
-        let there = match line { .Some(bytes) => (try past.t3.pointed(bytes, p, mut log)).is_ok(), .None => false }
-        if !there { out.push(p) }
+        if p.line >= end {
+            log.pointers.push(p)
+            continue
+        }
+        if p.line != line { gone = 0 }
+        line = p.line
+        if p.item.is_empty() {
+            let role: Option<past.entry.Role> = match p.role {
+                .Some(role) => .Some(role),
+                .None => match writer(file, p, mut log, mut db) { .T3 => .None, .Agent => .Some(.LeadAgent), _ => .Some(.You) },
+            }
+            if role is .Some(role) { log.place(p, gone, .Said { role, text: p.text.clone() }) } else { gone += 1 }
+            continue
+        }
+        let had = log.found.len()
+        let bytes: Option<Vec<u8>> = (try entry(file.messages, p.item, mut db)).ok() ?? .None
+        let there = match bytes { .Some(b) => (try past.t3.pointed(b, p, mut log)).is_ok(), .None => false }
+        if there && log.found.len() > had {
+            if (try log.found.pop()).ok() is .Some(e) { log.place(p, gone, e.what) }
+        } else {
+            gone += 1
+            if !there { out.push(p) }
+        }
+    }
+    out
+}
+
+/// Who wrote the message at `p`. The thread can have the same words more than once, and then the last one before that time is
+/// it. T3 Code has no entry when it shortens a copy of a session, so a `/compact` without one before it is T3 Code's. Another
+/// message without an entry is the person's, and so is each one when the thread isn't there.
+fn writer(file: past.logs.File, p: past.entry.Pointer, mut log: past.entry.Log, mut db: past.sqlite.Database) -> past.t3.Writer needs { std.sys.Fs, std.sys.Clock } {
+    if !log.asks { return .Person }
+    if log.sent is .None { log.sent = (try sent(file.messages, file.thread, mut db)).ok() }
+    let .Some(all) = log.sent else {
+        log.asks = false
+        return .Person
+    }
+    let is_compact = p.text.trim_view() == past.t3.COMPACT
+    let words = past.t3.words(p.text)
+    let by: Option<past.t3.Writer> = .None
+    let at = ""
+    for s in all {
+        if s.words != words || (is_compact && s.time > p.time) { continue }
+        let is_nearer = by is .None || (if s.time > p.time { at > p.time && s.time < at } else { at > p.time || s.time >= at })
+        if !is_nearer { continue }
+        by = .Some(s.by)
+        at = s.time.clone()
+    }
+    by ?? if is_compact { .T3 } else { .Person }
+}
+
+/// Who sent each message to the agent in a thread.
+fn sent(path: str, thread: str, mut db: past.sqlite.Database) -> Vec<past.t3.Sent> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    past.sqlite.ask(path, mut db) { d, files => try sent_in(mut d, files, thread) }?
+}
+
+fn sent_in(mut d: past.sqlite.Database, files: past.sqlite.Files, thread: str) -> Vec<past.t3.Sent> needs { std.sys.Fs } fails { past.reader.Problem } {
+    let out: Vec<past.t3.Sent> = []
+    let name = "${TABLES}turn_items"
+    d.spent = 0
+    let t = past.database.table(d, name, ["type", "payload_json"])?
+    let at = past.database.places(t, ["type", "payload_json"])
+    let (root, by_type) = past.database.index(d, name, ["thread_id"], "type")?
+    let key: Vec<str> = if by_type { [thread.clone(), MESSAGE.clone()] } else { [thread.clone()] }
+    for e in d.entries(files, root, key)? {
+        if !d.named(files, t.root, e.row, "")? || d.word(at[0]) != MESSAGE { continue }
+        if (try past.t3.sent(d.text(at[1]))).ok() is .Some(s) { out.push(s) }
     }
     out
 }
@@ -307,7 +374,8 @@ pub struct Sift {
 }
 
 /// The types of entries that hold something said, something run, and something changed or read.
-const SAID: [str; 5] = ["user_message", "assistant_message", "proposed_plan", "user_input_request", "subagent"]
+const MESSAGE: str = "user_message"
+const SAID: [str; 5] = [MESSAGE, "assistant_message", "proposed_plan", "user_input_request", "subagent"]
 const RAN: [str; 1] = ["command_execution"]
 const TOUCHED: [str; 3] = ["command_execution", "file_change", "dynamic_tool"]
 
@@ -455,7 +523,7 @@ fn piece(
         if !sift.may_count(kind, d.text(at[3])) || (kind == TASK && !is_far(d.text(at[3]))) { continue }
         if d.cut && !d.named(files, t.root, row, "")? { continue }
         let payload = d.text(at[3])
-        if !sift.mark.is_empty() && past.seek.find(payload, 0, sift.mark) == payload.len() { continue }
+        if !sift.mark.is_empty() && past.seek.find(payload, 0, sift.mark) == payload.len() && !(kind == MESSAGE && has_quote(payload)) { continue }
         let from = bytes.len()
         bytes.push_bytes(payload)
         past.database.join(mut bytes, from)
@@ -464,6 +532,9 @@ fn piece(
     }
     k
 }
+
+/// Whether the person quoted the agent there. The words are in an address then, so a search can't see them in the data.
+fn has_quote(payload: [u8]) -> bool { std.bytes.find(payload, 0, payload.len(), past.t3.LINKED) < payload.len() }
 
 /// Whether a log has this entry, too: that of a session in which its run was, or else of the session that it names. Messages
 /// that T3 Code took over from elsewhere have neither.

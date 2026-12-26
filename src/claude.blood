@@ -30,6 +30,10 @@ struct Record {
     time: str = ""
     /// The app wrote this text, not the person.
     by_app: bool = false
+    /// Which program ran the app. It is `cli` in a terminal.
+    entrypoint: str = ""
+    /// How many of the texts are the message as it was sent. The app wrote the others.
+    own: u64 = 0
 }
 
 fn record(line: std.json.Cursor, mut folder: str) -> Record fails { std.json.Bad } {
@@ -39,6 +43,8 @@ fn record(line: std.json.Cursor, mut folder: str) -> Record fails { std.json.Bad
         if f.key_eq("type") { r.kind = past.json.text(f.value)? }
         else if f.key_eq("timestamp") { r.time = past.json.text(f.value)? }
         else if f.key_eq("cwd") { if folder.is_empty() { folder = past.json.text(f.value)? } }
+        else if f.key_eq("entrypoint") { r.entrypoint = past.json.text(f.value)? }
+        else if f.key_eq("commandTextBlocks") { r.own = (past.json.whole_in(f.value, "own")? ?? 0).to_u64() }
         else if f.key_eq("isMeta") || f.key_eq("isCompactSummary") {
             if f.value.kind()? == .Bool && f.value.as_bool()? { r.by_app = true }
         } else if f.key_eq("origin") {
@@ -73,7 +79,11 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
         let .Some(content) = past.json.field(message, "content")? else { return }
         let text = past.json.message(content)?
         by_hand(text, number, r.time, want, mut log)
-        if want.said() && !r.by_app { past.t3.add(typed(text), log.subagent, number, r.time, mut log) }
+        if want.said() && r.own > 0 {
+            // A command that isn't at the start of a message has a line of its own above this one, without the words before it.
+            if log.pointers.any({ p => p.line + 1 == number }) { let _ = try log.pointers.pop() }
+            r.heard(first_texts(content, r.own)?, number, log.subagent, mut log)
+        } else if want.said() && !r.by_app { r.heard(typed(text), number, log.subagent, mut log) }
         let result = past.json.field(top, "toolUseResult")?
         past.json.each(content) { block =>
             if sort_of(block, "user", mut log)? == "tool_result" { ended(block, result, number, r.time, want, mut log)? }
@@ -88,11 +98,35 @@ pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.
             if !who.is_empty() && who != "human" { return }
         }
         if past.json.field(a, "prompt")? is .Some(prompt) {
-            past.t3.add(typed(past.json.message(prompt)?), false, number, r.time, mut log)
+            r.heard(typed(past.json.message(prompt)?), number, false, mut log)
         }
     } else if !r.kind.is_empty() && !past.entry.is_among(r.kind, SILENT) {
         log.strange.push(r.kind.clone())
     }
+}
+
+/// Adds a message to the agent. T3 Code can have put words around one, or written it itself, unless the person typed it in
+/// a terminal.
+fn Record.heard(r: Record, text: str, number: u64, to_subagent: bool, mut log: past.entry.Log) {
+    if r.entrypoint != "cli" {
+        past.t3.add(text, to_subagent, number, r.time, mut log)
+        return
+    }
+    let role: past.entry.Role = if to_subagent { .LeadAgent } else { .You }
+    if text.starts_with("/") { log.point(number, r.time, "", text, .Some(role)) } else { said(role, text.clone(), number, r.time, mut log) }
+}
+
+/// The first `count` texts of a message, one below the other.
+fn first_texts(content: std.json.Cursor, count: u64) -> str fails { std.json.Bad } {
+    let out = ""
+    let left = count
+    past.json.each(content) { part =>
+        if left > 0 && past.json.text_in(part, "type")? == "text" {
+            left -= 1
+            past.text.Seam.Line.add(mut out, past.json.text_in(part, "text")?)
+        }
+    }?
+    out
 }
 
 /// Which message has thinking last in `line`, for the line after it.

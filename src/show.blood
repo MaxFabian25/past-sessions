@@ -36,6 +36,7 @@ pub fn session(
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { past.reader.Problem } {
     let p = Progress { log: past.entry.Log.new(!file.parent.is_empty()), before: [], database: room.database.clone() }
     if !file.app.names_folder() { p.log.parent = file.parent.clone() }
+    p.log.asks = file.asks()
     if !order.style.json { out.say("${past.print.header(order.style, file, card)}\n") }
     let long = file.read(past.threads.Sift { want: .All }, mut room) { bytes, first =>
         let at: u64 = 0
@@ -46,17 +47,20 @@ pub fn session(
             at = end + 1
             line += 1
         }
+        // The next line can say more about a command in the last one.
+        p.broken += past.threads.follow(file, std.num.max(line, 1) - 1, mut p.log, mut p.database).len()
         flush(file, card, order, mut p, mut out)
         !out.closed && !(order.line > 0 && p.shown >= 2 * AROUND)
     }?
     p.log.settle()
+    p.broken += past.threads.follow(file, std.u64.MAX, mut p.log, mut p.database).len()
     flush(file, card, order, mut p, mut out)
     if order.line > 0 && p.shown < 2 * AROUND { rest(file, card, order, mut p, mut out) }
     if !order.style.json { out.say(past.print.open_line(order.style, card)) }
     Outcome { shown: p.shown, skipped: long.len() + p.broken, cleared: p.log.cleared }
 }
 
-fn one(line: [u8], number: u64, last: bool, file: past.logs.File, mut p: Progress) needs { std.sys.Fs, std.sys.Clock } {
+fn one(line: [u8], number: u64, last: bool, file: past.logs.File, mut p: Progress) {
     if line.is_empty() { return }
     let had = p.log.found.len()
     let read = try past.record.read(file.app, line, number, .All, mut p.log)
@@ -64,14 +68,14 @@ fn one(line: [u8], number: u64, last: bool, file: past.logs.File, mut p: Progres
         p.log.found.truncate(had)
         if !last { p.broken += 1 }
     }
-    if !p.log.pointers.is_empty() { p.broken += past.threads.follow(file.messages, mut p.log, mut p.database).len() }
     p.log.strange.clear()
 }
 
-/// Prints what is complete. An entry waits while an earlier command has no end yet.
+/// Prints what is complete. An entry waits while an earlier command has no end yet, or an earlier message no writer.
 fn flush(file: past.logs.File, card: past.print.Card, order: Order, mut p: Progress, mut out: past.out.Out) needs { std.sys.Clock, std.sys.Stdio } {
     let open = std.u64.MAX
     for w in p.log.pending { open = std.num.min(open, w.line) }
+    for w in p.log.pointers { open = std.num.min(open, w.line) }
     let found = std.mem.replace(mut p.log.found, [])
     found.sort_by { a, b => a.line.cmp(b.line) }
     for e in move found {
