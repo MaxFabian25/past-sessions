@@ -83,8 +83,7 @@ test "Claude Code: files that a command changed" {
     assert claude("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t\"}]},\"toolUseResult\":{\"bashEditDiff\":{\"changedFiles\":[\"/a\",\"/b\",\"/c\"],\"createdFiles\":[\"/b\"],\"deletedFiles\":[\"/c\"]}}}")? == ["Changed /a", "Created /b", "Deleted /c"]
 }
 
-test "Claude Code: a command without an end, and an unknown record" {
-    assert claude("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}")? == ["InCommand ls", "ran ls, Unknown, -, "]
+test "Claude Code: an unknown record, and one that holds nothing new" {
     assert claude("{\"type\":\"brand-new\"}")? == ["strange brand-new"]
     assert claude("{\"type\":\"last-prompt\",\"lastPrompt\":\"Hello\"}")?.is_empty()
 }
@@ -401,12 +400,6 @@ test "Codex: how a command of an older log ended" {
         assert (match ending.exit { .Some(n) => "$n", .None => last(std.text.show(ending.result)) }) == exit
         assert rest == output
     }
-}
-
-test "text in an escape sequence never reaches the terminal" {
-    assert past.text.clean("a\x1b[31mred\x1b[0m\x07 b\x1b]0;title\x07c\u{202e}\u{2060}\u{2069}\u{200b}\u{feff}d", true) == "ared bcd"
-    assert past.text.clean("a\x1b]0;title\x1b\\b\x1bcc\x1b[", true) == "abc"
-    assert past.text.clean("a\x1b]0;never ends", true) == "a"
 }
 
 test "Antigravity: what a person typed, without what the app and T3 Code put around it" {

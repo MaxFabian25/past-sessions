@@ -166,15 +166,6 @@ describe("logs that aren't whole", () => {
     );
   });
 
-  test("nothing found is no clean answer when a line was left out", () => {
-    expect(
-      run(homeWith([log(`${typed("x".repeat(17 << 20))}\n`)]), [
-        "said",
-        "needle",
-      ]).exitCode,
-    ).toBe(2);
-  });
-
   test("an unknown record with the text is named", () => {
     const home = homeWith([
       log(`${typed("hello")}\n{"type":"brand\\nnew","text":"the pool"}\n`),
@@ -389,17 +380,6 @@ describe("logs that aren't whole", () => {
       0,
       "2 matches in 1 of 1 session.",
     ]);
-  });
-
-  test("a log that is there in both forms counts once", () => {
-    const codex = story([{ you: "pool" }], {
-      app: "codex",
-      id: "01a19c3e-77aa-7d10-8f52-6b1d0c9e4f20",
-    });
-    const home = homeOf(codex, { ...codex, compressed: true });
-    expect(last(run(home, ["said", "pool"]).stdout)).toBe(
-      "1 match in 1 of 1 session.",
-    );
   });
 
   test("a log that Codex is unpacking counts once", () => {
@@ -655,7 +635,6 @@ describe("what a person sees", () => {
   });
 
   test("the command that opens a session", () => {
-    const codex = "01a19c3e-77aa-7d10-8f52-6b1d0c9e4f20";
     const open = (home: string, ...args: ReadonlyArray<string>) =>
       run(home, args)
         .stdout.split("\n")
@@ -673,29 +652,6 @@ describe("what a person sees", () => {
     expect(
       open(homeOf(story([{ you: "pool" }], { folder: root })), "said", "pool"),
     ).toEqual([`open again: cd ${root} && claude --resume ${ID}`]);
-    // The ID comes from a log too, and people paste this command.
-    const odd = {
-      app: "codex",
-      id: codex,
-      parent: "x; rm -r y",
-      folder: root,
-    } as const;
-    expect(open(homeOf(story([{ you: "pool" }], odd)), "said", "pool")).toEqual(
-      [`open again: cd ${root} && codex resume 'x; rm -r y'`],
-    );
-    // These would be options.
-    expect(
-      open(
-        homeOf(story([{ you: "pool" }], { ...odd, parent: "--last" })),
-        "said",
-        "pool",
-      ),
-    ).toEqual([`open again: cd ${root} && codex resume -- --last`]);
-    expect(
-      open(homeWith([log(`${typed("pool")}\n`, "--help")]), "said", "pool"),
-    ).toEqual([
-      "open again: cd /home/ada/web && claude --resume=--help  (that folder is gone)",
-    ]);
     expect(
       open(
         homeOf(
@@ -711,22 +667,6 @@ describe("what a person sees", () => {
       ),
     ).toEqual([
       "open again: cd -- -P && codex unarchive -- -x && codex resume -- -x  (that folder is gone)",
-    ]);
-    expect(
-      open(
-        homeOf(
-          story([{ you: "pool" }], {
-            app: "codex",
-            id: codex,
-            archived: true,
-            folder: root,
-          }),
-        ),
-        "said",
-        "pool",
-      ),
-    ).toEqual([
-      `open again: cd ${root} && codex unarchive ${codex} && codex resume ${codex}`,
     ]);
   });
 

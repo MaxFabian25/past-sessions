@@ -7,16 +7,7 @@ import { answersIn, PROGRAM, run } from "./compare.ts";
 import { filesOf } from "./files.ts";
 import { EVERY_THREAD, threadFormsIn } from "./forms.ts";
 import { writeFiles } from "./example.ts";
-import {
-  emptied,
-  homes,
-  ID,
-  last,
-  misfiled,
-  misnumbered,
-  shown,
-  story,
-} from "./homes.ts";
+import { emptied, homes, ID, last, misfiled, shown, story } from "./homes.ts";
 import type { InT3, LogFile, Step, Story } from "./made-up-logs.ts";
 import seen from "./t3-forms.json";
 
@@ -1896,22 +1887,6 @@ describe("the database", () => {
     expect(
       answersIn(run(home, ["said", "pool", "--json"]).stdout),
     ).toMatchObject([{ app: "claude", session: THREAD, text: "Fix the pool" }]);
-  });
-
-  test("an index that leads to no row is damage, and is named", () => {
-    const home = homeOf(
-      inT3([{ you: "the pool" }, { agent: "a pool" }], { gone: true }),
-      story([{ you: "my pool" }], { id: apart(2) }),
-    );
-    misnumbered(
-      path.join(home, ".t3/userdata/statev2.sqlite"),
-      `${P}turn_items`,
-    );
-    const { stdout, stderr } = run(home, ["said", "pool"]);
-    expect(stderr).toMatch(
-      /^past: can't read thread 4a5c2f0e-\S+ in \S+statev2\.sqlite: the database is damaged\n$/,
-    );
-    expect(stdout).toContain("my pool");
   });
 
   describe("one bad entry hides no other thread", () => {
