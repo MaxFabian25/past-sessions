@@ -1,6 +1,6 @@
 # Measurements
 
-Every number here comes from a run on 23, 24, or 25 December 2026. The program changed on 24 December, after a review, and the answers, damaged logs, and times were then measured again. Two more reviews led to small changes on the same day, and [the two sections about them](#after-the-second-review) say what was run again for them. Antigravity came after that, then OpenCode, and then T3 Code. They have sections of their own: [with Antigravity](#with-antigravity), measured on 24 and 25 December, and [with OpenCode](#with-opencode) and [with T3 Code](#with-t3-code), both measured on 25 December. The logs are those of one person who uses these apps for daily work, on three computers. Only counts, times, and sizes were printed.
+Every number here comes from a run between 23 and 26 December 2026. The program changed on 24 December, after a review, and the answers, damaged logs, and times were then measured again. Two more reviews led to small changes on the same day, and [the two sections about them](#after-the-second-review) say what was run again for them. Antigravity came after that, then OpenCode, and then T3 Code. They have sections of their own: [with Antigravity](#with-antigravity), measured on 24 and 25 December, and [with OpenCode](#with-opencode) and [with T3 Code](#with-t3-code), both measured on 25 December. The logs are those of one person who uses these apps for daily work, on three computers. Only counts, times, and sizes were printed.
 
 ## Right answers
 
@@ -317,4 +317,28 @@ Now 776 of the 1,216 are yours in the database, too, 131 are yours in the thread
 | Damaged databases of T3 Code, beside SQLite  | 296 databases, 888 questions                | nothing missing without a note |
 | Planted mistakes, chosen for the new rules   | 51                                          | 50 noticed                     |
 
-The one that wasn't noticed matters only when an entry names a session in which the app never started. No real run has that. The real threads in the table at the top and the times weren't measured again.
+The one that wasn't noticed matters only when a run was in several sessions, and an entry of it names one in which the app never started. On the PC, 542 entries name such a session, all in runs of one session, where the rule makes no difference. The 4 runs in several sessions had the app started in each. The real threads in the table at the top and the times weren't measured again.
+
+### After the third review
+
+**Two of T3 Code's messages still counted as yours,** and `tests/real-speakers.ts` had missed one of them: the `/compact` that T3 Code sends to a copy of a long session. The script left out the sessions that no thread has, and let one entry of the database explain any number of lines. Now it reads those sessions, too, and an entry explains one line. This is its result for the PC's real logs, later on the same day. The program before was asked first and the new one right after it. Meanwhile the apps went on, and Claude Code deleted old logs, so the numbers differ from those above.
+
+| What `past` said                                    | Before the third review | Now        |
+| --------------------------------------------------- | ----------------------- | ---------- |
+| Sessions in T3 Code's threads, and in none          | 462 and 33              | 465 and 33 |
+| Messages that count as yours                        | 1,203                   | 1,174      |
+| Of these, a `/compact` that T3 Code sent to a copy  | 31                      | 0          |
+| Of these, anything else by T3 Code or another agent | 0                       | 0          |
+| Your messages in the database that the answer lacks | 0 of 203                | 0 of 204   |
+
+**It found one more of this kind:** a copy of such a copy has the old `/compact` without the title that tells whose it is. Now `past` asks the thread that the line was copied from.
+
+**Of the 1,174, four have nothing that tells who wrote them.** They are the first messages of four sessions that T3 Code started and that its database doesn't have. They count as yours. A fifth was in a session that had just started, and had its entry a few minutes later.
+
+| Check since that review                    | Size                                        | Result                                                      |
+| ------------------------------------------ | ------------------------------------------- | ----------------------------------------------------------- |
+| Both readers, random logs and databases    | 336 sets, 72,715 questions, 590,975 matches | no difference                                               |
+| Beside a program that writes               | 2,763 answers from T3 Code's database       | none wrong                                                  |
+| Damaged databases of T3 Code               | 714 runs                                    | each ended with an exit status                              |
+| The same, beside SQLite                    | 359 databases, 1,077 questions              | nothing missing without a note                              |
+| Planted mistakes, chosen for the new rules | 18                                          | 18 noticed, two of them after a test was added or corrected |
