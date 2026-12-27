@@ -1,0 +1,1035 @@
+/// What `past` takes from the database of T3 Code: which threads there are, which sessions of other apps belong to them,
+/// and what was said, run and changed in one. `docs/t3-code-logs.md` lists the tables.
+namespace past.threads
+
+/// A thread, as the database lists it.
+pub struct Thread {
+    pub id: str
+    pub title: str
+    /// The thread whose agent started this one, or empty.
+    pub parent: str
+    /// An agent started it, here or on another computer.
+    pub delegated: bool
+    /// The thread that someone went on from in this one, with a copy of its session, or empty.
+    pub forked: str = ""
+    /// The app that runs in it made it for a subagent of its own.
+    pub native: bool
+    pub folder: str
+    /// When it last changed, as the database has it.
+    pub changed: str
+    /// T3 Code took messages over into it that were written elsewhere. These name no run and no session.
+    pub imported: bool
+    pub sessions: Vec<Session>
+    /// Other sessions that its runs name, or that it was imported from. The app went on under a new ID after them, and
+    /// `sessions` has only that one.
+    pub older: Vec<str>
+    /// The runs that an app was started for.
+    pub runs: Map<str, Run>
+    /// What the database has of one of these runs isn't whole.
+    pub damaged: bool = false
+}
+
+/// What an app did for one message.
+pub struct Run {
+    /// Whether the log is there of a session that it was in.
+    pub has_log: bool
+    /// The same for each of `Thread.sessions` that it was in. Another app can go on with a run when the first one can't.
+    pub parts: Vec<(u64, bool)>
+}
+
+/// A session that another app keeps for a thread.
+pub struct Session {
+    /// What the entries of the thread call it.
+    pub part: str
+    /// The ID that the app itself knows it by, or empty.
+    pub id: str
+    /// The app, as T3 Code names it, such as `claudeAgent`.
+    pub app: str
+}
+
+/// What all of these tables are called at the start.
+const TABLES: str = "orchestration_v2_projection_"
+
+/// The threads in the database at `path`, without the deleted ones. `logs` has the sessions that have a log.
+pub fn all(path: str, logs: Map<str, Vec<u64>>, mut db: past.sqlite.Database) -> Vec<Thread> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    db.spent = 0
+    past.sqlite.ask(path, mut db) { d, files => try all_in(mut d, files, logs) }?
+}
+
+fn all_in(mut d: past.sqlite.Database, files: past.sqlite.Files, logs: Map<str, Vec<u64>>) -> Vec<Thread> needs { std.sys.Fs } fails { past.reader.Problem } {
+    let out: Vec<Thread> = []
+    // The app has just made it.
+    if d.tables.is_empty() { return out }
+    let roots = roots(mut d, files)?
+    let t = past.database.table(d, "${TABLES}threads", ["thread_id", "project_id", "title", "updated_at", "payload_json"])?
+    let at = past.database.places(t, ["thread_id", "project_id", "title", "updated_at", "deleted_at", "payload_json"])
+    let order: Map<str, u64> = Map.new()
+    d.walk(files, t.root, AFTER_ORIGIN) { r =>
+        if !r.text(at[4]).is_empty() { return }
+        let made = Thread { id: r.word(at[0]), title: r.word(at[2]), parent: "", delegated: false, native: false, folder: "", changed: r.word(at[3]), imported: false, sessions: [], older: [], runs: Map.new() }
+        let root = roots.lookup(r.word(at[1])) ?? ""
+        let known = try made.origin(r.text(at[5]))
+        if known.is_err() && r.cut {
+            let _ = r.find(files, t.root, r.number, "")?
+            known = try made.origin(r.text(at[5]))
+        }
+        // The first entry tells it then.
+        if known.is_err() { made.imported = true }
+        if made.folder.is_empty() { made.folder = root }
+        order.insert(made.id.clone(), out.len())
+        out.push(made)
+    }?
+    let s = past.database.table(d, "${TABLES}provider_threads", ["provider_thread_id", "thread_id", "payload_json"])?
+    let of = past.database.places(s, ["provider_thread_id", "thread_id", "payload_json"])
+    d.walk(files, s.root, AFTER_SESSION) { r =>
+        let .Some(k) = order.lookup(r.word(of[1])) else { return }
+        out[k].sessions.push(session(mut r, files, s.root, of[0], of[2], "nativeThreadRef")?)
+    }?
+    let a = past.database.table(d, "${TABLES}run_attempts", ["run_id", "thread_id", "provider_thread_id", "payload_json"])?
+    let in_a = past.database.places(a, ["run_id", "thread_id", "provider_thread_id", "payload_json"])
+    d.walk(files, a.root, "") { r =>
+        let .Some(k) = order.lookup(r.word(in_a[1])) else { return }
+        let known = try attempt(std.json.Cursor.new(r.text(in_a[3])))
+        if known.is_err() { out[k].damaged = true }
+        // The row still says with which session the run began.
+        out[k].ran(r.word(in_a[0]), r.word(in_a[2]), (move known).ok() ?? .Unnamed, logs)
+    }?
+    for k in 0..out.len() {
+        if !out[k].imported { continue }
+        let from = out[k].source()
+        out[k].older.push(from)
+    }
+    out
+}
+
+/// How the IDs of the messages start that T3 Code took over from a session of an app on this computer, whose log can have
+/// them, too. It has two more importers, for threads of other computers and for those of its own first version.
+pub const FROM_APP: str = "agent-session-import:"
+
+/// How the ID of a thread starts that T3 Code made for such a session. The name of the account and the session's own ID come
+/// after that.
+const IMPORTED: str = "import:"
+
+/// The session that such messages of this thread come from, or empty.
+pub fn Thread.source(t: Thread) -> str {
+    if !t.id.starts_with(IMPORTED) { return if t.sessions.is_empty() { "" } else { t.sessions[0].id.clone() } }
+    match (try t.id.find_from(":", IMPORTED.len())).ok() { .Some(at) => t.id[at + 1..].clone(), .None => "" }
+}
+
+/// Looks each of `ids` up, and answers with those for which the database is damaged. The limit on reading is for one of them.
+fn look_up(
+    mut d: past.sqlite.Database, ids: Vec<str>, one: (mut past.sqlite.Database, str) -> Result<(), past.reader.Problem> from { one },
+) -> Vec<str> fails { past.reader.Problem } {
+    let damaged: Vec<str> = []
+    for id in ids {
+        d.spent = 0
+        match one(mut d, id) {
+            .Ok(_) => (),
+            .Err(problem) => if problem is .BadDatabase { damaged.push(id.clone()) } else { fail problem },
+        }
+    }
+    damaged
+}
+
+/// The ID of the first entry of each of `threads`, or an empty one when that is of a run. It tells which importer wrote the
+/// messages before the first run. After that come the threads for which the database is damaged.
+pub fn first_entries(path: str, threads: Vec<str>, mut db: past.sqlite.Database) -> (Map<str, str>, Vec<str>) needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    past.sqlite.ask(path, mut db) { d, files => try first_entries_in(mut d, files, threads) }?
+}
+
+fn first_entries_in(mut d: past.sqlite.Database, files: past.sqlite.Files, threads: Vec<str>) -> (Map<str, str>, Vec<str>) needs { std.sys.Fs } fails { past.reader.Problem } {
+    let out: Map<str, str> = Map.new()
+    let name = "${TABLES}turn_items"
+    let t = past.database.table(d, name, ["turn_item_id", "run_id"])?
+    let at = past.database.places(t, ["turn_item_id", "run_id"])
+    let (root, ordered) = past.database.index(d, name, ["thread_id"], "ordinal")?
+    if !ordered { fail .UnknownDatabase }
+    let damaged = look_up(mut d, threads) { d, thread => try {
+        let all = d.entries(files, root, [thread.clone()])?
+        if !all.is_empty() && d.named(files, t.root, all[0].row, AFTER_INPUT)? {
+            out.insert(thread.clone(), if d.text(at[1]).is_empty() { d.word(at[0]) } else { "" })
+        }
+    } }?
+    (out, damaged)
+}
+
+/// The entry with the ID `item`, as T3 Code keeps it. Nothing when there is none, or when it is too long.
+pub fn entry(path: str, item: str, mut db: past.sqlite.Database) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    past.sqlite.ask(path, mut db) { d, files => try entry_in(mut d, files, item) }?
+}
+
+fn entry_in(mut d: past.sqlite.Database, files: past.sqlite.Files, item: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { past.reader.Problem } {
+    let name = "${TABLES}turn_items"
+    d.spent = 0
+    let t = past.database.table(d, name, ["turn_item_id", "payload_json"])?
+    let at = past.database.places(t, ["payload_json"])
+    let (root, _) = past.database.index(d, name, ["turn_item_id"], "")?
+    for e in d.entries(files, root, [item.clone()])? { if d.named(files, t.root, e.row, "")? { return .Some(d.text(at[0]).to_vec()) } }
+    .None
+}
+
+/// Adds to `log`, which is that of `file`, the messages before the line `end` that T3 Code's database can tell more about. The
+/// answer has those that aren't there, and whose words are therefore missing. `threads` has the thread of each session.
+pub fn follow(file: past.logs.File, threads: Map<str, str>, end: u64, mut log: past.entry.Log, mut db: past.sqlite.Database) -> Vec<past.entry.Pointer> needs { std.sys.Fs, std.sys.Clock } {
+    let out: Vec<past.entry.Pointer> = []
+    let line: u64 = 0
+    let gone: u64 = 0
+    let all = std.mem.replace(mut log.pointers, [])
+    for p in move all {
+        if p.line >= end {
+            log.pointers.push(p)
+            continue
+        }
+        if p.line != line { gone = 0 }
+        line = p.line
+        if p.item.is_empty() {
+            let role: Option<past.entry.Role> = match p.role {
+                .Some(role) => .Some(role),
+                .None => match writer(file, threads, p, mut log, mut db) { .T3 => .None, .Agent => .Some(.LeadAgent), _ => .Some(.You) },
+            }
+            if role is .Some(role) { log.place(p, gone, .Said { role, text: p.text.clone() }) } else { gone += 1 }
+            continue
+        }
+        let had = log.found.len()
+        let bytes: Option<Vec<u8>> = (try entry(file.messages, p.item, mut db)).ok() ?? .None
+        let there = match bytes { .Some(b) => (try past.t3.pointed(b, p, mut log)).is_ok(), .None => false }
+        if there && log.found.len() > had {
+            if (try log.found.pop()).ok() is .Some(e) { log.place(p, gone, e.what) }
+        } else {
+            gone += 1
+            if !there { out.push(p) }
+        }
+    }
+    out
+}
+
+/// Who wrote the message at `p`. The thread can have the same words more than once, and then the last one before that time is
+/// it. With several at the same time, it is the person's when one of them is. T3 Code has no entry when it shortens a copy of a
+/// session, so a `/compact` without one before it is T3 Code's. The words of another message without an entry say whose it is,
+/// and so do those of each one when the thread isn't there. When the entry can be one that can't be read, `log` gets to know.
+/// A line that was copied has its message in the thread of the session that it was written in, which can be one of several.
+fn writer(file: past.logs.File, threads: Map<str, str>, p: past.entry.Pointer, mut log: past.entry.Log, mut db: past.sqlite.Database) -> past.t3.Writer needs { std.sys.Fs, std.sys.Clock } {
+    let by_words: past.t3.Writer = if past.t3.is_own(p.text) { .T3 } else { .Person }
+    let its: Vec<str> = if p.origin.is_empty() { [file.thread.clone()] } else if file.kin.is_empty() { [threads.lookup(p.origin) ?? file.thread] } else { file.kin.clone() }
+    its.retain { thread => !thread.is_empty() }
+    if its.is_empty() || file.messages.is_empty() || file.app is .T3 { return by_words }
+    let is_compact = p.text.trim_view() == past.t3.COMPACT
+    let words = past.t3.words(p.text)
+    let by: Option<past.t3.Writer> = .None
+    let at = ""
+    let gap = ""
+    for thread in its {
+        let at_thread = match log.senders.find_index({ s => s.thread == thread }) {
+            .Some(k) => k,
+            .None => {
+                let (all, gap): (Vec<past.t3.Sent>, str) = try { sent(file.messages, thread, mut db)? } catch { problem => ([], problem.message()) }
+                log.senders.push(past.t3.Senders { thread: thread.clone(), all, gap })
+                log.senders.len() - 1
+            }
+        }
+        for s in log.senders[at_thread].all {
+            if s.words != words || (is_compact && s.time > p.time) { continue }
+            let is_nearer = if s.time > p.time { at > p.time && s.time < at } else { at > p.time || s.time > at }
+            if !(by is .None || is_nearer || (s.time == at && rank(s.by) > rank(by ?? .T3))) { continue }
+            by = .Some(s.by)
+            at = s.time.clone()
+        }
+        if gap.is_empty() { gap = log.senders[at_thread].gap.clone() }
+    }
+    // The entry that can't be read can have the same words as this one.
+    if !gap.is_empty() { log.unsure = gap.clone() }
+    if by is .Some(who) { return who }
+    if is_compact && gap.is_empty() { .T3 } else { by_words }
+}
+
+fn rank(by: past.t3.Writer) -> u8 { match by { .Person => 2, .Agent => 1, _ => 0 } }
+
+/// Who sent each message to the agent in a thread, and why some of them are missing, or nothing.
+fn sent(path: str, thread: str, mut db: past.sqlite.Database) -> (Vec<past.t3.Sent>, str) needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    past.sqlite.ask(path, mut db) { d, files => try sent_in(mut d, files, thread) }?
+}
+
+fn sent_in(mut d: past.sqlite.Database, files: past.sqlite.Files, thread: str) -> (Vec<past.t3.Sent>, str) needs { std.sys.Fs } fails { past.reader.Problem } {
+    let out: Vec<past.t3.Sent> = []
+    let gap = ""
+    let name = "${TABLES}turn_items"
+    d.spent = 0
+    let t = past.database.table(d, name, ["type", "payload_json"])?
+    let at = past.database.places(t, ["type", "payload_json"])
+    let (root, by_type) = past.database.index(d, name, ["thread_id"], "type")?
+    let key: Vec<str> = if by_type { [thread.clone(), MESSAGE.clone()] } else { [thread.clone()] }
+    for e in d.entries(files, root, key)? {
+        if !d.named(files, t.root, e.row, "")? {
+            gap = "an entry there is longer than 16 MiB"
+            continue
+        }
+        if d.word(at[0]) != MESSAGE {
+            // The index says that it is one.
+            if by_type { gap = past.reader.Problem.BadDatabase.message() }
+            continue
+        }
+        match try past.t3.sent(d.text(at[1])) { .Ok(s) => out.push(s), .Err(_) => gap = past.reader.Problem.BadDatabase.message() }
+    }
+    (out, gap)
+}
+
+/// Notes in which session the app did what this run asked for. `part` is the one that the run began with.
+fn Thread.ran(mut t: Thread, run: str, part: str, move attempt: Attempt, logs: Map<str, Vec<u64>>) {
+    let now = t.sessions.find_index { s => s.part == part }
+    let id = match move attempt { .In(id) => id, .Unnamed => match now { .Some(k) => t.sessions[k].id.clone(), .None => "" }, .Nowhere => "" }
+    let has_log = logs.contains(id)
+    let r = t.runs.lookup(run) ?? Run { has_log: false, parts: [] }
+    r.has_log = r.has_log || has_log
+    if now is .Some(k) && !id.is_empty() {
+        if r.parts.find_index({ p => p.0 == k }) is .Some(n) { r.parts[n] = (k, has_log || r.parts[n].1) } else { r.parts.push((k, has_log)) }
+    }
+    t.runs.insert(run.clone(), r)
+    if !id.is_empty() && !t.older.contains(id) && !t.sessions.any({ s => s.id == id }) { t.older.push(id) }
+}
+
+/// Where the app did what a run asked for: in a session, in one that T3 Code didn't note, or nowhere, because the app never
+/// started.
+enum Attempt { In(str), Unnamed, Nowhere }
+
+fn attempt(top: std.json.Cursor) -> Attempt fails { std.json.Bad } {
+    let out: Attempt = .Nowhere
+    let rest = top
+    while rest.next_field()? is .Some(f) {
+        // This comes near the start.
+        if f.key_eq("nativeThreadId") {
+            let id = past.json.text(f.value)?
+            if !id.is_empty() { return .In(id) }
+        } else if f.key_eq("startedAt") && !past.json.text(f.value)?.is_empty() { out = .Unnamed }
+    }
+    out
+}
+
+/// The field that comes after those that `Thread.origin` needs, and after those that a session needs.
+const AFTER_ORIGIN: str = "\"createdAt\":"
+const AFTER_SESSION: str = "\"nativeConversationHeadRef\":"
+const AFTER_TASK: str = "\"prompt\":"
+
+/// The folder of each project, by its ID.
+fn roots(mut d: past.sqlite.Database, files: past.sqlite.Files) -> Map<str, str> needs { std.sys.Fs } fails { past.reader.Problem } {
+    let out: Map<str, str> = Map.new()
+    let t = past.database.table(d, "projection_projects", ["project_id", "workspace_root"])?
+    let at = past.database.places(t, ["project_id", "workspace_root"])
+    d.walk(files, t.root, "") { r => out.insert(r.word(at[0]), r.word(at[1])) }?
+    out
+}
+
+/// Reads where a thread comes from. `lineage` is the last field that says so, and the text can end after it.
+fn Thread.origin(mut t: Thread, payload: [u8]) fails { std.json.Bad } {
+    let rest = std.json.Cursor.new(payload)
+    let made_by_app = false
+    while rest.next_field()? is .Some(f) {
+        if f.key_eq("worktreePath") { t.folder = past.json.text(f.value)? }
+        else if f.key_eq("historyOrigin") { t.imported = past.json.text(f.value)? == "v1_import" }
+        else if f.key_eq("creationSource") { made_by_app = past.json.text(f.value)? == "provider" }
+        // Its parent is a thread on another computer.
+        else if f.key_eq("delegatedFrom") { if f.value.kind()? == .Object { t.delegated = true } }
+        else if f.key_eq("lineage") {
+            let how = past.json.text_in(f.value, "relationshipToParent")?
+            if how == "fork" { t.forked = past.json.text_in(f.value, "parentThreadId")? }
+            if how == "subagent" {
+                t.parent = past.json.text_in(f.value, "parentThreadId")?
+                t.delegated = true
+                t.native = made_by_app
+            }
+            return
+        }
+    }
+}
+
+/// The session that the row is about. `reference` is the field with the app's own ID.
+fn session(
+    mut d: past.sqlite.Database, files: past.sqlite.Files, root: u64, part: u64, payload: u64, reference: str,
+) -> Session needs { std.sys.Fs } fails { past.reader.Problem } {
+    let out = Session { part: d.word(part), id: "", app: "" }
+    let known = try out.names(d.text(payload), reference)
+    if known.is_err() && d.cut {
+        let _ = d.find(files, root, d.number, "")?
+        known = try out.names(d.text(payload), reference)
+    }
+    out
+}
+
+fn Session.names(mut s: Session, payload: [u8], reference: str) fails { std.json.Bad } {
+    let top = std.json.Cursor.new(payload)
+    s.app = past.json.text_in(top, "driver")?
+    s.id = match past.json.field(top, reference)? { .Some(from) => past.json.text_in(from, "nativeId")?, .None => "" }
+}
+
+/// Which subagent of an app each of `children` was made for, by the thread's ID. After that come the threads for which the
+/// database is damaged.
+pub fn subagents(path: str, children: Vec<str>, mut db: past.sqlite.Database) -> (Map<str, Session>, Vec<str>) needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    past.sqlite.ask(path, mut db) { d, files => try subagents_in(mut d, files, children) }?
+}
+
+fn subagents_in(mut d: past.sqlite.Database, files: past.sqlite.Files, children: Vec<str>) -> (Map<str, Session>, Vec<str>) needs { std.sys.Fs } fails { past.reader.Problem } {
+    let out: Map<str, Session> = Map.new()
+    let name = "${TABLES}subagents"
+    let t = past.database.table(d, name, ["child_thread_id", "payload_json"])?
+    let at = past.database.places(t, ["child_thread_id", "payload_json"])
+    let (root, _) = past.database.index(d, name, ["child_thread_id"], "")?
+    let damaged = look_up(mut d, children) { d, child => try {
+        for e in d.entries(files, root, [child.clone()])? {
+            if d.named(files, t.root, e.row, AFTER_TASK)? {
+                out.insert(child.clone(), session(mut d, files, t.root, at[0], at[1], "nativeTaskRef")?)
+            }
+        }
+    } }?
+    (out, damaged)
+}
+
+/// How T3 Code's own ID of a subagent of Claude Code starts. The app's ID of it comes after that.
+const BY_CLAUDE: str = "node:provider:claudeAgent:native-item:task%3A"
+
+/// Which of the subagents of Claude Code in `agents` each thread was made for, by the thread's ID. After that come the
+/// subagents for which the database is damaged.
+pub fn made_for(path: str, agents: Vec<str>, mut db: past.sqlite.Database) -> (Map<str, str>, Vec<str>) needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    past.sqlite.ask(path, mut db) { d, files => try made_for_in(mut d, files, agents) }?
+}
+
+fn made_for_in(mut d: past.sqlite.Database, files: past.sqlite.Files, agents: Vec<str>) -> (Map<str, str>, Vec<str>) needs { std.sys.Fs } fails { past.reader.Problem } {
+    let out: Map<str, str> = Map.new()
+    let name = "${TABLES}subagents"
+    let t = past.database.table(d, name, ["subagent_id", "child_thread_id"])?
+    let at = past.database.places(t, ["child_thread_id"])
+    let (root, _) = past.database.index(d, name, ["subagent_id"], "")?
+    let damaged = look_up(mut d, agents) { d, agent => try {
+        for e in d.entries(files, root, ["$BY_CLAUDE$agent"])? {
+            if d.named(files, t.root, e.row, AFTER_TASK)? { out.insert(d.word(at[0]), agent.clone()) }
+        }
+    } }?
+    (out, damaged)
+}
+
+/// How T3 Code's own ID starts of an entry that comes from an app, and of one that comes from Claude Code. The app's ID of it
+/// comes after that.
+const FROM_ANY: str = "turn-item:provider:"
+const FROM_CLAUDE: str = "turn-item:provider:claudeAgent:native-item:"
+
+/// How many texts of an answer are looked for. Thinking can come before the first one. What the person sees of that comes
+/// second.
+const TEXTS: u64 = 4
+
+/// The threads that have one of `ids`, which are those of Claude Code's tools and answers.
+pub fn threads_with(path: str, ids: Vec<str>, mut db: past.sqlite.Database) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    past.sqlite.ask(path, mut db) { d, files => try threads_with_in(mut d, files, ids) }?
+}
+
+fn threads_with_in(mut d: past.sqlite.Database, files: past.sqlite.Files, ids: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { past.reader.Problem } {
+    let out: Vec<str> = []
+    let name = "${TABLES}turn_items"
+    d.spent = 0
+    let t = past.database.table(d, name, ["turn_item_id", "thread_id"])?
+    let at = past.database.places(t, ["thread_id"])
+    let (root, _) = past.database.index(d, name, ["turn_item_id"], "")?
+    for id in ids {
+        let items: Vec<str> = []
+        if id.contains(":") { items.push("$FROM_CLAUDE${id.replace(":", "%3A")}%3A1") }
+        else if id.starts_with(past.claude.ANSWER) { for n in 0..TEXTS { items.push("$FROM_CLAUDE$id%3Atext%3A$n") } } else { items.push("$FROM_CLAUDE$id") }
+        for item in items {
+            for e in d.entries(files, root, [item.clone()])? { if d.named(files, t.root, e.row, AFTER_THREAD)? && !out.contains(d.word(at[0])) { out.push(d.word(at[0])) } }
+        }
+    }
+    out
+}
+
+/// The entries of a thread that logs have, too, because these have copies of its sessions.
+pub struct Taken {
+    /// Their numbers.
+    pub numbers: Set<i64>
+    /// The numbers of those of which they have the questions without the answers.
+    pub asked: Set<i64>
+    /// Nothing else of what the thread has counts.
+    pub is_all: bool = false
+    /// The copies that have any of them.
+    pub copies: Set<u64>
+}
+
+/// A message that has no ID of the app.
+struct Loose {
+    file: u64
+    thread: str
+    number: i64
+    time: str
+    /// T3 Code took it over with the time that it has in the log.
+    is_exact: bool
+    /// How far apart its time and that of the line can be. A message to the agent can wait for hours, and has a 0.
+    apart: i64
+    /// The copies that have nothing of what its run did after it, although the app did something. So they ended before it.
+    without: Vec<u64> = []
+    used: bool = false
+}
+
+/// The fields that come after the one with the app's ID, and after the one that names the thread.
+const AFTER_NATIVE: str = "\"parentItemId\":"
+const AFTER_THREAD: str = "\"runId\":"
+
+/// How long after its line a message can be in the database, and how far apart the times of an answer can be. After that, how
+/// far apart those of a message can be that was taken over.
+const LATE: i64 = 60_000_000_000
+const APART: i64 = 1_000_000_000
+
+/// What `held`, each a copy of sessions, has of the threads that `files` stand for. `by` has for each of these the places in
+/// `held` of the copies that can have something of it. After that come the threads for which the database is damaged. What can't
+/// be read there is searched as if there were no copy, and the search says so.
+///
+/// An entry with an ID of the app is in the copies that have this ID. Any other is a message, and a copy has it when one of its
+/// own messages with the same words belongs to it. Of several with these words, that is the last one before the line, or else
+/// the first one after it, and never one whose run went on without the copy. A message that was taken over has to have the same
+/// time, too.
+pub fn taken(
+    path: str, files: Vec<past.logs.File>, by: Vec<Vec<u64>>, held: Vec<past.copies.Held>, mut db: past.sqlite.Database,
+) -> (Vec<Taken>, Vec<str>) needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    // Each thread is an answer of its own. T3 Code goes on writing, and an answer about all of them would start again with each
+    // change, although the threads are long.
+    let out: Vec<Taken> = []
+    let left: Vec<Vec<Known>> = []
+    let moments: Vec<u64> = []
+    let loose: Map<str, Vec<Loose>> = Map.new()
+    let damaged: Vec<str> = []
+    for k in 0..files.len() {
+        let one = Sorted.new()
+        let answer = try past.sqlite.ask(path, mut db) { d, own => try sorted(mut d, own, files[k], k, by[k], held) }
+        match move answer {
+            .Ok(some) => one = some,
+            .Err(problem) => if problem is .BadDatabase { damaged.push(files[k].id.clone()) } else { fail problem },
+        }
+        let Sorted { taken, left: others, loose: words, moment } = move one
+        out.push(move taken)
+        left.push(move others)
+        moments.push(moment)
+        for (key, message) in move words {
+            let same = loose.lookup(key) ?? []
+            same.push(message)
+            loose.insert(key, same)
+        }
+    }
+    loose.for_each { key, _ => {
+        let all = loose.lookup(key) ?? []
+        for h in 0..held.len() { belong(mut all, key, h, by, held[h], mut out) }
+    } }
+    for k in 0..files.len() {
+        if out[k].numbers.is_empty() || damaged.contains(files[k].id) { continue }
+        let answer = try past.sqlite.ask(path, mut db) { d, own => try has_more(mut d, own, files[k], left[k], moments[k], out[k]) }
+        match move answer {
+            .Ok(more) => out[k].is_all = !more,
+            .Err(problem) => if problem is .BadDatabase { damaged.push(files[k].id.clone()) } else { fail problem },
+        }
+    }
+    (out, damaged)
+}
+
+/// What `sorted` makes of the entries of a thread, from one moment of the database.
+struct Sorted {
+    /// The entries that a copy has by their ID.
+    taken: Taken
+    /// All others.
+    left: Vec<Known>
+    /// The messages without an ID, each with what stands for its words.
+    loose: Vec<(str, Loose)>
+    moment: u64
+}
+
+fn Sorted.new() -> Sorted { Sorted { taken: Taken { numbers: Set.new(), asked: Set.new(), copies: Set.new() }, left: [], loose: [], moment: 0 } }
+
+/// An entry of a thread that can count, as far as the indexes of the table tell.
+struct Known {
+    row: u64
+    number: i64
+    kind: str
+    run: str
+    /// Claude Code's ID of a tool or an answer. Empty when only the entry itself says whether it has one.
+    id: str
+    /// Another app wrote it, so no copy of a session of Claude Code has it.
+    is_foreign: bool
+}
+
+/// The entries of `thread` that can count, in their order. The indexes that this reads are much smaller than the entries, and
+/// what they have of a thread is in one piece. A version of T3 Code without them needs the entries.
+fn known_in(mut d: past.sqlite.Database, own: past.sqlite.Files, thread: str) -> Vec<Known> needs { std.sys.Fs } fails { past.reader.Problem } {
+    let name = "${TABLES}turn_items"
+    let out: Vec<Known> = []
+    let wanted = types(.All)
+    let (by_number, ordered) = past.database.index(d, name, ["thread_id"], "ordinal")?
+    if !ordered { fail .UnknownDatabase }
+    let (with_ids, has_ids) = past.database.index(d, name, ["thread_id", "ordinal"], "turn_item_id")?
+    let (by_type, has_type) = past.database.index(d, name, ["thread_id"], "type")?
+    let (by_run, has_run) = past.database.index(d, name, ["thread_id"], "run_id")?
+    if !(has_ids && has_type && has_run) {
+        let t = past.database.table(d, name, ["turn_item_id", "run_id", "type"])?
+        let at = past.database.places(t, ["turn_item_id", "run_id", "type"])
+        for e in d.entries(own, by_number, [thread.clone()])? {
+            let is_there = d.named(own, t.root, e.row, AFTER_NATIVE)?
+            let kind = d.word(at[2])
+            if !is_there || past.entry.is_among(kind, wanted) { out.push(known(e, kind, d.word(at[1]), d.word(at[0]))) }
+        }
+        return out
+    }
+    let kinds: Map<u64, str> = Map.new()
+    for kind in wanted { for e in d.entries(own, by_type, [thread.clone(), kind.clone()])? { kinds.insert(e.row, kind.clone()) } }
+    let runs: Map<u64, str> = Map.new()
+    d.each_entry(own, by_run, [thread.clone()]) { d, e => if kinds.contains(e.row) { runs.insert(e.row, d.word(1)) } }?
+    d.each_entry(own, with_ids, [thread.clone()]) { d, e =>
+        if kinds.lookup(e.row) is .Some(kind) { out.push(known(e, kind, runs.lookup(e.row) ?? "", d.word(2))) }
+    }?
+    // Only in a damaged database do they have other entries.
+    if out.len() != kinds.len() || runs.len() != kinds.len() { fail .BadDatabase }
+    out
+}
+
+/// The entry `e`, which has T3 Code's own ID `item`.
+fn known(e: past.sqlite.Entry, kind: str, run: str, item: str) -> Known {
+    Known { row: e.row, number: e.order, kind: kind.clone(), run: run.clone(), id: claude_id(item), is_foreign: is_foreign(item) }
+}
+
+/// Whether T3 Code's own ID of an entry says that an app other than Claude Code wrote it.
+fn is_foreign(item: str) -> bool { item.starts_with(FROM_ANY) && !item.starts_with(FROM_CLAUDE) }
+
+/// Claude Code's ID in T3 Code's own ID of an entry, when it is the ID of a tool or an answer.
+fn claude_id(item: str) -> str {
+    if !item.starts_with(FROM_CLAUDE) { return "" }
+    let own = item[FROM_CLAUDE.len()..].clone()
+    let id = without_part(own.replace("%3A", ":"))
+    if past.claude.is_id(id) { id } else { "" }
+}
+
+/// An answer can have several texts, each with a number behind the ID, and thinking that the person sees, too.
+fn without_part(id: str) -> str {
+    let end = id.find(":") ?? return id.clone()
+    if id[end..].starts_with(":thinking:") { past.claude.thinking_in(id[0..end]) } else { id[0..end].clone() }
+}
+
+/// Sorts the entries of the thread that `file` stands for. A long thread can have tens of thousands that other apps wrote. The
+/// index says so, and they aren't opened.
+fn sorted(
+    mut d: past.sqlite.Database, own: past.sqlite.Files, file: past.logs.File, k: u64, by: Vec<u64>, held: Vec<past.copies.Held>,
+) -> Sorted needs { std.sys.Fs } fails { past.reader.Problem } {
+    d.spent = 0
+    let out = Sorted.new()
+    out.moment = d.moment
+    let t =past.database.table(d, "${TABLES}turn_items", ["provider_thread_id", "payload_json"])?
+    let at = past.database.places(t, ["provider_thread_id", "payload_json"])
+    let all = known_in(mut d, own, file.id)?
+    let rows: Vec<Place> = []
+    for one in all { if !one.is_foreign && (one.id.is_empty() || file.split.contains(one.run)) { rows.push(Place { row: one.row, kind: "" }) } }
+    let next: u64 = 0
+    // The run and the app's ID of each entry in the order of the thread, and which of them are messages without an ID.
+    let order: Vec<(str, str)> = []
+    let found: Vec<(u64, str, Loose)> = []
+    for one in move all {
+        if one.is_foreign {
+            out.left.push(one)
+            continue
+        }
+        let id = one.id.clone()
+        let is_others = false
+        let run = one.run.clone()
+        if next < rows.len() && rows[next].row == one.row {
+            if next % past.sqlite.AHEAD == 0 { d.expect(own, t.root, one.row, soon(rows, 0, next))? }
+            next += 1
+            if !d.named(own, t.root, one.row, AFTER_NATIVE)? {
+                out.left.push(one)
+                continue
+            }
+            if file.split.contains(run) { run = in_part(run, d.word(at[0])) }
+            if id.is_empty() {
+                let (name, by) = (try native(d.text(at[1]))).ok() ?? ("", "")
+                id = name
+                is_others = !by.is_empty() && by != CLAUDE
+            }
+        }
+        order.push((run, id.clone()))
+        let (row, number, by_agent, is_exact) = (one.row, one.number, one.kind != MESSAGE, one.run.is_empty())
+        let has = !id.is_empty() && by.any { h => held[h].ids.contains(id) }
+        if has { for h in by { if held[h].ids.contains(id) { out.taken.copies.insert(h) } } }
+        if has && one.kind == ASKED {
+            // A copy without the answer has only the question, so the answer still counts.
+            let answer = past.claude.answer_to(id)
+            let is_whole = by.any { h => held[h].ids.contains(answer) }
+            if !is_whole && d.named(own, t.root, row, "")? && is_answered(d.text(at[1])) {
+                out.taken.asked.insert(number)
+                has = false
+            }
+        }
+        // T3 Code gives some answers an ID that no log has. They go by their words, too, but not what another app has an ID for.
+        let goes_by_words = !has && !is_others && one.id.is_empty() && !past.claude.is_id(id) && (!by_agent || one.kind == "assistant_message")
+        if has { out.taken.numbers.insert(number) } else { out.left.push(one) }
+        if !goes_by_words { continue }
+        if d.cut && !d.named(own, t.root, row, "")? { continue }
+        let sent = (try past.t3.sent(d.text(at[1]))).ok() ?? continue
+        // A message that was taken over has the form that the log has.
+        let words = if is_exact && !by_agent { past.t3.words_taken_over(d.text(at[1])) } else { sent.words }
+        let apart = if is_exact { APART } else if by_agent { LATE } else { 0 }
+        found.push((order.len() - 1, past.copies.key(by_agent, words), Loose { file: k, thread: file.id.clone(), number, time: sent.time, is_exact, apart }))
+    }
+    // From the end on: for each run, the copies that have something of what the app did in it so far.
+    let later: Map<str, Vec<u64>> = Map.new()
+    let i = order.len()
+    while !found.is_empty() {
+        let (place, key, one) = (try found.pop()).ok() ?? break
+        while i > place {
+            i -= 1
+            let (run, id) = order[i]
+            if !past.claude.is_id(id) { continue }
+            let some = later.lookup(run) ?? []
+            for h in by { if !some.contains(h) && held[h].ids.contains(id) { some.push(h) } }
+            later.insert(run.clone(), some)
+        }
+        if !one.is_exact && later.lookup(order[place].0) is .Some(some) { for h in by { if !some.contains(h) { one.without.push(h) } } }
+        out.loose.push((key, one))
+    }
+    out
+}
+
+/// What T3 Code calls Claude Code.
+const CLAUDE: str = "claudeAgent"
+
+/// The app's ID of an entry, of which `payload` is the start, and which app that is. Both can be empty.
+fn native(payload: [u8]) -> (str, str) fails { std.json.Bad } {
+    let rest = std.json.Cursor.new(payload)
+    while rest.next_field()? is .Some(f) {
+        if !f.key_eq("nativeItemRef") { continue }
+        let id = past.json.text_in(f.value, "nativeId")?
+        return (without_part(id), past.json.text_in(f.value, "driver")?)
+    }
+    ("", "")
+}
+
+/// Finds for each message of `held` with the words of `key` the one of `all` that it belongs to. Copy `h` has only something
+/// of the threads that name it in `by`. Two messages with the same words are two entries.
+fn belong(mut all: Vec<Loose>, key: str, h: u64, by: Vec<Vec<u64>>, held: past.copies.Held, mut out: Vec<Taken>) {
+    let times = held.told.lookup(key) ?? return
+    times.sort_by { a, b => b.cmp(a) }
+    for k in 0..all.len() {
+        let one = all[k]
+        all[k].used = !by[one.file].contains(h) || one.without.contains(h) || (!one.is_exact && held.unlinked.contains(one.thread))
+    }
+    for time in times {
+        let best: Option<u64> = .None
+        for k in 0..all.len() {
+            let apart = all[k].apart
+            if all[k].used || (apart > 0 && !(is_soon(time, all[k].time, apart) && is_soon(all[k].time, time, apart))) { continue }
+            let is_better = match best {
+                .None => all[k].time <= time || is_soon(time, all[k].time, LATE),
+                .Some(b) => if all[k].time <= time { all[b].time > time || all[k].time > all[b].time } else { all[b].time > time && all[k].time < all[b].time },
+            }
+            if is_better { best = .Some(k) }
+        }
+        let .Some(b) = best else { continue }
+        let at = all[b].time.clone()
+        let from = all[b].file
+        for k in 0..all.len() {
+            // Two threads can have taken the same session over.
+            if k == b || (all[k].time == at && all[k].file != from && !all[k].used) {
+                all[k].used = true
+                out[all[k].file].numbers.insert(all[k].number)
+                out[all[k].file].copies.insert(h)
+            }
+        }
+    }
+}
+
+/// Whether `to` is before `from` or at most `most` nanoseconds after it.
+fn is_soon(from: str, to: str, most: i64) -> bool {
+    let a = (try std.time.parse_rfc3339(from)).ok() ?? return false
+    let b = (try std.time.parse_rfc3339(to)).ok() ?? return false
+    b.ns - a.ns <= most
+}
+
+/// Whether one of the entries in `left`, which are from `moment`, counts that isn't taken and that no log is known to have. The
+/// last ones come first, because a copy mostly ends before the thread does.
+fn has_more(
+    mut d: past.sqlite.Database, own: past.sqlite.Files, file: past.logs.File, left: Vec<Known>, moment: u64, taken: Taken,
+) -> bool needs { std.sys.Fs } fails { past.reader.Problem } {
+    d.spent = 0
+    // Since then, T3 Code can have deleted some and added others.
+    if d.moment != moment {
+        let now = known_in(mut d, own, file.id)?
+        return has_more(mut d, own, file, now, d.moment, taken)?
+    }
+    let t =past.database.table(d, "${TABLES}turn_items", ["provider_thread_id", "payload_json"])?
+    let at = past.database.places(t, ["payload_json", "provider_thread_id"])
+    // Whether each run has a log, as far as the run alone tells.
+    let in_log: Map<str, bool> = Map.new()
+    let cards: Option<Set<str>> = .None
+    let k = left.len()
+    while k > 0 {
+        k -= 1
+        let one = left[k]
+        if taken.numbers.contains(one.number) { continue }
+        let is_logged_run = in_log.lookup(one.run) ?? {
+            let has = (!file.runs.is_empty() && !file.runs.contains(one.run)) || (!one.run.is_empty() && !file.split.contains(one.run) && (file.logged.lookup(one.run) ?? false))
+            in_log.insert(one.run.clone(), has)
+            has
+        }
+        if is_logged_run { continue }
+        // One that is too long is a note of the search.
+        if !d.named(own, t.root, one.row, "")? { return true }
+        if (!file.logged.is_empty() && is_logged(file, one.run, d.word(at[1]))) || (one.kind == TASK && !is_far(d.text(at[0]))) { continue }
+        let request = if one.kind == MESSAGE { answer_to(d.text(at[0])) } else { "" }
+        if !request.is_empty() {
+            if cards is .None { cards = .Some(answered(mut d, own, file.id)?) }
+            if cards is .Some(all) && all.contains(request) { continue }
+            let _ = d.named(own, t.root, one.row, "")?
+        }
+        let log = past.entry.Log.new(false)
+        log.items = true
+        // One that can't be read is a note of the search.
+        if (try past.t3.read(d.text(at[0]), 1, .All, mut log)).is_err() || !log.found.is_empty() || !log.pointers.is_empty() { return true }
+    }
+    false
+}
+
+/// What a search needs from the entries of a thread, so that no more is read than that.
+pub struct Sift {
+    pub want: past.entry.Want
+    /// Every entry that counts has this in it, in lower case. Empty when that can't be said.
+    pub mark: str = ""
+    /// What a command printed counts, too.
+    pub output: bool = false
+    /// The entries come in the order of the thread. Without a search they always do.
+    pub in_order: bool = false
+}
+
+/// The types of entries that hold something said, something run, and something changed or read.
+const MESSAGE: str = "user_message"
+const ASKED: str = "user_input_request"
+const SAID: [str; 5] = [MESSAGE, "assistant_message", "proposed_plan", ASKED, "subagent"]
+const RAN: [str; 1] = ["command_execution"]
+const TOUCHED: [str; 3] = ["command_execution", "file_change", "dynamic_tool"]
+
+fn types(want: past.entry.Want) -> Vec<str> {
+    let out: Vec<str> = []
+    if want.said() { for t in SAID { out.push(t.clone()) } }
+    if want.ran() { for t in RAN { out.push(t.clone()) } }
+    if want.touched() { for t in TOUCHED { if !out.contains(t) { out.push(t.clone()) } } }
+    out
+}
+
+/// The field that comes after the one that names what ran, in the types that keep a long output.
+const AFTER_INPUT: str = "\"output\":"
+
+/// Where an entry is, and its type if the index has it.
+struct Place { row: u64, kind: str }
+
+/// The entries of one thread, as the database had them at one moment.
+struct Entries {
+    moment: u64 = 0
+    all: Vec<Place>
+    /// The first one that `read` hasn't looked at yet.
+    next: u64 = 0
+    /// The numbers of those that were looked at.
+    seen: Vec<i64>
+    /// The same, for the search in the rows of a later moment.
+    before: Set<i64>
+    /// What `answered` gives for the thread, once a message asked for it.
+    cards: Option<Set<str>> = .None
+}
+
+/// The requests of the thread whose answers are in the entry about the questions.
+fn answered(mut d: past.sqlite.Database, own: past.sqlite.Files, thread: str) -> Set<str> needs { std.sys.Fs } fails { past.reader.Problem } {
+    let out: Set<str> = Set.new()
+    let name = "${TABLES}turn_items"
+    let t = past.database.table(d, name, ["type", "payload_json"])?
+    let at = past.database.places(t, ["type", "payload_json"])
+    let (root, by_type) = past.database.index(d, name, ["thread_id"], "type")?
+    let key: Vec<str> = if by_type { [thread.clone(), ASKED.clone()] } else { [thread.clone()] }
+    for e in d.entries(own, root, key)? {
+        if !d.named(own, t.root, e.row, "")? || d.word(at[0]) != ASKED { continue }
+        let request = (try past.t3.answered(d.text(at[1]))).ok() ?? ""
+        if !request.is_empty() { out.insert(request) }
+    }
+    out
+}
+
+/// Whether an entry about questions has the answers, too.
+fn is_answered(payload: [u8]) -> bool { !((try past.t3.answered(payload)).ok() ?? "").is_empty() }
+
+/// The request that a message has the answers to, or empty. One that can't be read is a note later.
+fn answer_to(payload: [u8]) -> str { (try past.t3.answer_to(payload)).ok() ?? "" }
+
+/// The rows to ask for when entry `k` of `all` is read: at `first` those that come next, and later the ones after these.
+fn soon(all: Vec<Place>, first: u64, k: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let from = if k == first { k + 1 } else { k + past.sqlite.AHEAD }
+    for i in from..std.num.min(k + 2 * past.sqlite.AHEAD, all.len()) { out.push(all[i].row) }
+    out
+}
+
+/// Lines that were read in one go: where each one starts, and its number.
+struct Lines { starts: Vec<(u64, u64)>, seen: Vec<i64>, long: Vec<u64> }
+
+/// Gives `each` the entries of the thread that `file` stands for, one at a time, as lines with the data that T3 Code keeps.
+/// The number of a line is the one that T3 Code gives the entry in its thread.
+pub fn read(
+    file: past.logs.File, sift: Sift, mut room: past.reader.Room, each: ([u8], u64) -> bool from { each },
+) -> Vec<u64> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    let bytes = std.mem.replace(mut room.lines, std.bytes.Bytes.new())
+    room.database.spent = 0
+    let out = try pieces(file, sift, mut room.database, mut bytes, each)
+    // The next log uses that memory again.
+    room.lines = bytes
+    match move out { .Ok(too_long) => too_long, .Err(problem) => fail problem }
+}
+
+fn pieces(
+    file: past.logs.File, sift: Sift, mut db: past.sqlite.Database, mut bytes: std.bytes.Bytes, each: ([u8], u64) -> bool from { each },
+) -> Vec<u64> needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    let too_long: Vec<u64> = []
+    let entries = Entries { all: [], seen: [], before: Set.new() }
+    while true {
+        let lines = Lines { starts: [], seen: [], long: [] }
+        let end = asked(file, sift, mut db, mut entries, mut lines, mut bytes)?
+        for number in lines.long { too_long.push(number) }
+        for k in 0..lines.starts.len() {
+            let (from, number) = lines.starts[k]
+            let to = if k + 1 < lines.starts.len() { lines.starts[k + 1].0 } else { bytes.len() }
+            if !each(bytes.view_of()[from..to], number) { return too_long }
+        }
+        for number in lines.seen { entries.seen.push(number) }
+        entries.next = end
+        if end == entries.all.len() { return too_long }
+    }
+    too_long
+}
+
+fn asked(
+    file: past.logs.File, sift: Sift, mut db: past.sqlite.Database, mut entries: Entries, mut lines: Lines, mut bytes: std.bytes.Bytes,
+) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
+    past.sqlite.ask(file.path, mut db) { d, files => try piece(mut d, files, file, sift, mut entries, mut lines, mut bytes) }?
+}
+
+/// Where the entries of `file` are that `sift` needs. When the order doesn't matter, that of the rows is the fastest to
+/// read.
+fn entries_of(mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.logs.File, sift: Sift) -> Vec<Place> needs { std.sys.Fs } fails { past.reader.Problem } {
+    let name = "${TABLES}turn_items"
+    let out: Vec<Place> = []
+    if !file.runs.is_empty() {
+        let (root, ordered) = past.database.index(d, name, ["run_id"], "ordinal")?
+        if !ordered { fail .UnknownDatabase }
+        let all: Vec<past.sqlite.Entry> = []
+        for run in file.runs { for e in d.entries(files, root, [run.clone()])? { all.push(e) } }
+        all.sort_by { a, b => a.order.cmp(b.order) }
+        for e in all { out.push(Place { row: e.row, kind: "" }) }
+        return out
+    }
+    if !(sift.want is .All || sift.in_order) {
+        let (root, by_type) = past.database.index(d, name, ["thread_id"], "type")?
+        if by_type {
+            for kind in types(sift.want) { for e in d.entries(files, root, [file.id.clone(), kind.clone()])? { out.push(Place { row: e.row, kind: kind.clone() }) } }
+            out.sort_by { a, b => a.row.cmp(b.row) }
+            return out
+        }
+    }
+    let (root, ordered) = past.database.index(d, name, ["thread_id"], "ordinal")?
+    if !ordered { fail .UnknownDatabase }
+    for e in d.entries(files, root, [file.id.clone()])? { out.push(Place { row: e.row, kind: "" }) }
+    out
+}
+
+/// Writes the next entries to `bytes` and says which one comes after them. This changes nothing in `entries` that a second
+/// try would miss.
+fn piece(
+    mut d: past.sqlite.Database, files: past.sqlite.Files, file: past.logs.File, sift: Sift, mut entries: Entries, mut lines: Lines, mut bytes: std.bytes.Bytes,
+) -> u64 needs { std.sys.Fs } fails { past.reader.Problem } {
+    bytes.clear()
+    lines.starts.clear()
+    lines.seen.clear()
+    lines.long.clear()
+    if entries.moment != d.moment {
+        entries.all = entries_of(mut d, files, file, sift)?
+        entries.next = 0
+        entries.cards = .None
+        for number in entries.seen { entries.before.insert(number) }
+        entries.moment = d.moment
+    }
+    let t = past.database.table(d, "${TABLES}turn_items", ["thread_id", "run_id", "provider_thread_id", "ordinal", "type", "payload_json"])?
+    let at = past.database.places(t, ["provider_thread_id", "ordinal", "type", "payload_json", "run_id"])
+    let wanted = types(sift.want)
+    let k = entries.next
+    while k < entries.all.len() && bytes.len() < past.reader.STEP {
+        let row = entries.all[k].row
+        if k == entries.next || k % past.sqlite.AHEAD == 0 { d.expect(files, t.root, row, soon(entries.all, entries.next, k))? }
+        let there = d.find(files, t.root, row, if entries.all[k].kind == TASK { AFTER_TASK } else { AFTER_INPUT })?
+        k += 1
+        // The index leads to it, so only a damaged database lacks it.
+        if there is .No { fail .BadDatabase }
+        let number = d.whole(at[1])
+        lines.seen.push(number)
+        if entries.before.contains(number) { continue }
+        let kind = d.word(at[2])
+        if !past.entry.is_among(kind, wanted) || file.taken.contains(number) || (!file.logged.is_empty() && is_logged(file, d.word(at[4]), d.word(at[0]))) { continue }
+        let line = std.num.max(number, 1).to_u64()
+        if there is .TooLong {
+            lines.long.push(line)
+            continue
+        }
+        if !sift.may_count(kind, d.text(at[3])) || (kind == TASK && !is_far(d.text(at[3]))) { continue }
+        if d.cut && !d.named(files, t.root, row, "")? { continue }
+        let request = if kind == MESSAGE { answer_to(d.text(at[3])) } else { "" }
+        if !request.is_empty() {
+            if entries.cards is .None { entries.cards = .Some(answered(mut d, files, file.id)?) }
+            if entries.cards is .Some(all) && all.contains(request) { continue }
+            let _ = d.named(files, t.root, row, "")?
+        }
+        let payload = d.text(at[3])
+        if !sift.mark.is_empty() && past.seek.find(payload, 0, sift.mark) == payload.len() && !(kind == MESSAGE && has_quote(payload)) { continue }
+        let from = bytes.len()
+        bytes.push_bytes(payload)
+        if kind == ASKED && file.asked.contains(number) { past.t3.hide_questions(mut bytes, from) }
+        past.database.join(mut bytes, from)
+        bytes.push_byte('\n')
+        lines.starts.push((from, line))
+    }
+    k
+}
+
+/// Whether the person quoted the agent there. The words are in an address then, so a search can't see them in the data.
+fn has_quote(payload: [u8]) -> bool { std.bytes.find(payload, 0, payload.len(), past.t3.LINKED) < payload.len() }
+
+/// Whether a log has this entry, too: that of a session in which its run was, or else of the session that it names. Messages
+/// that T3 Code took over from elsewhere have neither.
+fn is_logged(file: past.logs.File, run: str, session: str) -> bool {
+    if !run.is_empty() {
+        if file.logged.lookup(in_part(run, session)) is .Some(has) { return has }
+        if file.logged.lookup(run) is .Some(has) { return has }
+    }
+    file.logged.lookup(session) ?? false
+}
+
+/// What a run is called in one of its sessions, when it was in several.
+pub fn in_part(run: str, session: str) -> str { "$run\n$session" }
+
+/// The type of an entry about a task that the agent gave another one.
+const TASK: str = "subagent"
+
+/// Whether the other agent worked on another computer. Any other has a thread of its own here, with all that it said.
+fn is_far(start: [u8]) -> bool { std.bytes.find(start, 0, start.len(), "\"childThreadId\":null") < start.len() }
+
+/// Whether an entry can count, as far as the start of its data tells. In a command or another tool, everything that counts
+/// stands before the output.
+fn Sift.may_count(sift: Sift, kind: str, start: [u8]) -> bool {
+    if sift.mark.is_empty() || sift.output || !(kind == "command_execution" || kind == "dynamic_tool") { return true }
+    // The start has the whole command, because quotes inside a text are written in another way than those around `output`.
+    if kind == "command_execution" && past.seek.find(start, 0, sift.mark) == start.len() { return false }
+    let end = before_output(start)
+    end == 0 || past.seek.find(start[0..end], 0, sift.mark) < end
+}
+
+/// Where the output of a tool begins in its data, its end when there is none, or 0 when the start of the data doesn't tell.
+/// The input can have a field of that name, too.
+pub fn before_output(start: [u8]) -> u64 { (try output_in(start)).ok() ?? 0 }
+
+fn output_in(start: [u8]) -> u64 fails { std.json.Bad } {
+    let rest = std.json.Cursor.new(start)
+    while rest.next_field()? is .Some(f) {
+        // The text can end in the middle of the output, which can't be read as a field then.
+        if f.key_eq("input") { return std.bytes.find(start, rest.offset(), start.len(), AFTER_INPUT) }
+        if f.key_eq("output") { return 0 }
+    }
+    0
+}

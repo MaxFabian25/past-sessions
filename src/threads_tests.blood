@@ -1,0 +1,32 @@
+namespace past.threads
+
+test "a search stops where the output begins" {
+    let command = "{\"type\":\"command_execution\",\"input\":\"echo \\\"output\\\":\",\"exitCode\":0,"
+    assert before_output("$command\"output\":\"a long te") == command.len()
+    assert before_output("$command\"output\":") == command.len()
+    assert before_output("$command\"output\":\"all\"}") == command.len()
+    let none = "{\"input\":\"ls\",\"exitCode\":0}"
+    assert before_output(none) == none.len()
+    let tool = "{\"toolName\":\"Read\",\"input\":{\"output\":\"none\",\"path\":\"a.ts\"},"
+    assert before_output("$tool\"output\":\"a") == tool.len()
+}
+
+test "Claude Code's ID in the one that T3 Code gives an entry" {
+    let start = "turn-item:provider:claudeAgent:native-item:"
+    assert claude_id("${start}toolu_1") == "toolu_1" && claude_id("${start}msg_1%3Atext%3A0") == "msg_1" && claude_id("${start}msg_1%3Athinking%3A1") == "msg_1:thinking"
+    // These say too little: the ID of a line, a tool of another app, and an entry that T3 Code made itself.
+    for other in ["${start}0b1c%3Atext%3A0", "turn-item:provider:codex:native-item:toolu_1", "message:toolu_1", start, ""] { assert claude_id(other).is_empty() }
+}
+
+test "which entries come from another app than Claude Code" {
+    for item in ["turn-item:provider:codex:native-item:exec-1", "turn-item:provider:opencode:native-item:toolu_1"] { assert is_foreign(item) }
+    for item in ["turn-item:provider:claudeAgent:native-item:toolu_1", "turn-item:provider:claudeAgent:native-item:0b1c", "turn-item:message:1", "item:1", ""] { assert !is_foreign(item) }
+}
+
+test "it doesn't stop when the start doesn't tell where that is" {
+    // The input has such a field, and the text ends there.
+    assert before_output("{\"input\":{\"output\":\"no") == 0
+    assert before_output("{\"output\":\"a\",\"input\":\"ls\"}") == 0
+    assert before_output("{\"type\":\"dynamic_tool\"}") == 0
+    assert before_output("no data") == 0
+}

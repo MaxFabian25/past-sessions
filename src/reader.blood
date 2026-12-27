@@ -50,6 +50,13 @@ pub fn Room.new() -> Room {
     Room { lines: std.bytes.Bytes.with_capacity(LONGEST + STEP), packed: std.bytes.Bytes.with_capacity(STEP), database: past.sqlite.Database.new() }
 }
 
+/// Starts with `database` as it is known, so that nobody has to look at it again.
+pub fn Room.at(database: past.sqlite.Database) -> Room {
+    let out = Room.new()
+    out.database = database.clone()
+    out
+}
+
 /// What is left of a log.
 struct Rest {
     /// The bytes to read. An app may add to its log meanwhile, and that isn't read.

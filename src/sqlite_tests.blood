@@ -30,6 +30,23 @@ test "the columns of an index" {
     assert columns("CREATE UNIQUE INDEX `i` ON `t` (`a`,`b` DESC) WHERE (`c`) > 1") == ["a", "b"]
 }
 
+test "an index with all rows, in the order of its columns" {
+    let plain: [str; 6] = [
+        "", "CREATE INDEX i ON t (a, b)", "CREATE UNIQUE INDEX `i` ON `t` (`a`,\"b\" ,[c])", "CREATE INDEX i ON t (a ASC, \"b\"  asc)"
+        "CREATE INDEX i ON t(a -- where b DESC\n)", "CREATE INDEX \"where (b)\" ON t (a) /* WHERE a > 1 */",
+    ]
+    for sql in plain { assert is_plain(sql) }
+    let others: [str; 13] = [
+        "CREATE INDEX i ON t (a) WHERE a > 1", "CREATE INDEX i ON t (a)\nWHERE a > 1", "CREATE INDEX i ON t (a)WHERE(a > 1)"
+        "CREATE INDEX i ON t (a DESC)", "CREATE INDEX i ON t (a, b desc)", "CREATE INDEX i ON t (\"a\"DESC)"
+        "CREATE INDEX i ON t (a COLLATE NOCASE)", "CREATE INDEX i ON t ([a] COLLATE BINARY ASC)"
+        "CREATE INDEX i ON t (a || b)", "CREATE INDEX i ON t (lower(a), b)", "CREATE INDEX i ON t ((a), b)", "CREATE INDEX i ON t (a, (b + 1))"
+        // Only a damaged database has one that never ends.
+        "CREATE INDEX i ON t (a, [)",
+    ]
+    for sql in others { assert !is_plain(sql) }
+}
+
 fn number_in(bytes: Vec<u8>, at: u64) -> (u64, u64) { (try varint(bytes, at)).ok() ?? (0, 0) }
 
 test "numbers with a variable length" {
@@ -250,6 +267,42 @@ test "only whole changes in the log count" {
         let old = log_of(0x82, 1, THREE.to_vec())
         old.set(32 + 2 * 536 + 8, 9)
         assert followed(old)? == (2, 2)
+    }
+}
+
+/// The memory that apps share after `done` frames were copied into the database.
+fn after(done: u8) -> std.bytes.Bytes {
+    let out = shared(1, if done > 4 { 4 } else { done })
+    out.set(96, done)
+    out
+}
+
+test "the part of the log that is in the database isn't read again" {
+    // Which frame is the last one, and which one has page 1, 2 and 3.
+    let all: Vec<(str, u8, str)> = [
+        ("nothing", 0, "4: 1, 4, 3"), ("the first change", 2, "4: 0, 4, 3"), ("all of it", 4, "4: 0, 0, 0")
+        // These can't be right, so all of the log is read.
+        ("half a change", 3, "4: 1, 4, 3"), ("more than there is", 9, "4: 1, 4, 3"),
+    ]
+    for (what, done, wanted) in all {
+        provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+            put("", page_one())?
+            put("-wal", log_of(0x82, 1, [(1, false), (2, true), (3, false), (2, true)]))?
+            put("-shm", after(done))?
+            let db = Database.new()
+            let seen: Result<str, past.reader.Problem> = try ask("/d.db", mut db) { d, _ =>
+                let of = [d.frames.lookup(1) ?? 0, d.frames.lookup(2) ?? 0, d.frames.lookup(3) ?? 0]
+                .Ok("${d.last}: ${of[0]}, ${of[1]}, ${of[2]}")
+            }
+            assert "$what: ${seen.ok() ?? "no answer"}" == "$what: $wanted"
+        }
+    }
+    // Its first frames count as copied only until the app starts the log again.
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        put("", page_one())?
+        put("-wal", log_of(0x82, 1, TWO.to_vec()))?
+        put("-shm", after(2))?
+        assert asked("comes back")? == 2
     }
 }
 

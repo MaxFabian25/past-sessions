@@ -1,0 +1,191 @@
+/// Finds what is there twice because Claude Code or T3 Code went on with a copy of a session. Each message, command and file
+/// change comes from the log that it was written in. When that is gone, it comes from the first log with a copy of it, and
+/// when there is none, from T3 Code's database. `docs/t3-code-logs.md` has every combination.
+namespace past.copies
+
+/// The first line with a message in a log. A copy has it from the session that it starts with.
+pub struct Start {
+    pub time: str
+    /// The session that the line was copied from, or empty, and its folder.
+    pub origin: str
+    pub folder: str
+}
+
+/// What some lines of a log have.
+pub struct Held {
+    /// The app's IDs of the tools that they start and end, of the answers, and of the lines in the session just before. Also
+    /// what stands for each answer of the person to a question.
+    pub ids: Set<str>
+    /// The lines with words that have no such ID, by their time and content.
+    pub lines: Set<str>
+    /// The times of the messages, by who wrote them and their words. In T3 Code's database those to the agent have no ID of
+    /// the app, and neither has one that it took over from elsewhere.
+    pub told: Map<str, Vec<str>>
+    /// Threads of T3 Code that nothing links to this log. It can still have messages that they took over from elsewhere.
+    pub unlinked: Set<str>
+}
+
+pub fn Held.new() -> Held { Held { ids: Set.new(), lines: Set.new(), told: Map.new(), unlinked: Set.new() } }
+
+/// What stands for a message in `Held.told`.
+pub fn key(by_agent: bool, words: str) -> str { if by_agent { "agent $words" } else { "you $words" } }
+
+fn Held.tell(mut held: Held, by_agent: bool, text: str, time: str) {
+    let key = key(by_agent, past.t3.words(text))
+    let times = held.told.lookup(key) ?? []
+    times.push(time.clone())
+    held.told.insert(key, times)
+}
+
+/// Every line with a message has this. No text does, because a quote inside a text is written in another way.
+const LINE: str = "\"uuid\":\""
+
+/// How much of a log is read at first for its first message. In real logs that starts within 102 KB.
+const HEAD: u64 = 64 * 1024
+
+/// The first line with a message in the log at `path`. Nothing when it has none, or can't be read.
+pub fn start(path: str) -> Option<Start> needs { std.sys.Fs } {
+    let fd = (try std.sys.Fs.open(path, std.sys.OpenHow.Read)).ok() ?? return .None
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = (try std.sys.Fs.size(fd)).ok() ?? return .None
+    let bytes = std.bytes.Bytes.new()
+    let most = HEAD
+    while true {
+        bytes.clear()
+        let some = std.num.min(most, size)
+        if (try std.sys.Fs.read_at(fd, 0, some, mut bytes)).is_err() { return .None }
+        let all = bytes.view_of()
+        let at = std.bytes.find(all, 0, all.len(), LINE)
+        let end = std.bytes.find_byte(all, at, all.len(), '\n')
+        // Otherwise the line goes on after what was read.
+        if end < all.len() || some == size || some >= past.reader.LONGEST {
+            if at == all.len() { return .None }
+            let from = match all[0..at].rfind_byte('\n') { .Some(k) => k + 1, .None => 0 }
+            return (try start_in(all[from..end])).ok()
+        }
+        most *= 8
+    }
+    .None
+}
+
+fn start_in(line: [u8]) -> Start fails { std.json.Bad } {
+    let top = std.json.Cursor.new(line)
+    Start { time: past.json.text_in(top, "timestamp")?, origin: past.claude.copied_from(line)?, folder: past.json.text_in(top, "cwd")? }
+}
+
+/// Which lines of a log to look at.
+@derive(Copy, Eq)
+pub enum Which {
+    /// Those that were copied from a session without a log.
+    Copied
+    /// Those that were written there.
+    Own
+    /// Both. The others count in the log that they were copied from.
+    Counted
+}
+
+/// Whether a line that was copied from the session `origin` is one of them, or one that was written there when that is empty.
+/// `known` has the sessions that have a log.
+fn Which.has(which: Which, origin: str, known: Set<str>) -> bool {
+    if origin.is_empty() { which != .Copied } else { which != .Own && !known.contains(origin) }
+}
+
+/// Calls `each` with every line that has a message, until it answers false.
+fn lines(path: str, mut room: past.reader.Room, each: ([u8], u64) -> bool from { each }) needs { std.sys.Fs } fails { past.reader.Problem } {
+    let _ = past.reader.read(path, false, mut room) { bytes, first =>
+        let at: u64 = 0
+        let number = first
+        let going = true
+        while going && at < bytes.len() {
+            let end = std.bytes.find_byte(bytes, at, bytes.len(), '\n')
+            if std.bytes.find(bytes, at, end, LINE) < end { going = each(bytes[at..end], number) }
+            at = end + 1
+            number += 1
+        }
+        going
+    }?
+}
+
+/// Adds what `which` lines of the log at `path` have. `with_words` is for T3 Code's database, and adds the messages.
+pub fn Held.add(
+    mut held: Held, path: str, which: Which, known: Set<str>, with_words: bool, mut room: past.reader.Room,
+) needs { std.sys.Fs } fails { past.reader.Problem } {
+    let log = past.entry.Log.new(false)
+    log.asks = true
+    lines(path, mut room) { line, number =>
+        // A line that can't be read has nothing that could be left out elsewhere.
+        let _ = try held.add_line(line, number, which, known, with_words, mut log)
+        true
+    }?
+}
+
+fn Held.add_line(
+    mut held: Held, line: [u8], number: u64, which: Which, known: Set<str>, with_words: bool, mut log: past.entry.Log,
+) fails { std.json.Bad } {
+    // Most of a log is what commands printed.
+    if past.claude.is_result(line) || (which is .Copied && past.seek.find(line, 0, "\"forkedfrom\"") == line.len()) { return }
+    let named = past.claude.named(line)?
+    if !which.has(named.origin, known) { return }
+    for id in named.ids { held.ids.insert(id.clone()) }
+    if !named.rest.is_empty() { held.lines.insert(named.rest.clone()) }
+    if !with_words { return }
+    // T3 Code has some answers by the ID of their line.
+    if !named.there.is_empty() { held.ids.insert(named.there.clone()) }
+    past.claude.read(line, number, .Said, mut log)?
+    let pointers = std.mem.replace(mut log.pointers, [])
+    for p in pointers { held.tell(false, p.text, p.time) }
+    let found = std.mem.replace(mut log.found, [])
+    if !found.is_empty() && !log.thought.id.is_empty() { held.ids.insert(past.claude.thinking_in(log.thought.id)) }
+    for e in found {
+        if e.what is .Said { role, text } { held.tell(role is .Agent, text, e.time) }
+    }
+}
+
+/// Whether all that `line` has is held.
+pub fn Held.has(held: Held, line: [u8]) -> bool fails { std.json.Bad } {
+    let named = past.claude.named(line)?
+    if named.ids.is_empty() && named.rest.is_empty() { return false }
+    named.ids.all({ id => held.ids.contains(id) }) && (named.rest.is_empty() || held.lines.contains(named.rest))
+}
+
+/// The largest number of logs that are read at the same time.
+const MOST_WORKERS: u64 = 8
+
+/// What the lines have that were copied from sessions without a log into each of the logs at `paths`. A log that can't be read
+/// to its end has here what a search finds in it, and the search says so.
+pub fn of_lost(paths: Vec<str>, known: Set<str>) -> Vec<Held> needs { std.sys.Fs, std.tasks.Tasks } {
+    let next: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    let workers = std.num.max(1, std.num.min(std.num.min(MOST_WORKERS, std.tasks.Tasks.width()), paths.len()))
+    let parts = std.tasks.run_workers(workers) { _ =>
+        let room = past.reader.Room.new()
+        let mine: Vec<(u64, Held)> = []
+        while true {
+            let k = next.fetch_add(1, .Relaxed)
+            if k >= paths.len() { break }
+            let some = Held.new()
+            let _ = try some.add(paths[k], .Copied, known, true, mut room)
+            mine.push((k, move some))
+        }
+        mine
+    }
+    let all: Vec<(u64, Held)> = []
+    for part in move parts { for one in move part { all.push(one) } }
+    all.sort_by { a, b => a.0.cmp(b.0) }
+    let out: Vec<Held> = []
+    for (_, some) in move all { out.push(some) }
+    out
+}
+
+/// How many IDs of a copy are looked up in T3 Code's database.
+const SAMPLE: u64 = 16
+
+/// Some of the app's IDs of tools and answers, from the first to the last one in the log and as far apart. Nothing names the
+/// sessions before the last one in a copy of a copy, and T3 Code can know any of them.
+pub fn Held.sample(held: Held) -> Vec<str> {
+    let all: Vec<str> = []
+    for id in held.ids.items_view() { if past.claude.is_id(id) { all.push(id.clone()) } }
+    if all.len() <= SAMPLE { return all }
+    let out: Vec<str> = []
+    for k in 0..SAMPLE { out.push(all[k * (all.len() - 1) / (SAMPLE - 1)].clone()) }
+    out
+}

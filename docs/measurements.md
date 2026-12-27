@@ -1,6 +1,6 @@
 # Measurements
 
-Every number here comes from a run on 23, 24, or 25 December 2026. The program changed on 24 December, after a review, and the answers, damaged logs, and times were then measured again. Two more reviews led to small changes on the same day, and [the two sections about them](#after-the-second-review) say what was run again for them. Antigravity came after that, and then OpenCode. They have sections of their own: [with Antigravity](#with-antigravity), measured on 24 and 25 December, and [with OpenCode](#with-opencode), measured on 25 December. The logs are those of one person who uses these apps for daily work, on three computers. Only counts, times, and sizes were printed.
+Every number here comes from a run between 23 and 26 December 2026. The program changed on 24 December, after a review, and the answers, damaged logs, and times were then measured again. Two more reviews led to small changes on the same day, and [the two sections about them](#after-the-second-review) say what was run again for them. Antigravity came after that, then OpenCode, and then T3 Code. They have sections of their own: [with Antigravity](#with-antigravity), measured on 24 and 25 December, and [with OpenCode](#with-opencode) and [with T3 Code](#with-t3-code), both measured on 25 December. The logs are those of one person who uses these apps for daily work, on three computers. Only counts, times, and sizes were printed.
 
 ## Right answers
 
@@ -213,6 +213,177 @@ All of the 74 that weren't noticed were read one by one. They take another way t
 | `past sessions`            | 3 ms | 3 ms   | 15 ms    |
 | The most memory of any     | 7 MB | 8 MB   | 9 MB     |
 
-**A database that version 2 took over** has each message twice. With 700 sessions of version 1 in 910 MB, `past said deploy` took 275 ms before the takeover and 376 ms after it, when the same database had 1,817 MB. `past ran --output needle` took 725 ms and 824 ms. The most memory was 8 MB. The second repair didn't change the times in the table above by more than 4 %, on two computers side by side.
+**A database that version 2 took over** has each message twice. With 700 sessions of version 1 in 910 MB, `past said deploy` took 275 ms before the takeover and 376 ms after it, when the same database had 1,817 MB. `past ran --output needle` took 725 ms and 824 ms. The most memory was 8 MB. The second repair didn't change the times in the table above by more than 4 %, on two computers side by side. The last one made a search of the database with 1,817 MB slower: 324 ms in place of 271 ms, side by side on another runner. It changed nothing in how a database without the tables of version 1 is read.
 
 On the PC's real logs, `past` held at most 30 MB for OpenCode's database, 48 MB for Antigravity's logs, and 49 MB for Claude Code's. Its times there aren't given, because other work kept the PC too busy for them to say anything. The check for races between threads wasn't repeated.
+
+## With T3 Code
+
+Measured on 25 December 2026, with the program that becomes version 0.2.0. The second reader got a part for T3 Code's threads, written from [t3-code-logs.md](t3-code-logs.md). It opens the database with the SQLite library of Bun, for reading only. It makes no copy, because the largest one has 30 GB. So the real threads were compared where they are: `tests/real-threads.ts` leaves out threads that changed in the last ten minutes, and asks again when two answers differ.
+
+| Logs                                                                         | Questions | Matches   | Differences |
+| ---------------------------------------------------------------------------- | --------- | --------- | ----------- |
+| Made-up logs and databases with random content, 5,455 sets, all five apps    | 1,180,179 | 9,659,966 | 0           |
+| Real database on the laptop, as if no log were there: 2,688 threads          | 864       | 51,751    | 0           |
+| Real database on the laptop, beside its logs: 1,079 threads that no log has  | 144       | 32,971    | 0           |
+| Real database on the PC, beside its logs: 2 of 8,728 threads that no log has | 10        | 63        | 0           |
+| Real logs of the four apps on the laptop, 2,873 MB                           | 56        | 160,087   | 0           |
+| Real database of OpenCode on the PC                                          | 14        | 8,040     | 0           |
+
+The program prints the newest 1,000 matches of a question at most, and only those were compared one by one. In the third row, 27 of them came from the database. The other 32,944 came from logs, and each named the right thread. For the older ones, their number was compared. The logs of the four apps were read again because messages of Claude Code count in another way since this version. On the PC, other work kept the computer too busy for more than two threads. The program from before the review below was compared there with 69 threads, 20 questions, and 3,000 matches, and there was no difference either. On the Mac there was no memory left for it.
+
+**The program from before this version** and the new one also got eleven questions about the PC's real logs, 5.5 GB without T3 Code's database. They were asked about eleven parts of the logs, one after the other, and the newest 1,000 matches in each part were compared one by one. For the seven questions about commands and files, both programs have the same 36,727 matches. For the four about messages, the old program has 14,646, and the new one 12,073. What differs has five causes:
+
+| What differs                                                   | Matches |
+| -------------------------------------------------------------- | ------- |
+| Gone: messages that T3 Code writes itself                      | 3,550   |
+| Gone: the words stand only in what T3 Code put above your text | 236     |
+| Shown as those of the lead agent, and no longer as yours       | 2,046   |
+| Yours as before, without the line that T3 Code put above       | 42      |
+| New: what Claude Code says before it uses a tool               | 1,213   |
+
+**What the comparison can't find** is a mistake that both readers share. So the made-up threads were compared with real ones: `scripts/record-threads.ts` looked at 126,832 rows on the PC and the laptop, and noted which of the made-up forms they have. Only the names and types of the fields were kept. A test names the made-up forms that no real row has. That and T3 Code's source showed three mistakes: a file that OpenCode created or deleted was shown as changed, a search for a command read each long row twice, and the tests expected the word “refused” from apps that never write it.
+
+**A review then found four more that the comparison hadn't shown,** with cases made by hand:
+
+- Messages that T3 Code took over from elsewhere were missing, or there twice.
+- A message of which Codex's log has only a pointer was missing.
+- The history that an app gets when it goes on with a thread of another one counted as yours.
+- `past show` gave your words to an agent when an agent had started the thread.
+
+Both readers now have these rules from T3 Code's source. Each rule has a case whose answer was written by hand, and the random logs have such messages, too. The numbers of this section are from after that, except for the first two rows of planted mistakes and for the times. Those were measured again and hadn't got longer.
+
+**While another program writes:** `tests/writer.ts` added and deleted pairs of messages in one thread, gave the rows of a long thread other places, moved the log into the database, and packed the database again. An answer with half a pair, or with an entry of the long thread missing or there twice, counts as wrong.
+
+| Database of T3 Code           | Time      | Answers | Wrong  |
+| ----------------------------- | --------- | ------- | ------ |
+| On Linux, three programs read | 4 minutes | 22,024  | 0      |
+| On a Mac, two programs read   | 4 minutes | 7,552   | 0      |
+| On Linux, without the check   | 2 minutes | 29,919  | 17,563 |
+
+| Check                                                   | Size                                               | Result                                           |
+| ------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------ |
+| Damaged databases of T3 Code                            | 57,258 runs                                        | each ended with one of the three exit statuses   |
+| Damaged databases of OpenCode                           | 57,198 runs                                        | the same                                         |
+| Damaged logs                                            | 30,613 runs                                        | the same                                         |
+| Damaged databases of T3 Code, with AddressSanitizer     | 21,168 runs                                        | no memory error                                  |
+| Damaged databases of OpenCode, with AddressSanitizer    | 51,882 runs                                        | no memory error                                  |
+| Damaged logs, with AddressSanitizer                     | 18,326 runs                                        | no memory error                                  |
+| Planted mistakes                                        | all 636 places in the changed lines                | 432 noticed, 99 refused by the compiler, 105 not |
+| Planted mistakes, in the last repair of OpenCode's part | all 32 places in the changed lines                 | 17 noticed, 6 refused by the compiler, 9 not     |
+| Planted mistakes, after the review of T3 Code's part    | all 192 places in the changed lines, and 32 chosen | 178 noticed, 25 refused by the compiler, 21 not  |
+
+All of the 135 that weren't noticed were read one by one. Tests that were added since notice 20 of them. The others take another way to the same answer, move a limit by one byte or one millisecond, change only how much is read ahead or read twice, or matter only for a damaged database.
+
+**Damage that no note names:** 16,687 times, some bytes of a made-up database were changed at random, and `past` and SQLite were asked for the same 70 messages. In 77 of them (0.5 %), `past` found fewer than SQLite and gave no note, or SQLite gave an error and `past` didn't. Before the review, that was so in 97 of 5,628 (1.7 %). What is left is almost always a change inside an index: [sqlite.md](sqlite.md#what-it-cant-read) says why nothing shows them.
+
+**Times:** on a runner of GitHub with 4 threads and nothing else to do, with hardly any logs and a made-up database that has a quarter of the PC's threads and entries, 3,096 MB. Each number is the median of several runs. "First" means that nothing of the database was in memory yet, and it depends on the disk: the runners differed by as much as the table says.
+
+| Command                   | Without T3 Code | With it | With it, first |
+| ------------------------- | --------------- | ------- | -------------- |
+| `past said deploy`        | 8 ms            | 105 ms  | 0.4 s to 1.6 s |
+| `past ran deploy`         | 8 ms            | 223 ms  | 4.8 s to 7.3 s |
+| `past ran --output zebra` | 8 ms            | 274 ms  | not measured   |
+| `past touched a.ts`       | 8 ms            | 333 ms  | 6.3 s to 7.7 s |
+| `past sessions`           | 4 ms            | 32 ms   | 0.1 s          |
+
+The most memory of any was 64 MB.
+
+On the laptop, with 4 threads of a processor from 2015, 2.9 GB of logs and a database of 3.3 GB, `past said deploy` took 3.6 s to 4.3 s without T3 Code and 4.0 s to 4.9 s with it, `past ran deploy` 4.9 s and 6.1 s, and `past touched package.json` 3.8 s and 4.9 s.
+
+On the PC, which has four times as much in its database as the runner, and which runs 8 workers in place of 4, the table suggests about 0.2 s more for `said`, 0.5 s for `ran`, and 0.7 s for `touched`, as long as the pages are in memory. The aim is that no search there takes more than half a second longer: `said` meets it, `ran` just meets it, and `touched` misses it. The first search after a start misses it with all three. That couldn't be measured, because the load was above 100 all day. With such a load and little free memory, one search for messages took more than 30 s with T3 Code's database, and 9 s without it.
+
+### After the second review
+
+**A review found notes from T3 Code that counted as yours,** such as `Update on pull request #7 (…), which T3 Code is watching for you:`. Neither reader knew them, so comparing the two couldn't show it. Since then, [t3-code-messages.md](t3-code-messages.md) lists every message that T3 Code's source has, and `tests/real-speakers.ts` asks T3 Code's database who wrote each message that `past` gives to you. This is its result for the PC's real logs on 26 December 2026: 478 sessions, of which 385 ran in T3 Code. Both programs were asked within twenty minutes.
+
+| What `past` said                                    | Before the review | Now   |
+| --------------------------------------------------- | ----------------- | ----- |
+| Messages that count as yours                        | 3,316             | 1,216 |
+| Of these, written by T3 Code                        | 1,182             | 0     |
+| Of these, a `/compact` that T3 Code sent            | 818               | 0     |
+| Of these, written by another agent                  | 57                | 0     |
+| Your messages in the database that the answer lacks | 4 of 193          | 0     |
+
+Now 776 of the 1,216 are yours in the database, too, 131 are yours in the thread that a session was copied from, and 309 are your answers to an agent's questions.
+
+**The check also found a mistake that the review hadn't:** when one app can't go on with a run and T3 Code starts another one for the rest, `past` took all of the run as there when one of the two had a log. So the part of the other one was missing. That is so in 4 of the PC's 34,115 runs. Now each part counts for itself.
+
+| Check since that review                      | Size                                        | Result                         |
+| -------------------------------------------- | ------------------------------------------- | ------------------------------ |
+| Both readers, random logs and databases      | 446 sets, 96,498 questions, 753,878 matches | no difference                  |
+| Beside a program that writes, both databases | 12,647 answers                              | none wrong                     |
+| Damaged databases of both                    | 618 runs                                    | each ended with an exit status |
+| Damaged databases of T3 Code, beside SQLite  | 296 databases, 888 questions                | nothing missing without a note |
+| Planted mistakes, chosen for the new rules   | 51                                          | 50 noticed                     |
+
+The one that wasn't noticed matters only when a run was in several sessions, and an entry of it names one in which the app never started. On the PC, 542 entries name such a session, all in runs of one session, where the rule makes no difference. The 4 runs in several sessions had the app started in each. The real threads in the table at the top and the times weren't measured again.
+
+### After the third review
+
+**Two of T3 Code's messages still counted as yours,** and `tests/real-speakers.ts` had missed one of them: the `/compact` that T3 Code sends to a copy of a long session. The script left out the sessions that no thread has, and let one entry of the database explain any number of lines. Now it reads those sessions, too, and an entry explains one line. This is its result for the PC's real logs, later on the same day. The program before was asked first and the new one right after it. Meanwhile the apps went on, and Claude Code deleted old logs, so the numbers differ from those above.
+
+| What `past` said                                    | Before the third review | Now        |
+| --------------------------------------------------- | ----------------------- | ---------- |
+| Sessions in T3 Code's threads, and in none          | 462 and 33              | 465 and 33 |
+| Messages that count as yours                        | 1,203                   | 1,174      |
+| Of these, a `/compact` that T3 Code sent to a copy  | 31                      | 0          |
+| Of these, anything else by T3 Code or another agent | 0                       | 0          |
+| Your messages in the database that the answer lacks | 0 of 203                | 0 of 204   |
+
+**It found one more of this kind:** a copy of such a copy has the old `/compact` without the title that tells whose it is. Now `past` asks the thread that the line was copied from.
+
+**Of the 1,174, four have nothing that tells who wrote them.** They are the first messages of four sessions that no thread has. An agent in T3 Code started each of these with a command such as `claude -p`, and wrote the message. Claude Code took the name of the program from the agent's shell, so the log says `t3-code`, and nothing says that an agent wrote it. They count as yours, which is wrong, and [the README](../README.md#limits) names it as a limit. A fifth was in a session that had just started, and had its entry a few minutes later.
+
+| Check since that review                    | Size                                        | Result                                                      |
+| ------------------------------------------ | ------------------------------------------- | ----------------------------------------------------------- |
+| Both readers, random logs and databases    | 336 sets, 72,715 questions, 590,975 matches | no difference                                               |
+| Beside a program that writes               | 2,763 answers from T3 Code's database       | none wrong                                                  |
+| Damaged databases of T3 Code               | 714 runs                                    | each ended with an exit status                              |
+| The same, beside SQLite                    | 359 databases, 1,077 questions              | nothing missing without a note                              |
+| Planted mistakes, chosen for the new rules | 18                                          | 18 noticed, two of them after a test was added or corrected |
+
+### After the fourth review
+
+**A message was found twice when its first log was gone and a copy of the session was there.** T3 Code goes on in a copy of a long session, Claude Code deletes the old log, and then the old messages were found in the copy and once more in T3 Code's database. Now [one rule](t3-code-logs.md#copies-of-a-session) says for each message, command and file where it comes from.
+
+This is what the program before and the new one found on 27 December 2026 in the real logs of Claude Code on the PC, and in the 15 threads of T3 Code that share something with a copy. Both were asked at the same time, and for everything.
+
+| What                            | Before the fourth review | Now     |
+| ------------------------------- | ------------------------ | ------- |
+| Messages                        | 47,369                   | 35,957  |
+| Of these, twice                 | 11,260                   | 1       |
+| Commands                        | 123,244                  | 97,663  |
+| Of these, twice                 | 25,387                   | 0       |
+| Files that were changed or read | 162,049                  | 134,952 |
+| Of these, twice                 | 26,902                   | 0       |
+
+"Twice" is an entry of the database with the same words as a line of a log, at most a minute apart. The one pair left in messages is from two unrelated subagent threads in different projects whose agents wrote the same 117-character text 0.02 seconds apart, so no real duplicate remains.
+
+None of the 11,412 database messages, 25,581 commands, or 27,097 files left out by the new program is lost. Every command and every file is still there once. Of the 11,412 messages, 11,312 have the same words in the new output, 21 are split across two messages, 62 stand inside a longer message in a log, 15 are T3 Code's duplicate `async-answer:` rows whose underlying answers are all still there, and 2 are multi-select answers to questions whose individual options are all still there (joined with a line break in the database and with a comma in the log).
+
+`tests/real-speakers.ts` ran on the PC's real logs for both programs on 27 December 2026. Before the fourth review, in 791 sessions with a log (745 in T3 Code), 227 of your copied messages whose first log was gone were found twice, 72 once, and 10 never. With the new program, in 848 sessions with a log (798 in T3 Code), 0 of 274 were found twice, 266 once, and 8 never because their 1-to-5-character phrases hit the 1,000-result cap of `past said`; an uncapped search confirmed all 8 once each in their copy log. One scheduled prompt appeared less often in the answer than in the database in both runs, because its failed run never wrote the prompt to the log.
+
+**The new rule makes `past` read more.** Of the 45 copies there, 10 come from a session whose log is gone, and `past` reads these 926 MB before each search. It also opens 3,809 entries of the database to compare them. The first try opened 23,129, because it also looked at what other apps wrote. No times are given, because the PC was too busy for them.
+
+| Check since that review                 | Size                                           | Result                                                              |
+| --------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------- |
+| Every combination of logs and copies    | 165 tests                                      | all pass; 75 of the first 136 failed with a rule for whole sessions |
+| Both readers, random logs and databases | 606 sets, 131,088 questions, 1,103,789 matches | no difference                                                       |
+| Planted mistakes in the rule            | 36 chosen                                      | 36 noticed, several after a test was added or tightened             |
+
+### After the fifth review
+
+**Three faults in the copy rule showed up on review.** `belong` picked the latest database entry after a copy's time instead of the earliest, `past show` with a thread ID opened one copy as if it were complete, and `--app t3` suppressed a thread's database entries in favour of a copy without a T3 Code thread (such as a leftover background-compaction copy or a terminal fork). The previous 606 random sets missed them because made-up database rows always matched the log's timestamp, the random loop never called `past show`, and `tests/oracle.ts` suppressed database entries without checking `--app` or `--project`.
+
+Before changing `past show`, a read-only count over the 10 lost-source copies on the PC (covering 10 T3 Code threads) checked what T3 Code's database lacked: 7 of the 10 copies held messages absent from or differently formatted in the database (30 agent messages, 52 user messages of which 6 were absent and 46 differed in form, and 1 prompt, plus 93 commands and 855 file changes). `past show` with a thread ID now always reads T3 Code's database whole and names any copies outside the thread on one line, without claiming any is complete.
+
+Skipping direct and descendant child copies in `Found.pair` reduced bytes read on the PC's Claude Code logs for `past said the --limit 1` from 5,622,539,724 bytes (5,362 MiB) to 4,159,487,214 bytes (3,967 MiB), saving 1,463,052,510 bytes (26.0%) with the same 26,359 matches across 448 of 452 sessions.
+
+On the PC's live logs, `tests/real-speakers.ts` found 304 copied-from-lost user messages once, 0 twice, and 7 past the 1,000-result cap (across 722 sessions with a log, 680 in T3 Code). Eight counts-only summary searches (`said`, `ran`, `touched`, and `sessions`, with and without `--app t3`) exited 0 with 0 notes on both `ed325b8` and the repaired build.
+
+| Check since that review                 | Size                                                                               | Result                                                                                                          |
+| --------------------------------------- | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Extended random copies (`randomCopies`) | 420 sets (seeds 1–120, 1001–1150, 2001–2150), 1,050 `show` threads, 59,011 matches | no difference on the repaired build; `ed325b8` failed all three faults in seeds 1–93 (3, 90, and 74 mismatches) |
+| Full test suite                         | 125 Blood unit tests, 590 TypeScript tests (185 in `copies.test.ts`)               | all pass; all 15 new regression tests fail on `ed325b8`                                                         |
+| Planted mistakes in the copy rule       | 48 chosen (35 updated, 13 new covering all 3 faults, `--project`, and 6 advice)    | 48 noticed, the 48th after adding a tool/answer-only multi-copy test                                            |

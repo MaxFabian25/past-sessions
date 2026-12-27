@@ -140,6 +140,9 @@ const configOf = (port: number, isFirst: boolean, more: Json) => {
   return isFirst
     ? {
         model: `acme/${MODEL}`,
+        // Without these, 1.0.150 asks a public server of OpenCode for the title of a session.
+        small_model: `acme/${MODEL}`,
+        disabled_providers: ["opencode"],
         autoupdate: false,
         share: "disabled",
         permission: { bash: { "*": "allow", "rm *": "ask", "dd *": "deny" } },

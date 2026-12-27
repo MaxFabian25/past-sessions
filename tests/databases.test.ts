@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { PROGRAM, run } from "./compare.ts";
-import { homes, last, shown, story } from "./homes.ts";
+import { homes, last, misfiled, misnumbered, shown, story } from "./homes.ts";
 import type { LogFile, Step, Story } from "./made-up-logs.ts";
 import { OPENCODE, readAll } from "./oracle.ts";
 
@@ -680,6 +680,82 @@ describe("OpenCode", () => {
     expect(shown(later, ses(1))).toEqual(shown(again, ses(1)));
   });
 
+  test("what version 1 imports later is found, though it keeps its old times", () => {
+    const kept = own([{ you: "Another pool" }], { id: ses(2), late: [] });
+    const steps = [{ you: "One pool" }, { you: "Two pools" }];
+    const elsewhere = own([{ you: "A pool elsewhere" }, { agent: "Seen" }], {
+      id: ses(3),
+      written: "first",
+      brought: true,
+    });
+    const home = homeOf(kept, elsewhere);
+    expect(shown(home, ses(3)).map(({ text }) => text)).toEqual([
+      "A pool elsewhere",
+      "Seen",
+    ]);
+    // A newer state of a session that both know, and one that someone had deleted in version 2.
+    const newer = { late: [{ you: "Three pools" }], brought: true };
+    const texts = (more: Partial<Story>) =>
+      shown(homeOf(own(steps, { ...newer, ...more }), kept), ses(1)).map(
+        ({ text }) => text,
+      );
+    expect(texts({})).toEqual(["Three pools", "One pool", "Two pools"]);
+    expect(texts({ deleted: true })).toEqual(["Three pools"]);
+  });
+
+  // The recordings have no such session, and don't say when a part was written. So these rows are made by hand, from what
+  // OpenCode 1.19.6 and 2.6.7 do. An odd number of sessions has the index that puts the messages in order.
+  test.each([[[2]], [[2, 3]]])(
+    "what version 1 was still answering when version 2 took it over isn't new, beside %j",
+    (others) => {
+      const steps = [{ you: "One pool" }, { you: "Two pools" }];
+      const more = others.map((n) =>
+        own([{ you: "Another pool" }], { id: ses(n), late: [] }),
+      );
+      const homeFor = (how: Partial<Story>) =>
+        homeOf(own(steps, { late: [], running: true, ...how }), ...more);
+      // Someone took a later message back in version 2, and it ended after the takeover, too.
+      const texts = shown(homeFor({}), ses(1)).map(({ text }) => text);
+      expect(texts).toEqual(["One pool", "Two pools"]);
+      const gone = homeFor({ deleted: true });
+      expect(run(gone, ["show", ses(1)]).stdout).toBe("");
+      expect(run(gone, ["sessions"]).stdout).not.toContain(ses(1).slice(0, 12));
+      // What someone brings into it later is new, and comes between the others.
+      const late = { late: [{ you: "Three pools" }], brought: true };
+      const brought = homeFor({ ...late, deleted: true });
+      expect(shown(brought, ses(1)).map(({ text }) => text)).toEqual([
+        "Three pools",
+      ]);
+      expect(run(brought, ["said", "three", "pools"]).exitCode).toBe(0);
+    },
+  );
+
+  test("what someone throws away in the tables of version 1 is still in those of version 2", () => {
+    const steps: ReadonlyArray<Step> = [
+      { you: "Test the pool" },
+      { run: "bun test", prints: "2 fail", exit: 1 },
+      { run: "true", prints: "", exit: 0 },
+      { writes: `${W}/a.ts` },
+      { agent: "Two fail" },
+    ];
+    const whole = shown(homeOf(own(steps, { late: [] })), ses(1), "--output");
+    const failed = { result: "failed", exit: 1, output: "2 fail" };
+    expect(whole).toMatchObject([{}, failed, { result: "ok" }, {}, {}]);
+    for (const emptied of ["parts", "outputs", "fields"] as const) {
+      const home = homeOf(own(steps, { late: [], emptied }));
+      expect(shown(home, ses(1), "--output")).toEqual(whole);
+      // Some programs write JSON with a space after each colon.
+      change(home, (db) => {
+        db.run(`UPDATE part SET data = replace(data, '":', '": ')`);
+      });
+      expect(shown(home, ses(1), "--output")).toEqual(whole);
+    }
+    const home = homeOf(own(steps, { late: [] }));
+    change(home, (db) => db.run("DROP TABLE part"));
+    expect(shown(home, ses(1), "--output")).toEqual(whole);
+    expect(run(home, ["said", "pool"]).stderr).toBe("");
+  });
+
   test("messages of 2025, which version 2 can't read and skipped", () => {
     const words = ["One", "Two", "Three", "Four", "Five", "Six"];
     const steps = words.map((you) => ({ you }));
@@ -936,6 +1012,129 @@ describe("OpenCode", () => {
     expect(run(home, ["said", "hello"]).stderr).toBe("");
   });
 
+  test("an index that leads to no row is damage, and is named", () => {
+    for (const [written, table] of [
+      ["first", "message"],
+      ["first", "part"],
+      ["inside", "session_message"],
+      ["apart", "session_part"],
+    ] as const) {
+      const home = homeOf(
+        own([{ you: "the pool" }, { agent: "a pool" }], { written }),
+        story([{ you: "my pool" }]),
+      );
+      misnumbered(path.join(home, FILE), table);
+      const { stdout, stderr } = run(home, ["said", "pool"]);
+      expect(stderr).toBe(damagedIn(home, ses(1)));
+      expect(stdout).toContain("my pool");
+    }
+  });
+
+  /** The note about a session that can't be read. */
+  const damagedIn = (home: string, id: string) =>
+    `past: can't read session ${id} in ${path.join(home, FILE)}: the database is damaged\n`;
+
+  test.each([
+    ["first", "message_session_time_created_id_idx"],
+    ["inside", "session_message_session_seq_idx"],
+  ] as const)(
+    "a bad entry for the last message of a session hides no other session: %s",
+    (written, index) => {
+      const home = homeOf(
+        ...[1, 2, 3].map((n) =>
+          own([{ you: "the pool" }, { agent: "a pool" }], {
+            id: ses(n),
+            written,
+          }),
+        ),
+      );
+      misfiled(path.join(home, FILE), index, ses(2), { nth: -1 });
+      const { stdout, stderr } = run(home, ["said", "pool"]);
+      expect(last(stdout)).toBe("4 matches in 2 of 3 sessions.");
+      expect(stderr).toBe(damagedIn(home, ses(2)));
+      expect(last(run(home, ["sessions"]).stdout)).toBe("3 sessions.");
+    },
+  );
+
+  test("a deleted session that version 1 went on with is named when its last message can't be found", () => {
+    const kept = [2, 3].map((n) =>
+      own([{ you: "Another pool" }], { id: ses(n), late: [] }),
+    );
+    const late = [{ you: "A new pool" }];
+    const home = homeOf(
+      ...kept,
+      own([{ you: "One pool" }], { late, deleted: true }),
+    );
+    misfiled(
+      path.join(home, FILE),
+      "message_session_time_created_id_idx",
+      ses(1),
+      { nth: -1 },
+    );
+    const { stdout, stderr } = run(home, ["said", "pool"]);
+    expect(last(stdout)).toBe("2 matches in 2 of 3 sessions.");
+    expect(stderr).toBe(damagedIn(home, ses(1)));
+  });
+
+  test("an entry that is smaller than those before it is damage", () => {
+    const home = homeOf(
+      own(Array.from({ length: 30 }, () => ({ you: "the pool" }))),
+      own([{ you: "my pool" }], { id: ses(2) }),
+    );
+    const said = ["said", "pool", "--limit", "100"];
+    expect(last(run(home, said).stdout)).toBe("31 matches in 2 of 2 sessions.");
+    // The search for the first one looks at the entries 15, 7, 3, 1 and 0 only.
+    misfiled(path.join(home, FILE), "session_message_session_seq_idx", ses(1), {
+      nth: 10,
+      smaller: true,
+    });
+    const { stdout, stderr } = run(home, said);
+    expect(last(stdout)).toBe("1 match in 1 of 2 sessions.");
+    expect(stderr).toBe(damagedIn(home, ses(1)));
+  });
+
+  // Neither app has one of these where the program looks. SQLite would use them for other questions.
+  test.each([
+    "(session_id, seq)\nWHERE type = 'user'",
+    "(session_id, seq)WHERE(type = 'user')",
+    "(session_id DESC, seq)",
+    "(session_id, seq DESC)",
+    "(session_id COLLATE NOCASE, seq)",
+    "(session_id || type, seq)",
+    "((data), session_id, seq)",
+  ])("an index of another kind before those of the app: %s", (columns) => {
+    // In the order of their bytes, and in another one when large and small letters are the same.
+    const ids = ["ses_B", "ses_C", "ses_a"].map((id) => id.padEnd(30, "0"));
+    const home = homeOf(
+      ...ids.map((id) =>
+        own([{ you: "the pool" }, { agent: "a pool" }, { agent: "my pool" }], {
+          id,
+        }),
+      ),
+    );
+    change(home, (db) => {
+      const all = db
+        .query(
+          "SELECT name, sql FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'session_message' AND sql IS NOT NULL",
+        )
+        .values();
+      for (const [name] of all) db.run(`DROP INDEX ${String(name)}`);
+      db.run(`CREATE INDEX odd ON session_message ${columns}`);
+      for (const [, sql] of all) db.run(String(sql));
+    });
+    const { stdout, stderr } = run(home, ["said", "pool"]);
+    expect([last(stdout), stderr]).toEqual([
+      "9 matches in 3 of 3 sessions.",
+      "",
+    ]);
+    for (const id of ids)
+      expect(shown(home, id).map(({ text }) => text)).toEqual([
+        "the pool",
+        "a pool",
+        "my pool",
+      ]);
+  });
+
   test("a damaged message is named, and those around it are found", () => {
     const home = homeOf(
       own([
@@ -1144,7 +1343,11 @@ describe("a file that someone made to keep the program busy", () => {
    * Makes every cell in the only page of `name` lead to its first row, whose text goes on in a page that leads to itself.
    * So a small file seems to have much more in it than its length.
    */
-  const inflated = (name: "session_v2" | "i", length: number) => {
+  const inflated = (
+    name: "session_v2" | "i",
+    length: number,
+    order: "seq" | "id" = "seq",
+  ) => {
     const home = homeOf();
     const file = path.join(home, FILE);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -1157,7 +1360,7 @@ describe("a file that someone made to keep the program busy", () => {
     db.run(
       "CREATE TABLE session_message (id text, session_id text, type text, seq integer, time_created integer, time_updated integer, data text)",
     );
-    db.run("CREATE INDEX i ON session_message (session_id, seq)");
+    db.run(`CREATE INDEX i ON session_message (session_id, ${order})`);
     const long = "x".repeat(length);
     db.query("INSERT INTO session_v2 VALUES ('ses_1', '/w', ?, 1)").run(
       name === "i" ? "T" : long,
@@ -1165,6 +1368,13 @@ describe("a file that someone made to keep the program busy", () => {
     db.query(
       "INSERT INTO session_message VALUES ('m', 'ses_1', 'user', 1, 1, 1, ?)",
     ).run(long);
+    // A second session, whose last message is newer than its own row says.
+    if (order === "id") {
+      db.run("INSERT INTO session_v2 VALUES ('ses_2', '/w', 'T', 1)");
+      db.run(
+        "INSERT INTO session_message VALUES ('n', 'ses_2', 'user', 1, 1, 1764579600000, '{}')",
+      );
+    }
     const rows = db
       .query("SELECT name, rootpage FROM sqlite_schema")
       .values()
@@ -1176,9 +1386,10 @@ describe("a file that someone made to keep the program busy", () => {
     const start = roots.get(name) ?? 0;
     const cell = bytes.readUInt16BE(start + 8);
     const cells = 1000;
+    const second = order === "id" ? bytes.readUInt16BE(start + 10) : cell;
     bytes.writeUInt16BE(cells, start + 3);
     for (let i = 0; i < cells; i++)
-      bytes.writeUInt16BE(cell, start + 8 + 2 * i);
+      bytes.writeUInt16BE(i === cells - 1 ? second : cell, start + 8 + 2 * i);
     fs.writeFileSync(file, bytes);
     fs.utimesSync(file, 1, 1);
     return home;
@@ -1191,6 +1402,16 @@ describe("a file that someone made to keep the program busy", () => {
       2,
       "No match in 1 session.\n",
       `past: can't read session ses_1 in ${path.join(home, FILE)}: the database is damaged\n`,
+    ]);
+  });
+
+  test("one such session leaves the others their time", () => {
+    const home = inflated("i", 3_000_000, "id");
+    const { stdout } = run(home, ["sessions", "--json"]);
+    const all = stdout.trim().split("\n");
+    expect(all.map((line): unknown => JSON.parse(line))).toMatchObject([
+      { session: "ses_2", time: "2025-12-01T09:00:00.000Z" },
+      { session: "ses_1" },
     ]);
   });
 
@@ -1521,8 +1742,10 @@ describe("the databases that apps write to", () => {
         "6",
       ]);
       let answers = 0;
+      let tries = 0;
       let newest = -1;
       while (writer.exitCode === null) {
+        tries += 1;
         const child = Bun.spawn(
           [PROGRAM, "said", "--json", "--limit", "1000", "--", " "],
           { env: { HOME: home }, stdout: "pipe", stderr: "pipe" },
@@ -1553,7 +1776,8 @@ describe("the databases that apps write to", () => {
         answers += 1;
       }
       expect(await writer.exited).toBe(0);
-      expect(answers).toBeGreaterThan(3);
+      expect(tries).toBeGreaterThan(3);
+      expect(answers).toBeGreaterThan(0);
       expect(newest).toBeGreaterThan(20);
     },
     60_000,

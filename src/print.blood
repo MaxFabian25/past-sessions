@@ -19,7 +19,9 @@ pub struct Card {
     /// The command that continues the session. For a subagent, that is the session that started it. It is made for a
     /// person to paste, so it is printed as it is. Empty when the app has none.
     pub open: str
-    /// Where the person finds a session that no command opens.
+    /// The address of its thread in T3 Code, or empty.
+    pub link: str
+    /// Where the person finds a session that no command and no address opens.
     pub elsewhere: str
     /// Whether the folder in that command is no longer there.
     pub gone: bool
@@ -55,12 +57,14 @@ pub fn card(found: past.logs.Found, index: u64, mut room: past.reader.Room) -> C
         // Only the command line version can open a session by its ID.
         .Antigravity => if file.in_t3 || !file.path.contains("/antigravity-cli/brain/") { "" } else if odd { "agy --conversation=$id" } else { "agy --conversation $id" },
         .OpenCode => if odd { "opencode --session=$id" } else { "opencode --session $id" },
+        .T3 => "",
     }
     let gone = !folder.is_empty() && (try std.sys.Fs.exists(folder)).ok() == .Some(false)
     Card {
         project: project_of(about.folder)
         open: if folder.is_empty() || resume.is_empty() { resume } else { "cd ${if folder.starts_with("-") { "-- " } else { "" }}${past.text.pasted(folder)} && $resume" }
-        elsewhere: if file.in_t3 { "in T3 Code" } else { "in the app" }
+        link: found.link(if found.files[index].thread.is_empty() { file } else { found.files[index] })
+        elsewhere: if file.in_t3 || !file.thread.is_empty() { "in T3 Code" } else { "in the app" }
         gone
         about
     }
@@ -71,21 +75,37 @@ fn project_of(folder: str) -> str {
     match (try bare.rfind("/")).ok() { .Some(at) => bare[at + 1..].clone(), .None => bare.clone() }
 }
 
-fn app_name(app: past.entry.App) -> str {
-    match app { .Claude => "Claude Code", .Codex => "Codex", .Antigravity => "Antigravity", .OpenCode => "OpenCode" }
+/// The app by its own name. Those without a log that `past` knows have the names that T3 Code shows.
+fn app_name(file: past.logs.File) -> str {
+    let name = match file.app_id() {
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        "antigravity" => "Antigravity",
+        "opencode" => "OpenCode",
+        "githubCopilot" => "GitHub Copilot",
+        "cursor" => "Cursor",
+        "grok" => "Grok",
+        "kiro" => "Kiro",
+        "muse" => "Muse Code",
+        "pi" => "Pi",
+        "t3" => return "T3 Code",
+        _ => past.text.clean(file.agent, true),
+    }
+    if file.in_t3 || !file.thread.is_empty() { "$name in T3 Code" } else { name }
 }
 
-pub fn header(style: Style, app: past.entry.App, card: Card) -> str {
+pub fn header(style: Style, file: past.logs.File, card: Card) -> str {
     let project = if card.project.is_empty() { "(unknown folder)" } else { past.text.clean(card.project, true) }
     let title = if card.about.title.is_empty() { "(no title)" } else { card.about.title.clone() }
     let kind = if card.about.subagent { " (subagent)" } else { "" }
-    "${painted(style, "1", project)} · ${app_name(app)} · ${painted(style, "1", title)}$kind\n"
+    "${painted(style, "1", project)} · ${app_name(file)} · ${painted(style, "1", title)}$kind\n"
 }
 
 pub fn open_line(style: Style, card: Card) -> str {
-    if card.open.is_empty() { return "  ${painted(style, "2", "open again:")} ${card.elsewhere}\n" }
+    if card.open.is_empty() { return "  ${painted(style, "2", "open again:")} ${if card.link.is_empty() { card.elsewhere } else { card.link }}\n" }
     let gone = if card.gone { "  (that folder is gone)" } else { "" }
-    "  ${painted(style, "2", "open again:")} ${card.open}$gone\n"
+    let thread = if card.link.is_empty() { "" } else { "  ${painted(style, "2", "in T3 Code:")} ${card.link}\n" }
+    "  ${painted(style, "2", "open again:")} ${card.open}$gone\n$thread"
 }
 
 /// `2026-12-02 15:42` in the time zone of this computer.
@@ -222,10 +242,11 @@ fn Object.truth(mut o: Object, key: str) {
 
 fn about_log(file: past.logs.File, line: u64, card: Card, time: str) -> Object {
     let o = Object { bytes: std.bytes.Bytes.new() }
-    o.text("app", match file.app { .Claude => "claude", .Codex => "codex", .Antigravity => "antigravity", .OpenCode => "opencode" })
+    o.text("app", file.app_id())
     o.text("session", file.id)
     if line > 0 { o.number("line", line.to_i64()) }
-    if card.about.subagent { o.text("parent", card.about.parent) }
+    if card.about.subagent { o.text("parent", if file.lead.is_empty() { card.about.parent } else { file.lead }) }
+    o.text("thread", file.thread)
     o.text("project", card.about.folder)
     o.text("title", card.about.title)
     o.text("time", time)
@@ -235,6 +256,7 @@ fn about_log(file: past.logs.File, line: u64, card: Card, time: str) -> Object {
 fn finished(move o: Object, file: past.logs.File, card: Card) -> str {
     o.text("log", file.path)
     o.text("open", card.open)
+    o.text("link", card.link)
     o.bytes.push_str("}\n")
     // The parts are texts, so the whole is one.
     (try o.bytes.to_str()).ok() ?? ""

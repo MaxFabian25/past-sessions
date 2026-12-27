@@ -1,23 +1,43 @@
 /**
  * Made-up agent logs in the formats of Claude Code, Codex and Antigravity. Nothing here comes from a real session: the shapes were
- * read from the apps' own files, and every word was written for these tests. `made-up-databases.ts` has OpenCode, and
- * `filesOf` there gives the files of any session.
+ * read from the apps' own files, and every word was written for these tests. `made-up-databases.ts` has OpenCode,
+ * `made-up-threads.ts` has T3 Code, and `files.ts` gives the files of any session.
  */
 import { zstdCompressSync } from "node:zlib";
 
 export type Step =
-  /** A list stands for a message with a picture between its texts. */
+  /**
+   * A list stands for a message with a picture between its texts. T3 Code put `above` over the message and `below` under
+   * it, and the app has all of it as one. With `quotes`, the message starts with words of the agent, each with what the
+   * person wrote about it. `skill` is the name of one that is in it as `$review`, and T3 Code starts that in Claude Code.
+   */
   | {
       readonly you: string | ReadonlyArray<string>;
+      readonly skill?: string;
       readonly queued?: boolean;
+      readonly above?: string;
+      readonly below?: string;
+      readonly quotes?: ReadonlyArray<readonly [string, string?]>;
     }
-  | { readonly agent: string }
+  /**
+   * T3 Code sent this itself. `compaction` says when it shortens a waiting session. Its database doesn't have one that is
+   * `unnoted`.
+   */
+  | {
+      readonly sent: string;
+      readonly compaction?: "beforeCacheExpires" | "onReturn";
+      readonly unnoted?: boolean;
+    }
+  /** With `thinks`, Claude thinks that, and says the rest as its next thought. */
+  | { readonly agent: string; readonly thinks?: string }
   | { readonly thinks: string }
   | { readonly slash: string; readonly args?: string }
   | {
       readonly asks: string;
       readonly options: ReadonlyArray<readonly [string, string?]>;
       readonly answer?: string;
+      /** T3 Code: the agent didn't wait for the answer, so there is a message with it, too. */
+      readonly live?: boolean;
     }
   | { readonly plans: string }
   | {
@@ -58,9 +78,20 @@ export type Step =
   | { readonly views: string; readonly fails?: boolean }
   /** The next steps happen in this folder. */
   | { readonly goes: string }
-  /** Antigravity and OpenCode: a message to another agent, and one from another agent. The other apps leave these out here. */
+  /**
+   * Antigravity, OpenCode and T3 Code: a message to another agent, and one from another agent. The other apps leave these
+   * out here. In T3 Code the first is a task for an agent on another computer, and `receiver` is its answer. With `item`,
+   * T3 Code passed the second one on to any app, and that is the ID of its own entry. Codex gets only the ID. With `bare`,
+   * no line above it says who sent it, as in the first versions, and still above a command.
+   */
   | { readonly sends: string; readonly receiver?: string }
-  | { readonly hears: string; readonly sender: string }
+  | {
+      readonly hears: string;
+      readonly sender: string;
+      readonly item?: string;
+      readonly bare?: boolean;
+      readonly skill?: string;
+    }
   /** A line that is put in the file as it is. */
   | { readonly raw: string };
 
@@ -80,8 +111,71 @@ export const VERSIONS = [
 ] as const;
 export type Version = (typeof VERSIONS)[number];
 
+/** How T3 Code ran a session. */
+export interface InT3 {
+  /** The thread's ID. Sessions with the same one ran in the same thread, one after the other. */
+  readonly thread: string;
+  readonly title?: string;
+  /** The thread that this one comes from, and how. An agent there started it when `relation` is absent. */
+  readonly parent?: string;
+  readonly relation?: "fork";
+  /** An agent on another computer started it. */
+  readonly far?: boolean;
+  /** The app made this one for a subagent of its own. */
+  readonly native?: boolean;
+  readonly state?: "archived" | "deleted";
+  /** The app, as T3 Code names it, when it is none that `past` has a reader for. */
+  readonly agent?: string;
+  /** The app's own log isn't there. */
+  readonly gone?: boolean;
+  /** The app went on under this ID. T3 Code then has the old one only with the runs. */
+  readonly renamed?: string;
+  /** A run after this session's that the app never started for. Only T3 Code has that. */
+  readonly unsent?: ReadonlyArray<Step>;
+  /** The app was started for the same run in this session before. */
+  readonly earlier?: string;
+  /** This session went on with the run of the one before in the same thread, when another app couldn't. */
+  readonly goesOn?: boolean;
+  /** T3 Code didn't note in which session the run was. */
+  readonly unnamed?: boolean;
+  /**
+   * What T3 Code took over from elsewhere before the first run, and with which of its importers. The ID of a thread that
+   * it made for a session of an app is `import:APP:SESSION`, with its own name for the app.
+   */
+  readonly imported?: {
+    readonly by: Importer;
+    readonly steps: ReadonlyArray<Step>;
+    /** When each was in the session. A minute apart, up to the start of this one, when it is absent. */
+    readonly times?: ReadonlyArray<string>;
+  };
+  /** Nobody went on with the thread since then, so nothing of this story is in it. */
+  readonly idle?: boolean;
+  /** The next run of the same session begins with the step in this place, or a run with each of these. */
+  readonly next?: number | ReadonlyArray<number>;
+  /**
+   * How many milliseconds after the line in the log T3 Code notes each message to the agent, or before it with a minus. The
+   * first again after the last. At the same time when it is absent.
+   */
+  readonly late?: ReadonlyArray<number>;
+  /** T3 Code threw away its commands and changed files, as it does some days or weeks later. */
+  readonly cleaned?: boolean;
+  /** Its answers have an ID that no log has. T3 Code gives some of Claude Code's such a one. */
+  readonly strange?: boolean;
+}
+
+/** From its own first version, from another computer, and from a session of an app on this one. */
+export const IMPORTERS = [
+  "migration:v1",
+  "thread-import:v1",
+  "agent-session-import:v2",
+] as const;
+export type Importer = (typeof IMPORTERS)[number];
+
 export interface Story {
   readonly app: "claude" | "codex" | "antigravity" | "opencode";
+  readonly t3?: InT3;
+  /** For Claude Code: which program ran it. When it is absent, T3 Code did with `t3`, and otherwise the person. */
+  readonly entrypoint?: string;
   /** For Codex. The newest one when it is absent. */
   readonly version?: Version;
   /** For Antigravity: where the session ran. In the app itself when it is absent. */
@@ -104,6 +198,12 @@ export interface Story {
   readonly early?: number;
   /** For OpenCode: what version 1 added after version 2 had taken the session over. */
   readonly late?: ReadonlyArray<Step>;
+  /** For OpenCode: version 1 has that, or all of the session, from another computer, with its old times. */
+  readonly brought?: boolean;
+  /** For OpenCode: what someone threw away in the tables of version 1, once version 2 had the session. */
+  readonly emptied?: "parts" | "outputs" | "fields";
+  /** For OpenCode: version 1 was still at the last answers when version 2 took the session over, and ended them after that. */
+  readonly running?: boolean;
   readonly id: string;
   readonly folder: string;
   readonly title?: string;
@@ -169,10 +269,72 @@ function refusal(
 export const oneText = (texts: string | ReadonlyArray<string>) =>
   typeof texts === "string" ? texts : texts.join("\n");
 
-const below = (...texts: ReadonlyArray<string>) =>
+export const below = (...texts: ReadonlyArray<string>) =>
   texts.filter((text) => text !== "").join("\n");
 
-function claudeLines(story: Story): Array<string> {
+/** A message with quotes, as T3 Code writes it for an app. */
+function quoting(
+  text: string,
+  quotes: ReadonlyArray<readonly [string, string?]>,
+): string {
+  if (quotes.length === 0) return text;
+  const list = quotes.map(([words, comment], i) => ({
+    id: `assistant-quote-${String(i + 1)}`,
+    citation: {
+      v: 1,
+      text: words,
+      ...(comment === undefined ? {} : { comment }),
+    },
+  }));
+  const data = JSON.stringify(list, null, 2).replaceAll(
+    "<",
+    String.raw`\u003c`,
+  );
+  return `${list.map(({ id }) => `[${id}] `).join("")}${text}\n\n<assistant_citations>\nThe following excerpts were selected.\n${data}\n</assistant_citations>`;
+}
+
+const skillOf = ({ skill }: { readonly skill?: string }) =>
+  skill === undefined ? {} : { skill };
+
+/** What the app itself has of a session that T3 Code ran. */
+export const asInLog = (story: Story): Story => ({
+  ...story,
+  steps: story.steps.map((step): Step => {
+    if ("sent" in step) return { you: step.sent };
+    if ("hears" in step && step.bare === true)
+      return { you: step.hears, ...skillOf(step) };
+    if ("you" in step) {
+      const { above, below: under, quotes } = step;
+      if (above === undefined && under === undefined && quotes === undefined)
+        return step;
+      const own = quoting(oneText(step.you), quotes ?? []);
+      return {
+        you: [
+          above === undefined ? own : `${above}\n\nUser message:\n${own}`,
+          ...(under === undefined ? [] : [under]),
+        ].join("\n\n"),
+        queued: step.queued ?? false,
+        ...skillOf(step),
+      };
+    }
+    if (!("hears" in step) || step.item === undefined) return step;
+    const pointer = {
+      threadId: story.t3?.thread ?? "a",
+      itemId: step.item,
+      maxCharsPerItem: 20_000,
+    };
+    return {
+      you: `[T3 Code: the agent in T3 thread ${JSON.stringify(step.sender)} sent this message, not the user.]\n\n${
+        story.app === "codex"
+          ? `Read the message with t3_thread_read ${JSON.stringify(pointer)}`
+          : step.hears
+      }`,
+    };
+  }),
+});
+
+/** `starts` gets how many lines there were before each step. */
+function claudeLines(story: Story, starts: Array<number> = []): Array<string> {
   const next = clock(story);
   const lines: Array<string> = [];
   let count = 0;
@@ -190,7 +352,8 @@ function claudeLines(story: Story): Array<string> {
       ...record,
       uuid: id,
       userType: "external",
-      entrypoint: "cli",
+      entrypoint:
+        story.entrypoint ?? (story.t3 === undefined ? "cli" : "t3-code"),
       cwd: folder,
       sessionId: story.parent ?? story.id,
       version: "2.1.357",
@@ -198,11 +361,11 @@ function claudeLines(story: Story): Array<string> {
     });
     parentUuid = id;
   };
-  const assistant = (block: Json, timestamp: string) => {
+  const assistant = (block: Json, timestamp: string, id = count) => {
     envelope({
       message: {
         model: "claude-opus-5-6",
-        id: `msg_${String(count)}`,
+        id: `msg_${story.id.slice(0, 8)}${String(id)}`,
         type: "message",
         role: "assistant",
         content: [block],
@@ -272,11 +435,39 @@ function claudeLines(story: Story): Array<string> {
       sessionId: story.id,
     });
   for (const step of story.steps) {
-    if ("sends" in step || "hears" in step) continue;
+    starts.push(lines.length);
+    if ("sends" in step || "hears" in step || "sent" in step) continue;
     const now = next();
     if ("raw" in step) lines.push(step.raw);
     else if ("you" in step) {
-      if (step.queued === true)
+      const whole = oneText(step.you).replaceAll(
+        `$${step.skill ?? " "}`,
+        `/${step.skill ?? ""}`,
+      );
+      const command = `/${step.skill ?? " "}`;
+      const at = whole.lastIndexOf(command);
+      if (at >= 0 && step.queued !== true) {
+        // The app writes the command first, and then what it stands for, with all of the message when that has more.
+        const args = whole.slice(at + command.length).trim();
+        person(
+          `<command-message>${command.slice(1)}</command-message>\n<command-name>${command}</command-name>${args === "" ? "" : `\n<command-args>${args}</command-args>`}`,
+          now,
+        );
+        const isMore = whole.slice(0, at).trim() !== "";
+        const meant = `Base directory for this skill: /opt${command}\n\nDeploy the pool.`;
+        envelope({
+          type: "user",
+          message: {
+            role: "user",
+            content: [...(isMore ? [whole.trimEnd()] : []), meant].map(
+              (text) => ({ type: "text", text }),
+            ),
+          },
+          isMeta: true,
+          ...(isMore ? { commandTextBlocks: { own: 1, all: 2 } } : {}),
+          timestamp: now,
+        });
+      } else if (step.queued === true)
         envelope({
           attachment: {
             type: "queued_command",
@@ -368,6 +559,10 @@ function claudeLines(story: Story): Array<string> {
         { taskId: "m1", timeoutMs: 300_000, persistent: false },
         next(),
       );
+    } else if ("agent" in step && step.thinks !== undefined) {
+      const id = count;
+      for (const thinking of [step.thinks, step.agent])
+        assistant({ type: "thinking", thinking, signature: "x" }, now, id);
     } else if ("agent" in step)
       assistant({ type: "text", text: step.agent }, now);
     else if ("thinks" in step)
@@ -850,7 +1045,7 @@ function codexLines(story: Story): Array<string> {
   );
   turn(story.start);
   for (const step of story.steps) {
-    if ("sends" in step || "hears" in step) continue;
+    if ("sends" in step || "hears" in step || "sent" in step) continue;
     const now = next();
     calls += 1;
     const id = `call_${story.id.slice(0, 8)}${String(calls).padStart(4, "0")}`;
@@ -1324,10 +1519,90 @@ export function render(story: Story): LogFile {
     claude: claudeLines,
     codex: codexLines,
     antigravity: antigravityLines,
-  }[story.app](story);
+  }[story.app](asInLog(story));
   const text = encoder.encode(lines.map((line) => `${line}\n`).join(""));
   return {
     path: pathOf(story),
     bytes: story.compressed === true ? zstdCompressSync(text) : text,
   };
+}
+
+/** What Claude Code calls the tool or the answer of each step in its log. T3 Code has these IDs, too. */
+export function claudeIds(story: Story): ReadonlyArray<string | undefined> {
+  return inLines(story).map(
+    (own) =>
+      (/"type":"tool_use","id":"([^"]+)"/.exec(own) ??
+        /"id":"(msg_[^"]+)"/.exec(own))?.[1],
+  );
+}
+
+/** The time of the first line of each step in Claude Code's log. */
+export const claudeTimes = (story: Story): ReadonlyArray<string | undefined> =>
+  inLines(story).map((own) => /"timestamp":"([^"]+)"/.exec(own)?.[1]);
+
+/** The lines of each step in Claude Code's log. */
+function inLines(story: Story): ReadonlyArray<string> {
+  const starts: Array<number> = [];
+  const lines = claudeLines(asInLog(story), starts);
+  return starts.map((start, i) => lines.slice(start, starts[i + 1]).join("\n"));
+}
+
+/** What T3 Code takes over from the log of a session: the messages, each with its time there. */
+export function messagesOf(story: Story): {
+  readonly steps: ReadonlyArray<Step>;
+  readonly times: ReadonlyArray<string>;
+} {
+  const times = claudeTimes(story);
+  const all = story.steps.flatMap((step, i) => {
+    const time = times[i];
+    return time !== undefined && ("you" in step || "agent" in step)
+      ? [{ step, time }]
+      : [];
+  });
+  return {
+    steps: all.map(({ step }) => step),
+    times: all.map(({ time }) => time),
+  };
+}
+
+/**
+ * The log of a session that goes on from another one as a new one, as Claude Code writes it: a copy of the lines of `from`,
+ * which each name the session `source`, and then those of `own`. The copy ends before the first line with `until`.
+ */
+export function copyOf(
+  from: LogFile,
+  source: string,
+  own: Story,
+  until?: string,
+): LogFile {
+  const lines = new TextDecoder().decode(from.bytes).split("\n").slice(0, -1);
+  const end =
+    until === undefined ? -1 : lines.findIndex((l) => l.includes(until));
+  const copies = lines
+    .slice(0, end < 0 ? undefined : end)
+    .flatMap((line, i) => {
+      let record: unknown;
+      try {
+        record = JSON.parse(line);
+      } catch {
+        return [];
+      }
+      if (typeof record !== "object" || record === null || !("uuid" in record))
+        return [];
+      // Each line gets an ID of its own, and keeps only the one that it had in the session just before.
+      const uuid = (n: number) =>
+        `${own.id.slice(0, 8)}-c0b1-4000-8000-${String(n).padStart(12, "0")}`;
+      return [
+        JSON.stringify({
+          ...record,
+          parentUuid: i === 0 ? null : uuid(i - 1),
+          uuid: uuid(i),
+          sessionId: own.id,
+          forkedFrom: { sessionId: source, messageUuid: record.uuid },
+        }),
+      ];
+    });
+  const { path, bytes } = render(own);
+  const head = encoder.encode(copies.map((line) => `${line}\n`).join(""));
+  return { path, bytes: Buffer.concat([head, bytes]) };
 }
