@@ -73,7 +73,7 @@ pub fn copied_from(line: [u8]) -> str fails { std.json.Bad } {
 pub struct Named {
     /// The app's IDs of its tools and its answer.
     pub ids: Vec<str>
-    /// Its time and words when it has a message without such an ID, or else empty.
+    /// Its time and words when it has a message, or a part of one, without such an ID, or else empty.
     pub rest: str = ""
     /// The session that it was copied from, and its ID there, or empty.
     pub origin: str = ""
@@ -98,7 +98,7 @@ pub fn named(line: [u8]) -> Named fails { std.json.Bad } {
             out.there = past.json.text_in(f.value, "messageUuid")?
         }
     }
-    if out.ids.is_empty() && words is .Some(text) { out.rest = "$time ${std.hash.xxh64(text, 0)}" }
+    if words is .Some(text) && (out.ids.is_empty() || !text.is_empty()) { out.rest = "$time ${std.hash.xxh64(text, 0)}" }
     if is_answered { for k in 0..out.ids.len() { out.ids.push(answer_to(out.ids[k])) } }
     out
 }
@@ -112,18 +112,27 @@ fn has_answers(result: std.json.Cursor) -> bool fails { std.json.Bad } {
     answers.kind()? == .Object && answers.next_field()? is .Some(_)
 }
 
-/// Adds the app's IDs of what is in `message` to `ids`. Gives its words when it has none.
+/// What stands for the thinking in the answer `id` that the person sees. The text of the answer has the ID alone.
+pub fn thinking_in(id: str) -> str { "$id:thinking" }
+
+/// Adds the app's IDs of what is in `message` to `ids`. Gives the words that have none, such as those that the person typed while
+/// a tool was at work.
 fn words_beside(message: std.json.Cursor, mut ids: Vec<str>) -> str fails { std.json.Bad } {
     let .Some(content) = past.json.field(message, "content")? else { return "" }
+    let answer = past.json.text_in(message, "id")?
+    let thinking = ""
     past.json.each(content) { block =>
         let id = match past.json.text_in(block, "type")? {
             "tool_use" => past.json.text_in(block, "id")?,
             "tool_result" => past.json.text_in(block, "tool_use_id")?,
-            _ => past.json.text_in(message, "id")?,
+            "text" => answer.clone(),
+            _ => "",
         }
+        // An answer can have several of these, each in a line of its own.
+        thinking.push(past.json.text_in(block, "thinking")?)
         if !id.is_empty() && !ids.contains(id) { ids.push(id) }
     }?
-    if ids.is_empty() { past.json.message(content)? } else { "" }
+    if answer.is_empty() { past.json.message(content)? } else if ids.is_empty() { thinking } else { "" }
 }
 
 /// Whether `line` has only what a tool gave back, and no answer of the person. The line that started it has the same ID.

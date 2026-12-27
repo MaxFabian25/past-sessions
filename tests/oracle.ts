@@ -85,6 +85,8 @@ export interface Session {
   readonly commands: ReadonlyArray<Command>;
   readonly touches: ReadonlyArray<Touch>;
   readonly pointers?: ReadonlyArray<Pointer>;
+  /** What T3 Code has of a thread: the logs with a copy of something in it, also when that counts here. */
+  readonly copies?: ReadonlyArray<string>;
 }
 
 /** What Codex calls the changes that aren't plain ones. */
@@ -251,7 +253,7 @@ function withoutBelow(text: string): string {
     return withoutBelow(text.slice(0, info).trimEnd());
   // A sound for an app that hears it, when there are several files.
   const sound =
-    /(?:^|\n)\[Audio from [^\n]*[/\\][^\n]*\.(?:[Ww][Aa][Vv]|[Mm]4[Aa])\]\s*$/.exec(
+    /(?:^|\n)\[Audio from [^\n\]]*[/\\][^\n\]]*\.(?:[Ww][Aa][Vv]|[Mm]4[Aa])\]\s*$/.exec(
       text,
     );
   if (sound !== null) return withoutBelow(text.slice(0, sound.index).trimEnd());
@@ -2342,6 +2344,9 @@ interface Copy {
   readonly id: string;
   /** The session that its first line comes from. */
   readonly source: string;
+  /** A session of T3 Code, and its folder. */
+  readonly isInT3: boolean;
+  readonly folder: string;
   /** The app's IDs in these lines, and those that the lines themselves had before. */
   readonly ids: ReadonlySet<string>;
   readonly said: ReadonlyArray<{
@@ -2350,6 +2355,16 @@ interface Copy {
     readonly words: string;
   }>;
 }
+
+/** Whether what a copy has counts there, and not in T3 Code's database. */
+type StandsIn = (copy: Copy) => boolean;
+
+/** Only a copy that is in the answer can stand for anything. All of Claude Code's are, unless the question leaves them out. */
+export const standsInFor =
+  ({ app = "claude", project = "" }: Question): StandsIn =>
+  ({ isInT3, folder }) =>
+    (app === "claude" || (app === "t3" && isInT3)) &&
+    folder.toLowerCase().includes(project.toLowerCase());
 
 /** The entries of T3 Code that count here, by their type. */
 const COUNTED =
@@ -2376,11 +2391,13 @@ function threadsBehind(
   add(byId.get(source));
   add(byId.get(id));
   for (const one of ids)
-    for (const end of one.startsWith("msg_")
-      ? [0, 1, 2, 3].map((n) => `%3Atext%3A${String(n)}`)
-      : [""])
+    for (const end of one.endsWith(":thinking")
+      ? [":1"]
+      : one.startsWith("msg_")
+        ? [0, 1, 2, 3].map((n) => `:text:${String(n)}`)
+        : [""])
       for (const [thread] of find.values(
-        `turn-item:provider:claudeAgent:native-item:${one}${end}`,
+        `turn-item:provider:claudeAgent:native-item:${`${one}${end}`.replaceAll(":", "%3A")}`,
       ))
         add(String(thread));
   return [...out];
@@ -2395,17 +2412,18 @@ const takenOver = (threads: ReadonlyMap<string, Thread>) =>
 /**
  * The entries of T3 Code that a copy has, too, so that they don't count. One with an ID of the app is in the copies with that
  * ID. A message has none, or one that no log has. It is in a copy when a message there has its words and belongs to it. Of
- * several entries with these words that is the last one before the message, and one entry has one message. A copy ends at the
- * end of a run, so an entry isn't in it when the app went on after that entry and the copy has none of what it did. T3 Code
- * takes a message over from a log with its time, so that has to be the same, and one of the agent is at most a minute off.
+ * several entries with these words that is the last one before the message, or else the first one after it, and one entry has
+ * one message. A copy ends at the end of a run, so an entry isn't in it when the app went on after that entry and the copy has
+ * none of what it did. T3 Code takes a message over from a log with its time, so that has to be the same, and one of the agent
+ * is at most a minute off. The answer has the copies for each entry, and for each thread those with something of it.
  */
 function copiedIn(
   db: Database,
   copies: ReadonlyArray<Copy>,
   behind: (copy: Copy) => ReadonlyArray<string>,
   fromElsewhere: ReadonlyArray<string>,
-): ReadonlySet<string> {
-  const out = new Set<string>();
+): ReadonlyMap<string, ReadonlySet<Copy>> {
+  const out = new Map<string, Set<Copy>>();
   const entries = new Map<string, ReturnType<typeof entriesOf>>();
   const all = (thread: string) => {
     const own = entries.get(thread) ?? entriesOf(db, thread);
@@ -2413,6 +2431,10 @@ function copiedIn(
     return own;
   };
   for (const copy of copies) {
+    const add = (thread: string, entry: string) => {
+      for (const key of [entry, `something of ${thread}`])
+        out.set(key, (out.get(key) ?? new Set()).add(copy));
+    };
     const its = behind(copy);
     const pool = [
       ...its.flatMap(all),
@@ -2421,11 +2443,11 @@ function copiedIn(
         .flatMap(all)
         .filter((entry) => entry.isTakenOver),
     ];
-    for (const { id, native, isAnswered } of pool) {
+    for (const { id, thread, native, isAnswered } of pool) {
       if (native === "" || !copy.ids.has(native)) continue;
       // A copy can end between a question and its answer.
-      if (!isAnswered || copy.ids.has(`answer to ${native}`)) out.add(id);
-      else out.add(`question in ${id}`);
+      if (!isAnswered || copy.ids.has(`answer to ${native}`)) add(thread, id);
+      else add(thread, `question in ${id}`);
     }
     const free = new Set(
       pool.filter(({ after, words }) => {
@@ -2459,7 +2481,7 @@ function copiedIn(
           (same.time === one.time && same.thread !== one.thread)
         ) {
           free.delete(same);
-          out.add(same.id);
+          add(same.thread, same.id);
         }
     }
   }
@@ -2501,7 +2523,7 @@ function entriesOf(db: Database, thread: string) {
         thread,
         run,
         of: `${run}\n${row.get("provider_thread_id").text}`,
-        native: native.split(":")[0] ?? "",
+        native: native.replace(/^([^:]*)(:thinking)?:.*$/, "$1$2"),
         time: timeOf(item),
         isTakenOver: run === "",
         isAgent: type === "assistant_message",
@@ -2539,6 +2561,7 @@ function threadsOf(
   f: (session: Session) => void,
   wanted: (thread: Thread) => boolean = () => true,
   listed: Listed = {},
+  standsIn: StandsIn = () => true,
 ): void {
   const file = path.join(home, ".t3/userdata/statev2.sqlite");
   if (!fs.existsSync(file)) {
@@ -2583,8 +2606,15 @@ function threadsOf(
       },
       (pointer, thread, copy) => {
         const { origin = "" } = pointer;
-        const none = { source: origin, ids: new Set<string>(), said: [] };
-        const its = origin === "" ? [] : behind(copy ?? { id: "", ...none });
+        const none: Copy = {
+          id: "",
+          source: origin,
+          isInT3: false,
+          folder: "",
+          ids: new Set(),
+          said: [],
+        };
+        const its = origin === "" ? [] : behind(copy ?? none);
         const own = thread === undefined ? [] : [thread];
         return entryIn(
           db,
@@ -2601,7 +2631,14 @@ function threadsOf(
         return [id, ...(isThere ? ups([from]) : [])];
       });
     }
-    const isCopied = copiedIn(db, copies, behind, takenOver(threads));
+    type Run = ReadonlyArray<{ readonly part: string; readonly id: string }>;
+    const own: Array<{
+      readonly thread: Thread;
+      readonly app: string;
+      readonly isLogged: boolean;
+      readonly isFromLog: (item: string) => boolean;
+      readonly hasLog: (run: Run, part?: string) => boolean;
+    }> = [];
     for (const thread of threads.values()) {
       let top = thread;
       for (let i = 0; i < 16; i++) {
@@ -2635,13 +2672,14 @@ function threadsOf(
           ? known.has(`agent-${thread.agent?.id ?? ""}`)
           : top.sessions.length > 0 && missing.length === 0 && !isAlone;
       // An entry of a run is in the session that it names, when the run was there. Another app can go on with a run.
-      type Run = ReadonlyArray<{ readonly part: string; readonly id: string }>;
       const hasLog = (run: Run, part = "") => {
-        const own = run.filter(
+        const ownPart = run.filter(
           (one) =>
             one.part === part && thread.sessions.some((s) => s.part === part),
         );
-        return (own.length === 0 ? run : own).some(({ id }) => known.has(id));
+        return (ownPart.length === 0 ? run : ownPart).some(({ id }) =>
+          known.has(id),
+        );
       };
       const all = [...thread.runs.values()];
       const isInLogs =
@@ -2653,15 +2691,31 @@ function threadsOf(
         all.some(
           (run) => !hasLog(run) || run.some(({ part }) => !hasLog(run, part)),
         );
-      if ((isLogged && !isOpen) || !wanted(thread)) continue;
-      f(
-        threadIn(
+      if (isLogged && !isOpen) continue;
+      own.push({ thread, app, isLogged, isFromLog, hasLog });
+    }
+    const ownIds = new Set(own.map(({ thread }) => thread.id));
+    const copied = copiedIn(
+      db,
+      copies,
+      (copy) => behind(copy).filter((id) => ownIds.has(id)),
+      takenOver(threads).filter((id) => ownIds.has(id)),
+    );
+    const isCopied = (entry: string) =>
+      [...(copied.get(entry) ?? [])].some(standsIn);
+    for (const { thread, app, isLogged, isFromLog, hasLog } of own) {
+      if (!wanted(thread)) continue;
+      f({
+        copies: [...(copied.get(`something of ${thread.id}`) ?? [])].map(
+          (copy) => copy.id,
+        ),
+        ...threadIn(
           db,
           thread,
           app === "" ? "t3" : appOf(app),
           (part, id, item) => {
             const run = thread.runs.get(id);
-            if (isCopied.has(item)) return true;
+            if (isCopied(item)) return true;
             if (thread.source !== undefined && part === "" && id === "")
               return isFromLog(item);
             return run === undefined
@@ -2671,9 +2725,9 @@ function threadsOf(
                   )
               : hasLog(run, part);
           },
-          (item) => isCopied.has(`question in ${item}`),
+          (item) => isCopied(`question in ${item}`),
         ),
-      );
+      });
     }
   };
   if (!isThere) {
@@ -2689,8 +2743,12 @@ function threadsOf(
   }
 }
 
-/** Calls `f` with each session in the logs of `home`, one at a time. */
-export function readEach(home: string, f: (session: Session) => void): void {
+/** Calls `f` with each session in the logs of `home`, one at a time. `standsIn` says which copies count for the question. */
+export function readEach(
+  home: string,
+  f: (session: Session) => void,
+  standsIn?: StandsIn,
+): void {
   threadsOf(
     home,
     false,
@@ -2708,6 +2766,9 @@ export function readEach(home: string, f: (session: Session) => void): void {
       return copies;
     },
     f,
+    undefined,
+    undefined,
+    standsIn,
   );
 }
 
@@ -2863,7 +2924,7 @@ export function pointedTo(home: string): Array<Session> {
 const claudesIn = (home: string) =>
   logsIn(home, ".claude/projects").filter((f) => f.endsWith(".jsonl"));
 
-/** The app's IDs of the tools and the answer in a line, and when it has none, its time and content instead. */
+/** The app's IDs of the tools and the answer in a line, and the time and content of a line with words that have none. */
 function namesOf({ json }: Row): {
   readonly ids: ReadonlyArray<string>;
   readonly line?: string;
@@ -2875,14 +2936,21 @@ function namesOf({ json }: Row): {
       const type = block.get("type").text;
       if (type === "tool_use") return block.get("id").text;
       if (type === "tool_result") return block.get("tool_use_id").text;
-      return json.get("message").get("id").text;
+      return type === "text" ? json.get("message").get("id").text : "";
     })
     .filter((id) => id !== "");
   // A copy can end between a question and its answer.
   if (json.get("toolUseResult").get("answers").fields.length > 0)
     ids.push(...ids.map((id) => `answer to ${id}`));
   const content = json.get("message").value ?? json.get("attachment").value;
-  return content === undefined || ids.length > 0
+  // The person can type something while a tool is at work, and then it is beside the result.
+  const isBeside =
+    json.get("type").text === "user" &&
+    json
+      .get("message")
+      .get("content")
+      .list.some((block) => block.get("type").text === "text");
+  return content === undefined || (ids.length > 0 && !isBeside)
     ? { ids }
     : { ids, line: `${json.get("timestamp").text} ${JSON.stringify(content)}` };
 }
@@ -2911,13 +2979,24 @@ function copiesIn(
     if (first === undefined) return [];
     const id = path.basename(file, ".jsonl");
     const { messages, pointers = [] } = claude(id, false, lines);
+    const said = new Set(messages.map(({ line }) => line));
     const copy: Copy = {
       id,
       source: originOf(first),
+      isInT3: threadOf(id, []) !== undefined,
+      folder:
+        all.map(({ json }) => json.get("cwd").text).find((one) => one !== "") ??
+        "",
       ids: new Set(
-        lines.flatMap((row) => [
-          ...namesOf(row).ids,
-          row.json.get("forkedFrom").get("messageUuid").text,
+        lines.flatMap(({ line, json }) => [
+          ...namesOf({ line, json }).ids,
+          // Thinking that the person sees.
+          ...(said.has(line) &&
+          json.get("message").get("content").list.at(-1)?.get("type").text ===
+            "thinking"
+            ? [`${json.get("message").get("id").text}:thinking`]
+            : []),
+          json.get("forkedFrom").get("messageUuid").text,
         ]),
       ),
       said: [...messages, ...pointers].map(({ time, text = "", ...one }) => ({
@@ -2927,14 +3006,14 @@ function copiesIn(
       })),
     };
     const start = first.json.get("timestamp").text;
-    return [{ file, copy, start, hasThread: threadOf(id, []) !== undefined }];
+    return [{ file, copy, start }];
   });
   // Those of a thread come first, then in the order of the folders and of the names in each.
   const place = (file: string) => `${path.dirname(file)}\0${file}`;
   copies.sort((a, b) =>
-    a.hasThread === b.hasThread
+    a.copy.isInT3 === b.copy.isInT3
       ? Buffer.compare(Buffer.from(place(a.file)), Buffer.from(place(b.file)))
-      : a.hasThread
+      : a.copy.isInT3
         ? -1
         : 1,
   );
@@ -2952,7 +3031,7 @@ function copiesIn(
       new Set(
         lines.flatMap((row) => {
           const { ids, line } = namesOf(row);
-          return line === undefined ? ids : [line];
+          return line === undefined ? ids : [...ids, line];
         }),
       );
     others.set(file, {
@@ -2971,7 +3050,7 @@ function copiesIn(
         if (originOf(row) === "") return true;
         if (!isLast(row)) return false;
         const { ids, line } = namesOf(row);
-        const all = line === undefined ? ids : [line];
+        const all = line === undefined ? ids : [...ids, line];
         const isIn = (names: ReadonlySet<string> | undefined) =>
           all.length > 0 && all.every((name) => names?.has(name) === true);
         return ![...others].some(
@@ -3050,9 +3129,9 @@ export function antigravityFolders(home: string): Array<string> {
     .filter((folder) => path.basename(folder).startsWith("antigravity"));
 }
 
-export function readAll(home: string): Array<Session> {
+export function readAll(home: string, standsIn?: StandsIn): Array<Session> {
   const out: Array<Session> = [];
-  readEach(home, (session) => out.push(session));
+  readEach(home, (session) => out.push(session), standsIn);
   return out;
 }
 

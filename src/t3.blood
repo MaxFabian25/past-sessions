@@ -95,11 +95,12 @@ fn Item.asked(i: Item, top: std.json.Cursor, mut log: past.entry.Log) fails { st
     }
 }
 
-/// The answers in an entry about questions, or nothing when nobody answered.
+/// The answers in an entry about questions, or nothing when nobody answered. The list can also be there without one.
 fn answers(top: std.json.Cursor) -> Option<std.json.Cursor> fails { std.json.Bad } {
     let answer = past.json.field(top, "questionAnswer")? ?? return .None
     let all = past.json.field(answer, "answers")? ?? return .None
-    if all.kind()? == .Object { .Some(all) } else { .None }
+    let some = all
+    if all.kind()? == .Object && some.next_field()? is .Some(_) { .Some(all) } else { .None }
 }
 
 /// The field with the questions. No text has these bytes, because a quote inside a text is written in another way.
@@ -512,7 +513,7 @@ const SOUND: str = "[Audio from "
 fn is_sound(line: str) -> bool {
     if !line.starts_with(SOUND) || !line.ends_with("]") { return false }
     let path = std.text.lower(line[SOUND.len()..line.len() - 1])
-    (path.contains("/") || path.contains("\\")) && (path.ends_with(".wav") || path.ends_with(".m4a"))
+    !path.contains("]") && (path.contains("/") || path.contains("\\")) && (path.ends_with(".wav") || path.ends_with(".m4a"))
 }
 
 /// How the block starts that tells an app where it runs.

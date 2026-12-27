@@ -162,5 +162,8 @@ pub fn Query.may_be_in(q: Query, line: [u8]) -> bool {
 }
 
 pub fn Query.is_in_project(q: Query, folder: str) -> bool {
-    q.project.is_empty() || std.text.lower(folder).contains(std.text.lower(q.project))
+    is_in(folder, q.project)
 }
+
+/// Whether `--project project` keeps a session in `folder`.
+pub fn is_in(folder: str, project: str) -> bool { project.is_empty() || std.text.lower(folder).contains(std.text.lower(project)) }

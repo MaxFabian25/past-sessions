@@ -13,7 +13,7 @@ test "a search stops where the output begins" {
 
 test "Claude Code's ID in the one that T3 Code gives an entry" {
     let start = "turn-item:provider:claudeAgent:native-item:"
-    assert claude_id("${start}toolu_1") == "toolu_1" && claude_id("${start}msg_1%3Atext%3A0") == "msg_1"
+    assert claude_id("${start}toolu_1") == "toolu_1" && claude_id("${start}msg_1%3Atext%3A0") == "msg_1" && claude_id("${start}msg_1%3Athinking%3A1") == "msg_1:thinking"
     // These say too little: the ID of a line, a tool of another app, and an entry that T3 Code made itself.
     for other in ["${start}0b1c%3Atext%3A0", "turn-item:provider:codex:native-item:toolu_1", "message:toolu_1", start, ""] { assert claude_id(other).is_empty() }
 }

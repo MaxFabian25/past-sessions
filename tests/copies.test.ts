@@ -11,13 +11,21 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { answersIn, argumentsOf, PROGRAM, run } from "./compare.ts";
+import {
+  answersIn,
+  argumentsOf,
+  compare,
+  compareShown,
+  PROGRAM,
+  run,
+} from "./compare.ts";
 import { emptied, homes, last, story } from "./homes.ts";
 import { copyOf, messagesOf, render } from "./made-up-logs.ts";
 import type { InT3, LogFile, Step, Story } from "./made-up-logs.ts";
 import { threadsOf } from "./made-up-threads.ts";
-import { answer, readAll } from "./oracle.ts";
-import type { Found, Question } from "./oracle.ts";
+import { answer, readAll, standsInFor } from "./oracle.ts";
+import type { Found, Question, Session } from "./oracle.ts";
+import { copyQuestions, randomCopies } from "./random-logs.ts";
 
 const { homeWith } = homes();
 const W = "/home/ada/web";
@@ -856,26 +864,505 @@ test("nothing is left out when the indexes of a damaged database don't fit toget
 });
 
 describe("the ID of a thread whose log is gone opens", () => {
-  const show = (name: string) => {
+  const show = (name: string, where: Where = "a terminal") => {
     const one = CASES.find((c) => c.name === name);
     if (one === undefined) throw new Error("No such case");
-    return run(homeOf(one, "a terminal", "healthy"), ["show", "thread:a"]);
+    return run(homeOf(one, where, "healthy"), ["show", "thread:a"]);
   };
 
-  test("the copy when that has all of it", () => {
+  test("the whole database and names the copy when one copy has all of it", () => {
     const { stdout, stderr } = show("a whole copy, and A is gone");
+    expect(stdout).toContain("Answer1 of the heron");
     expect(stdout).toContain("Answer2 of the heron");
+    expect(stdout).not.toContain("Answer3 of the heron");
     expect(stderr).toBe(
-      `past: the logs of thread thread:a are gone. This copy has all of it:\npast: ${B}\n`,
+      `past: 1 copy of its sessions has a part of this thread, too, maybe with more than T3 Code has: ${B}\n`,
     );
   });
 
-  test("what no log has, and says where the rest is", () => {
+  test("the whole database and names the copy when it ends earlier", () => {
     const { stdout, stderr } = show("a copy that ends earlier, and A is gone");
+    expect(stdout).toContain("Answer1 of the heron");
     expect(stdout).toContain("Answer2 of the heron");
-    expect(stdout).not.toContain("Answer1 of the heron");
     expect(stderr).toBe(
-      `past: more of this thread is in 1 copy of its sessions:\npast: ${B}\n`,
+      `past: 1 copy of its sessions has a part of this thread, too, maybe with more than T3 Code has: ${B}\n`,
     );
   });
+
+  test("the whole database and names both copies when a short and a whole copy exist", () => {
+    const { stdout, stderr } = show(
+      "two copies of A, which is gone, and the first one ends earlier",
+    );
+    expect(stdout).toContain("Answer1 of the heron");
+    expect(stdout).toContain("Answer2 of the heron");
+    expect(stderr).toContain(
+      "2 copies of its sessions have a part of this thread, too, maybe with more than T3 Code has:",
+    );
+    expect(stderr).toContain(B);
+    expect(stderr).toContain(C);
+    expect(stderr).not.toContain("all of it");
+  });
+
+  test("the whole database and names both copies when two lost sessions of one thread have separate copies", () => {
+    const D = "d4444444-4b0e-4c55-9d0a-2f6f3d1f8a11";
+    const t3: InT3 = { thread: "thread:a", title: "Mend the nest" };
+    const a1: Story = {
+      ...story(runs(1), { id: A, start: "2026-12-01T10:00:00.000Z" }),
+      t3,
+    };
+    const a2: Story = {
+      ...story(runs(2), { id: D, start: "2026-12-02T10:00:00.000Z" }),
+      t3,
+    };
+    const b = story(runs(3), { id: B, start: "2026-12-03T10:00:00.000Z" });
+    const c = story(runs(4), { id: C, start: "2026-12-04T10:00:00.000Z" });
+    const home = homeWith([
+      copyOf(render(a1), A, b),
+      copyOf(render(a2), D, c),
+      ...threadsOf([a1, a2], {}),
+    ]);
+    const { stdout, stderr } = run(home, ["show", "thread:a"]);
+    expect(stdout).toContain("Answer1 of the heron");
+    expect(stdout).toContain("Answer2 of the heron");
+    expect(stderr).toContain(
+      "2 copies of its sessions have a part of this thread, too, maybe with more than T3 Code has:",
+    );
+    expect(stderr).toContain(B);
+    expect(stderr).toContain(C);
+  });
+
+  test("the whole database and names both copies when a terminal copy and a forked copy exist", () => {
+    const a: Story = {
+      ...story([...runs(1), ...runs(2)], {
+        id: A,
+        start: "2026-12-01T10:00:00.000Z",
+      }),
+      t3: { thread: "thread:a", title: "Mend the nest", next: 5 },
+    };
+    const terminal = story(runs(3), {
+      id: "a0000000-4b0e-4c55-9d0a-2f6f3d1f8a11",
+      start: "2026-12-02T10:00:00.000Z",
+    });
+    const forked: Story = {
+      ...story(runs(4), {
+        id: "f9999999-4b0e-4c55-9d0a-2f6f3d1f8a11",
+        start: "2026-12-03T10:00:00.000Z",
+      }),
+      t3: {
+        thread: "thread:fork",
+        title: "Forked",
+        parent: "thread:a",
+        relation: "fork",
+      },
+    };
+    const logA = render(a);
+    const home = homeWith([
+      copyOf(logA, A, terminal),
+      copyOf(logA, A, forked),
+      ...threadsOf([a, forked], {}),
+    ]);
+    const { stdout, stderr } = run(home, ["show", "thread:a"]);
+    expect(stdout).toContain("Answer1 of the heron");
+    expect(stdout).toContain("Answer2 of the heron");
+    expect(stderr).toContain(terminal.id);
+    expect(stderr).toContain(forked.id);
+  });
+
+  test("the whole database and names both copies even when the thread has only tool or answer entries", () => {
+    const a: Story = {
+      ...story([{ agent: "Only an answer of the heron" }], {
+        id: A,
+        start: "2026-12-01T10:00:00.000Z",
+      }),
+      t3: { thread: "thread:a", title: "Mend the nest" },
+    };
+    const b = story([], { id: B, start: "2026-12-02T10:00:00.000Z" });
+    const c = story([], { id: C, start: "2026-12-03T10:00:00.000Z" });
+    const logA = render(a);
+    const home = homeWith([
+      copyOf(logA, A, b),
+      copyOf(logA, A, c),
+      ...threadsOf([a], {}),
+    ]);
+    const { stdout, stderr } = run(home, ["show", "thread:a"]);
+    expect(stdout).toContain("Only an answer of the heron");
+    expect(stderr).toContain(B);
+    expect(stderr).toContain(C);
+  });
+});
+
+/** When every database entry with the same words is later than the copy's line, the earliest later one belongs to it. */
+test("a copied message matches the earliest database entry after its time", () => {
+  const a: Story = {
+    ...story([{ you: "Go on" }, { you: "Go on" }], {
+      id: A,
+      start: "2026-12-01T10:00:04.000Z",
+      pace: 25,
+    }),
+    t3: {
+      thread: "thread:a",
+      title: "Mend the nest",
+      next: [1],
+      late: [1000, 1000],
+    },
+  };
+  const b = story([{ agent: "Done" }], {
+    id: B,
+    start: "2026-12-02T10:00:00.000Z",
+  });
+  const logA = render(a);
+  const uuids =
+    new TextDecoder().decode(logA.bytes).match(/"uuid":"[^"]+"/g) ?? [];
+  expect(uuids.length).toBeGreaterThanOrEqual(2);
+  const home = homeWith([copyOf(logA, A, b, uuids[1]), ...threadsOf([a], {})]);
+  const { stdout } = run(home, ["said", "Go on", "--json"]);
+  const found = answersIn(stdout)
+    .map(({ log, time = "" }) => `${path.extname(log)} ${time.slice(11, 19)}`)
+    .toSorted();
+  expect(found).toEqual([".jsonl 10:00:04", ".sqlite 10:00:30"]);
+  expect(answer(readAll(home), { said: ["Go on"] })).toHaveLength(2);
+});
+
+/** `--app t3` and `--project` only let copies that match the filter stand in for T3 Code's database. */
+describe("a copy that the filter leaves out never hides T3 Code's thread", () => {
+  test.each(["terminal fork", "background compaction"] as const)(
+    "--app t3 keeps the thread when only a %s copy exists",
+    (kind) => {
+      const a: Story = {
+        ...story([...runs(1), ...runs(2)], {
+          id: A,
+          start: "2026-12-01T10:00:00.000Z",
+        }),
+        t3: { thread: "thread:a", title: "Mend the nest", next: 5 },
+      };
+      const b = story(
+        kind === "background compaction"
+          ? [
+              {
+                raw: JSON.stringify({
+                  type: "custom-title",
+                  customTitle: "T3 Code (background compaction)",
+                }),
+              },
+              { sent: "/compact", unnoted: true },
+            ]
+          : runs(3),
+        { id: B, start: "2026-12-02T10:00:00.000Z" },
+      );
+      const home = homeWith([copyOf(render(a), A, b), ...threadsOf([a], {})]);
+      const t3Said = answersIn(
+        run(home, ["said", "--app", "t3", "heron", "--json"]).stdout,
+      );
+      expect(t3Said).toHaveLength(4);
+      expect(t3Said.every((one) => one.thread === "thread:a")).toBe(true);
+      expect(t3Said.every((one) => one.log.endsWith(".sqlite"))).toBe(true);
+      const t3Sessions = run(home, ["sessions", "--app", "t3", "--json"])
+        .stdout.trim()
+        .split("\n")
+        .filter(Boolean);
+      expect(t3Sessions).toHaveLength(1);
+      expect(t3Sessions[0]).toContain('"thread":"thread:a"');
+      // Without `--app t3`, each message still counts once from the copy.
+      const anySaid = answersIn(run(home, ["said", "heron", "--json"]).stdout);
+      expect(anySaid).toHaveLength(kind === "background compaction" ? 4 : 6);
+      expect(anySaid.every((one) => one.log.endsWith(".jsonl"))).toBe(true);
+    },
+  );
+
+  test("--project keeps the thread when the only copy is in another project", () => {
+    const a: Story = {
+      ...story(runs(1), {
+        id: A,
+        folder: "/home/ada/payments",
+        start: "2026-12-01T10:00:00.000Z",
+      }),
+      t3: { thread: "thread:a", title: "Mend the nest" },
+    };
+    const b = story(runs(3), {
+      id: B,
+      folder: "/home/ada/website",
+      start: "2026-12-02T10:00:00.000Z",
+    });
+    const logA = render(a);
+    const rewritten = new TextDecoder()
+      .decode(logA.bytes)
+      .replaceAll("/home/ada/payments", "/home/ada/website");
+    const home = homeWith([
+      copyOf({ ...logA, bytes: Buffer.from(rewritten) }, A, b),
+      ...threadsOf([a], {}),
+    ]);
+    const found = answersIn(
+      run(home, ["said", "--project", "payments", "heron", "--json"]).stdout,
+    );
+    expect(found).toHaveLength(2);
+    expect(found.every((one) => one.log.endsWith(".sqlite"))).toBe(true);
+  });
+});
+
+/** Thinking blocks never hide the text or second thinking block of the same message, and user text beside a tool_result stays. */
+test("a copy ending on thinking or a tool_result doesn't hide text or second thinking in another copy or the database", () => {
+  const a: Story = {
+    ...story(
+      [
+        { you: "Check the nest" },
+        { agent: "Look at the heron", thinks: "Silent thought" },
+        { agent: "Count twelve herons" },
+      ],
+      { id: A, start: "2026-12-01T10:00:00.000Z" },
+    ),
+    t3: { thread: "thread:a", title: "Mend the nest" },
+  };
+  const logA = render(a);
+  const raw = new TextDecoder().decode(logA.bytes);
+  // Put both thinking:0 and text on the same message id, and cut B right after thinking:0.
+  const lines = raw.split("\n").filter(Boolean);
+  const thinkIdx = lines.findIndex((line) => line.includes("Silent thought"));
+  const textIdx = lines.findIndex((line) => line.includes("Count twelve"));
+  expect(thinkIdx).toBeGreaterThan(-1);
+  expect(textIdx).toBeGreaterThan(thinkIdx);
+  const msgId = /"id":"(msg_[^"]+)"/.exec(lines[thinkIdx] ?? "")?.[1] ?? "";
+  expect(msgId).not.toBe("");
+  const sameId = lines
+    .map((line, i) =>
+      i === textIdx
+        ? line.replace(/"id":"msg_[^"]+"/, `"id":"${msgId}"`)
+        : line,
+    )
+    .join("\n")
+    .concat("\n");
+  const fullA: LogFile = { ...logA, bytes: Buffer.from(sameId) };
+  const b = story([], { id: B, start: "2026-12-02T10:00:00.000Z" });
+  const c = story([], { id: C, start: "2026-12-03T10:00:00.000Z" });
+  // B ends right after Silent thought (thinking:0), stopping before the second thinking line; C has all of A.
+  const homeTwins = homeWith([
+    copyOf(fullA, A, b, "Look at the heron"),
+    copyOf(fullA, A, c),
+  ]);
+  expect(
+    answersIn(run(homeTwins, ["said", "Look at the heron", "--json"]).stdout),
+  ).toHaveLength(1);
+  expect(
+    answersIn(run(homeTwins, ["said", "Count twelve herons", "--json"]).stdout),
+  ).toHaveLength(1);
+  // With only B and T3 Code's database, both thinking:1 and text still come from the database.
+  const homeDb = homeWith([
+    copyOf(fullA, A, b, "Look at the heron"),
+    ...threadsOf([a], {}),
+  ]);
+  expect(
+    answersIn(run(homeDb, ["said", "Look at the heron", "--json"]).stdout),
+  ).toHaveLength(1);
+  expect(
+    answersIn(run(homeDb, ["said", "Count twelve herons", "--json"]).stdout),
+  ).toHaveLength(1);
+});
+
+test("a copy ending after tool_use doesn't hide user text beside its tool_result in another copy", () => {
+  const a = story(
+    [
+      { you: "Start" },
+      { run: "make nest", prints: "", exit: 0 },
+      { you: "Stop the heron" },
+    ],
+    { id: A, start: "2026-12-01T10:00:00.000Z" },
+  );
+  const logA = render(a);
+  const text = new TextDecoder().decode(logA.bytes);
+  const [result = ""] =
+    /\{"tool_use_id"[^{}]*"type":"tool_result"[^{}]*\}/.exec(text) ?? [];
+  const combined = text
+    .split("\n")
+    .filter((line) => !(line.includes(result) && line.includes('"uuid"')))
+    .join("\n")
+    .replace(
+      '"content":"Stop the heron"',
+      `"content":[${result},{"type":"text","text":"Stop the heron"}]`,
+    );
+  const fullA: LogFile = { ...logA, bytes: Buffer.from(combined) };
+  const b = story([], { id: B, start: "2026-12-02T10:00:00.000Z" });
+  const c = story([], { id: C, start: "2026-12-03T10:00:00.000Z" });
+  const home = homeWith([
+    copyOf(fullA, A, b, "Stop the heron"),
+    copyOf(fullA, A, c),
+  ]);
+  expect(
+    answersIn(run(home, ["said", "Stop the heron", "--json"]).stdout),
+  ).toHaveLength(1);
+});
+
+/** Many lost-source copies report a whole-database failure only once. */
+test("a damaged database table is reported once across many lost-source copies", () => {
+  const stories: Array<Story> = [];
+  const copies: Array<LogFile> = [];
+  for (let i = 1; i <= 5; i++) {
+    const idA = `a${String(i)}111111-4b0e-4c55-9d0a-2f6f3d1f8a11`;
+    const idB = `b${String(i)}222222-4b0e-4c55-9d0a-2f6f3d1f8a11`;
+    const s: Story = {
+      ...story(runs(i), {
+        id: idA,
+        start: `2026-12-0${String(i)}T10:00:00.000Z`,
+      }),
+      t3: { thread: `thread:${String(i)}`, title: "Mend the nest" },
+    };
+    stories.push(s);
+    copies.push(
+      copyOf(
+        render(s),
+        idA,
+        story(runs(i + 10), {
+          id: idB,
+          start: `2026-12-1${String(i)}T10:00:00.000Z`,
+        }),
+      ),
+    );
+  }
+  const home = homeWith([...copies, ...threadsOf(stories, {})]);
+  const file = path.join(home, DATABASE);
+  const db = new Database(file);
+  db.run(`DROP TABLE ${ITEMS}`);
+  db.run("PRAGMA journal_mode = DELETE");
+  db.close();
+  const { stderr } = run(home, ["said", "heron"]);
+  const lines = stderr
+    .trim()
+    .split("\n")
+    .filter((line) => line.includes("statev2.sqlite"));
+  expect(lines).toHaveLength(1);
+});
+
+/** Empty `questionAnswer.answers: {}` counts as unanswered, so `async-answer:` still shows and short copies don't leave empty threads. */
+test("empty questionAnswer.answers doesn't hide async-answer or list an empty thread", () => {
+  const a: Story = {
+    ...story(
+      [
+        { you: "Look around" },
+        {
+          asks: "Which heron?",
+          options: [["Grey"], ["White"]],
+          answer: "Grey",
+          live: true,
+        },
+      ],
+      { id: A, start: "2026-12-01T10:00:00.000Z" },
+    ),
+    t3: { thread: "thread:a", title: "Mend the nest" },
+  };
+  const b = story([], { id: B, start: "2026-12-02T10:00:00.000Z" });
+  const home = homeWith([
+    copyOf(render(a), A, b, '"answers":{'),
+    ...threadsOf([a], {}),
+  ]);
+  const file = path.join(home, DATABASE);
+  const db = new Database(file);
+  const rows = db
+    .query(
+      `SELECT rowid, payload_json FROM ${ITEMS} WHERE type = 'user_input_request'`,
+    )
+    .values();
+  expect(rows).toHaveLength(1);
+  const [rowid, rawPayload] = rows[0] ?? [];
+  expect(typeof rowid).toBe("number");
+  expect(typeof rawPayload).toBe("string");
+  const emptiedAnswers = String(rawPayload).replace(
+    /"answers":\{[^{}]*\}/,
+    '"answers":{}',
+  );
+  expect(emptiedAnswers).not.toBe(String(rawPayload));
+  db.run(`UPDATE ${ITEMS} SET payload_json = ? WHERE rowid = ?`, [
+    emptiedAnswers,
+    Number(rowid),
+  ]);
+  db.close();
+  // The async-answer message is still found as your answer because the card has no answers.
+  const grey = answersIn(run(home, ["said", "Grey", "--json"]).stdout).filter(
+    ({ role }) => role === "you",
+  );
+  expect(grey).toHaveLength(1);
+  // Deleting async-answer leaves nothing else in the database, so the thread isn't listed as an empty session.
+  const db2 = new Database(file);
+  db2.run(`DELETE FROM ${ITEMS} WHERE payload_json LIKE '%async-answer:%'`);
+  db2.close();
+  expect(run(home, ["sessions"]).stdout.trimEnd().split("\n").at(-1)).toBe(
+    "1 session.",
+  );
+});
+
+/** A copy whose only Claude ID is a second thinking block still finds its thread via `:thinking:1`. */
+test("a copy with only a second thinking block still finds its thread in T3 Code", () => {
+  const a: Story = {
+    ...story([{ agent: "Looking at the heron", thinks: "Silent" }], {
+      id: A,
+      start: "2026-12-01T10:00:00.000Z",
+    }),
+    t3: { thread: "thread:a", title: "Mend the nest" },
+  };
+  const b = story([], { id: B, start: "2026-12-02T10:00:00.000Z" });
+  const c = story([], { id: C, start: "2026-12-03T10:00:00.000Z" });
+  // Copy of a copy so `forkedFrom` names B (not A), forcing `threads_with` to find thread:a via `:thinking:1`.
+  const logC = copyOf(copyOf(render(a), A, b), B, c);
+  const home = homeWith([logC, ...threadsOf([a], {})]);
+  const found = answersIn(
+    run(home, ["said", "Looking at the heron", "--json"]).stdout,
+  );
+  expect(found).toHaveLength(1);
+  expect(found[0]?.log).toContain(`${C}.jsonl`);
+});
+
+/** Two brackets on one line don't count as an audio attachment line. */
+test("two brackets on one line aren't stripped as an audio attachment", () => {
+  const a: Story = {
+    ...story([{ you: "[Audio from /a.wav] Count the nests [/b.wav]" }], {
+      id: A,
+      start: "2026-12-01T10:00:00.000Z",
+    }),
+    t3: { thread: "thread:a", title: "Mend the nest" },
+  };
+  const home = homeWith([render(a), ...threadsOf([a], {})]);
+  expect(
+    answersIn(run(home, ["said", "Count the nests", "--json"]).stdout),
+  ).toHaveLength(1);
+});
+
+describe("random copies match the simple reader for searches, filters, and show", () => {
+  test.each([1, 3, 6, 38, 43, 83])(
+    "random copies %i",
+    (seed) => {
+      const home = homeWith(randomCopies(seed));
+      const kept = new Map<string, Array<Session>>();
+      const sessionsOf = (q: Question) => {
+        const key = `${q.app ?? ""}\0${q.project ?? ""}`;
+        const cached = kept.get(key);
+        if (cached !== undefined) return cached;
+        const found = readAll(home, standsInFor(q));
+        kept.set(key, found);
+        return found;
+      };
+      for (const q of copyQuestions) {
+        const difference = compare(home, sessionsOf(q), q);
+        expect({ q, ...difference }).toEqual({
+          q,
+          matches: difference.matches,
+          missing: [],
+          extra: [],
+        });
+      }
+      const all = sessionsOf({});
+      for (const one of readAll(home, () => false)) {
+        if (one.id !== one.thread) continue;
+        const shown = compareShown(home, all, one);
+        expect({
+          id: one.id,
+          missing: shown.missing,
+          extra: shown.extra,
+          notes: shown.notes,
+        }).toEqual({
+          id: one.id,
+          missing: [],
+          extra: [],
+          notes: shown.expected,
+        });
+      }
+    },
+    60_000,
+  );
 });

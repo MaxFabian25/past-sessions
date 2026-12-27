@@ -403,7 +403,7 @@ describe("a thread of which some runs have a log", () => {
     expect(stdout).toContain("On it");
     expect(stdout).not.toContain("It holds");
     expect(stderr).toBe(
-      `past: that is what no log has. This thread also ran in 1 session that has one:\npast: ${apart(2)}\n`,
+      `past: that is the part from T3 Code's database. This thread also ran in 1 session that has a log:\npast: ${apart(2)}\n`,
     );
   });
 

@@ -1,0 +1,18 @@
+namespace past.logs
+
+fn copied_file(id: str, source: str, thread: str) -> File {
+    File { app: .Claude, id: id.clone(), parent: "", path: "/$id.jsonl", source: source.clone(), started: "2026-12-01T10:00:00.000Z", thread: thread.clone() }
+}
+
+test "a copy isn't paired with logs that go on from it" {
+    // B and E both copy lost session A; C goes on from B, and D goes on from C.
+    let found = Found {
+        files: [copied_file("b", "a", ""), copied_file("c", "b", "t1"), copied_file("d", "c", "t2"), copied_file("e", "a", "t3")],
+        roots: [], troubles: [], names: Map.new(), threads: Map.new(), database: past.sqlite.Database.new()
+    }
+    found.pair()
+    // B pairs only with E (not its child C or grandchild D), while E still pairs with B, C, and D (which could precede E across a gone copy).
+    assert found.files[0].twins.len() == 1 && found.files[0].twins[0].0 == 3
+    assert found.files[1].twins.is_empty() && found.files[2].twins.is_empty()
+    assert found.files[3].twins.len() == 3
+}

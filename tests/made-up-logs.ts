@@ -150,8 +150,13 @@ export interface InT3 {
   };
   /** Nobody went on with the thread since then, so nothing of this story is in it. */
   readonly idle?: boolean;
-  /** The next run of the same session begins with the step in this place. */
-  readonly next?: number;
+  /** The next run of the same session begins with the step in this place, or a run with each of these. */
+  readonly next?: number | ReadonlyArray<number>;
+  /**
+   * How many milliseconds after the line in the log T3 Code notes each message to the agent, or before it with a minus. The
+   * first again after the last. At the same time when it is absent.
+   */
+  readonly late?: ReadonlyArray<number>;
   /** T3 Code threw away its commands and changed files, as it does some days or weeks later. */
   readonly cleaned?: boolean;
   /** Its answers have an ID that no log has. T3 Code gives some of Claude Code's such a one. */

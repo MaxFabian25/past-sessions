@@ -545,9 +545,16 @@ const partOf = (story: Story, t3: InT3) =>
 /** The run of the session with this number in the thread. */
 const runOf = (t3: InT3, number: number) =>
   `run:${t3.thread}:ordinal:${String(t3.goesOn === true ? number - 1 : number)}`;
-/** The one after it in the same session. */
-const nextOf = (t3: InT3, number: number) =>
-  `run:${t3.thread}:ordinal:${String(number)}:next`;
+/** The one of the step in this place, when the session had several. */
+const runAt = (t3: InT3, number: number, step: number) => {
+  const before = nextsOf(t3).filter((next) => next <= step).length;
+  return before === 0
+    ? runOf(t3, number)
+    : `run:${t3.thread}:ordinal:${String(number)}:next${String(before)}`;
+};
+/** The steps with which the later runs of the session begin. */
+const nextsOf = ({ next = [] }: InT3): ReadonlyArray<number> =>
+  typeof next === "number" ? [next] : next;
 /** The one after it, for which the app never started. */
 const unsentOf = (t3: InT3, number: number) =>
   `run:${t3.thread}:ordinal:${String(number)}:unsent`;
@@ -794,8 +801,8 @@ function putAttempts(
     ...(isNamed ? { nativeThreadId: story.id } : {}),
     startedAt: story.start,
   });
-  if (t3.next !== undefined)
-    attempt(nextOf(t3, run), 1, {
+  for (const next of nextsOf(t3))
+    attempt(runAt(t3, run, next), 1, {
       nativeThreadId: story.id,
       startedAt: story.start,
     });
@@ -841,10 +848,7 @@ function putEntries(
   const natives = isClaude ? claudeIds(story) : [];
   const times = isClaude ? claudeTimes(story) : [];
   for (const [i, step] of story.steps.entries()) {
-    const of =
-      own !== null && t3.next !== undefined && i >= t3.next
-        ? nextOf(t3, run)
-        : own;
+    const of = own === null ? null : runAt(t3, run, i);
     const noise = NOISE[(i + story.id.length) % (NOISE.length * 2)];
     if (noise !== undefined) add(noise, of);
     const item = itemOf(step, driver, story.folder);
@@ -868,14 +872,20 @@ function putEntries(
       !(t3.cleaned === true && isTool.test(item.type))
     ) {
       const isStrange = t3.strange === true && "agent" in step;
+      const { late = [] } = t3;
+      const wait = item.type === "user_message" ? late[i % late.length] : 0;
+      // What the person sees of the thinking comes after the thinking itself.
+      const isThought = "agent" in step && step.thinks !== undefined;
       add(
         item,
         of,
         isStrange
           ? `${story.id.slice(0, 8)}-1111-4111-8111-${String(i).padStart(12, "0")}`
-          : natives[i],
+          : isThought && natives[i] !== undefined
+            ? `${natives[i] ?? ""}:thinking:1`
+            : natives[i],
         // It has the time that the log has.
-        isStrange ? times[i] : undefined,
+        isStrange ? times[i] : new Date(at + (wait ?? 0)).toISOString(),
       );
     }
     at += (story.pace ?? 20) * 1000;
@@ -891,7 +901,7 @@ function putEntries(
     const status = item.status ?? "completed";
     // The words of an answer are one of its parts.
     const nativeId = isClaude
-      ? native?.replace(/^msg_.*/, `$&:text:${String(number % 3)}`)
+      ? native?.replace(/^msg_[^:]*$/, `$&:text:${String(number % 3)}`)
       : `call_${String(number)}`;
     const derived = `turn-item:provider:${driver}:native-item:${encodeURIComponent(nativeId ?? "")}`;
     // The app says which entry it is, but not for a message to the agent.

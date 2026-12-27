@@ -6,8 +6,9 @@ namespace past.copies
 /// The first line with a message in a log. A copy has it from the session that it starts with.
 pub struct Start {
     pub time: str
-    /// The session that the line was copied from, or empty.
+    /// The session that the line was copied from, or empty, and its folder.
     pub origin: str
+    pub folder: str
 }
 
 /// What some lines of a log have.
@@ -15,7 +16,7 @@ pub struct Held {
     /// The app's IDs of the tools that they start and end, of the answers, and of the lines in the session just before. Also
     /// what stands for each answer of the person to a question.
     pub ids: Set<str>
-    /// The lines without such an ID, by their time and content.
+    /// The lines with words that have no such ID, by their time and content.
     pub lines: Set<str>
     /// The times of the messages, by who wrote them and their words. In T3 Code's database those to the agent have no ID of
     /// the app, and neither has one that it took over from elsewhere.
@@ -68,7 +69,8 @@ pub fn start(path: str) -> Option<Start> needs { std.sys.Fs } {
 }
 
 fn start_in(line: [u8]) -> Start fails { std.json.Bad } {
-    Start { time: past.json.text_in(std.json.Cursor.new(line), "timestamp")?, origin: past.claude.copied_from(line)? }
+    let top = std.json.Cursor.new(line)
+    Start { time: past.json.text_in(top, "timestamp")?, origin: past.claude.copied_from(line)?, folder: past.json.text_in(top, "cwd")? }
 }
 
 /// Which lines of a log to look at.
@@ -133,6 +135,7 @@ fn Held.add_line(
     let pointers = std.mem.replace(mut log.pointers, [])
     for p in pointers { held.tell(false, p.text, p.time) }
     let found = std.mem.replace(mut log.found, [])
+    if !found.is_empty() && !log.thought.id.is_empty() { held.ids.insert(past.claude.thinking_in(log.thought.id)) }
     for e in found {
         if e.what is .Said { role, text } { held.tell(role is .Agent, text, e.time) }
     }
@@ -141,8 +144,8 @@ fn Held.add_line(
 /// Whether all that `line` has is held.
 pub fn Held.has(held: Held, line: [u8]) -> bool fails { std.json.Bad } {
     let named = past.claude.named(line)?
-    if named.ids.is_empty() { return !named.rest.is_empty() && held.lines.contains(named.rest) }
-    named.ids.all { id => held.ids.contains(id) }
+    if named.ids.is_empty() && named.rest.is_empty() { return false }
+    named.ids.all({ id => held.ids.contains(id) }) && (named.rest.is_empty() || held.lines.contains(named.rest))
 }
 
 /// The largest number of logs that are read at the same time.

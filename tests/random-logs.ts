@@ -709,6 +709,170 @@ export function randomLogs(seed: number): Array<LogFile> {
   ];
 }
 
+/** What is said again and again in the sessions of `randomCopies`. */
+const AGAIN = ["Go on", "Count the herons", "Deploy the pool"];
+
+/** What the tests ask of them, each of all apps and of some. */
+export const copyQuestions: ReadonlyArray<Question> = [
+  { said: ["go on"] },
+  { said: ["o"] },
+  { ran: [] },
+  { touched: "/home/ada/" },
+  { said: ["e"], project: "website" },
+  { said: ["e"], project: "payments" },
+].flatMap((q) => [
+  q,
+  ...["t3", "claude", "cursor"].map((app) => ({ ...q, app })),
+]);
+
+/**
+ * Sessions of Claude Code in a few threads of T3 Code, with many copies of them. Most of their logs are gone. The same words
+ * come in several runs, and T3 Code notes them before or after the log does. The copies have different lengths, and run in the
+ * thread of the session, in a forked one, or in none.
+ */
+export function randomCopies(seed: number): Array<LogFile> {
+  const random = randomFrom(seed);
+  const pick = picker(random);
+  const out: Array<LogFile> = [];
+  const threads: Array<Story> = [];
+  let count = 0;
+  let day = 0;
+  /** Some runs, with the places of the steps where the later ones begin. */
+  const runs = (most: number, folder: string) => {
+    const starts: Array<number> = [];
+    const all: Array<Step> = [];
+    for (let i = Math.floor(random() * (most + 1)); i > 0; i--) {
+      count += 1;
+      if (all.length > 0) starts.push(all.length);
+      const own = `${String(count)} of the heron`;
+      all.push(
+        random() < 0.7
+          ? { you: pick(AGAIN, "Go on") }
+          : random() < 0.5
+            ? { you: `Ask ${own}` }
+            : { hears: pick(AGAIN, "Go on"), sender: "someone", bare: true },
+      );
+      // Some runs end before the app has said anything.
+      if (random() < 0.5)
+        all.push({ run: `make nest${String(count)}`, prints: "", exit: 0 });
+      if (random() < 0.3)
+        all.push({ writes: `${folder}/nest${String(count)}.ts` });
+      if (random() < 0.2)
+        all.push({
+          asks: `Which ${own}?`,
+          options: [["Grey"], ["White"]],
+          ...(random() < 0.7 ? { answer: "Grey", live: random() < 0.5 } : {}),
+        });
+      if (random() < 0.6)
+        all.push({
+          agent: random() < 0.3 ? "Go on" : `Answer ${own}`,
+          ...(random() < 0.2 ? { thinks: "Hm" } : {}),
+        });
+    }
+    return { steps: all, next: starts };
+  };
+  const tell = (folder: string, most: number) => {
+    day += 1;
+    const { steps, next } = runs(most, folder);
+    const story: Story = {
+      app: "claude",
+      id: `${hex(random, 8)}-aaaa-4aaa-8aaa-${hex(random, 12)}`,
+      folder,
+      start: new Date(Date.UTC(2026, 10, 1 + day, 10)).toISOString(),
+      pace: pick([5, 20, 90], 20),
+      steps,
+    };
+    const late = Array.from(
+      { length: 7 },
+      // No two are the same, so that the nearest one is never a matter of chance.
+      (_, i) => pick([-45_000, -900, 0, 900, 2000, 30_000], 0) + i,
+    );
+    return { story, more: { next, late: random() < 0.2 ? [0] : late } };
+  };
+  for (let t = 1 + Math.floor(random() * 3); t > 0; t--) {
+    const folder = pick(FOLDERS, "/");
+    const thread = hex(random, 20);
+    const isImported = random() < 0.15;
+    for (let s = 1 + Math.floor(random() * 3); s > 0; s--) {
+      const { story, more } = tell(folder, 4);
+      const first: Story = isImported
+        ? {
+            ...story,
+            t3: {
+              thread: `import:claudeAgent:${story.id}`,
+              imported: {
+                by: "agent-session-import:v2",
+                ...messagesOf(story),
+              },
+              idle: true,
+            },
+          }
+        : {
+            ...story,
+            t3: {
+              thread,
+              ...more,
+              cleaned: random() < 0.2,
+              strange: random() < 0.2,
+            },
+          };
+      const { t3: _, ...terminal } = first;
+      const all = [
+        { story: first, log: render(isImported ? terminal : first) },
+      ];
+      threads.push(isImported ? { ...first, steps: [] } : first);
+      if (random() < 0.3) out.push(...all.map(({ log }) => log));
+      for (let c = Math.floor(random() * 4); c > 0; c--) {
+        const from = pick(all, { story: first, log: render(first) });
+        const its = from.story.t3?.thread;
+        const place = random() < 0.2 ? pick(FOLDERS, "/") : folder;
+        const { story: plain, more: about } = tell(place, 2);
+        const where = random();
+        const own: Story =
+          where < 0.45 || its === undefined
+            ? {
+                ...plain,
+                // T3 Code shortens a copy, and a leftover one has no thread.
+                steps:
+                  random() < 0.5
+                    ? plain.steps
+                    : [
+                        {
+                          raw: JSON.stringify({
+                            type: "custom-title",
+                            customTitle: "T3 Code (background compaction)",
+                          }),
+                        },
+                        { sent: "/compact", unnoted: true },
+                      ],
+              }
+            : {
+                ...plain,
+                t3:
+                  where < 0.7
+                    ? { thread: its, ...about }
+                    : {
+                        thread: hex(random, 20),
+                        parent: its,
+                        relation: "fork",
+                        ...about,
+                      },
+              };
+        const ids = new TextDecoder()
+          .decode(from.log.bytes)
+          .match(/"uuid":"[^"]+"/g);
+        const until =
+          random() < 0.6 && ids !== null ? pick(ids, "none") : undefined;
+        const log = copyOf(from.log, from.story.id, own, until);
+        all.push({ story: own, log });
+        if (own.t3 !== undefined) threads.push(own);
+        if (random() < 0.7) out.push(log);
+      }
+    }
+  }
+  return [...out, ...threadsOf(threads, {})];
+}
+
 /**
  * The logs of sessions that go on from `first` as new ones, from each other, or both. Each is a copy of all lines or of those
  * up to some place, with new ones below. Some ran in threads of T3 Code, and these come to `threads`. Some logs are gone.

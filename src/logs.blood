@@ -14,7 +14,7 @@ pub struct File {
     pub archived: bool = false
     /// T3 Code ran this session.
     pub in_t3: bool = false
-    /// Antigravity and OpenCode: the folder that the session started in, or empty when nothing names it.
+    /// All but Codex: the folder that the session started in, or empty when nothing names it.
     pub folder: str = ""
     /// OpenCode: the title, the session that this one goes on from with copies of its messages, and the time from which on
     /// the messages of version 1 count, in milliseconds since 1970.
@@ -51,6 +51,10 @@ pub struct File {
     pub taken: Set<i64> = Set.new()
     /// T3 Code: the numbers of those whose questions a copy has without the answers, so only the answers count.
     pub asked: Set<i64> = Set.new()
+    /// T3 Code: the logs that have a copy of any of these, by their places in the list, and whether those have all that the
+    /// thread is in the list for. A search and the list of sessions leave it out then, and it can still be opened.
+    pub copies: Vec<u64> = []
+    pub is_copied: bool = false
     /// OpenCode: someone deleted the session in version 2, and version 1 went on with it.
     pub deleted: bool = false
     /// When it last changed, in nanoseconds since 1970.
@@ -77,8 +81,6 @@ pub struct Found {
     pub address: str = ""
     /// T3 Code: the thread of each session that an app ran for it, by the ID that the app gave the session.
     pub threads: Map<str, str>
-    /// T3 Code: the threads that aren't in `files`, because copies have all of them, each with the place of the first copy.
-    pub copied: Map<str, u64> = Map.new()
     /// The database that was read last, as it was then. A search can start from that.
     pub database: past.sqlite.Database
 }
@@ -110,8 +112,8 @@ fn names_in(path: str, mut troubles: Vec<Trouble>) -> Vec<str> needs { std.sys.F
     out
 }
 
-/// Every log of all apps, in no particular order.
-pub fn all() -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+/// Every log of all apps, in no particular order. `app` and `project` say which of them count for the question.
+pub fn all(app: str, project: str) -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let claude = home_of("CLAUDE_CONFIG_DIR", ".claude")
     let codex = home_of("CODEX_HOME", ".codex")
     let t3 = home_of("T3CODE_HOME", ".t3")
@@ -122,13 +124,13 @@ pub fn all() -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.
     let opencode = std.path.join(home_of("XDG_DATA_HOME", ".local/share"), "opencode")
     let found = Found { files: [], troubles: [], roots: [claude.clone(), codex.clone(), gemini.clone(), opencode.clone(), t3.clone()], names: Map.new(), threads: Map.new(), database: past.sqlite.Database.new() }
     let projects = std.path.join(claude, "projects")
-    for project in names_in(projects, mut found.troubles) {
-        let folder = std.path.join(projects, project)
+    for place in names_in(projects, mut found.troubles) {
+        let folder = std.path.join(projects, place)
         for name in names_in(folder, mut found.troubles) {
             if name.ends_with(".jsonl") {
                 let path = std.path.join(folder, name)
-                let first = past.copies.start(path) ?? past.copies.Start { time: "", origin: "" }
-                add(File { app: .Claude, id: name[0..name.len() - 6].clone(), parent: "", path, source: first.origin, started: first.time }, mut found)
+                let first = past.copies.start(path) ?? past.copies.Start { time: "", origin: "", folder: "" }
+                add(File { app: .Claude, id: name[0..name.len() - 6].clone(), parent: "", path, source: first.origin, started: first.time, folder: first.folder }, mut found)
             } else if name.len() == 36 {
                 subagents(std.path.join(std.path.join(folder, name), "subagents"), name, 3, mut found)
             }
@@ -157,7 +159,7 @@ pub fn all() -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.
         }
     }
     found.files.append_move(without_copies(move sessions))
-    threads(std.path.join(t3, "userdata"), mut db, mut found)
+    threads(std.path.join(t3, "userdata"), app, project, mut db, mut found)
     found.database = move db
     found.pair()
     found
@@ -167,9 +169,12 @@ pub fn all() -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.
 pub fn File.is_last_of(file: File, known: Set<str>) -> bool { !file.source.is_empty() && !known.contains(file.source) }
 
 /// Finds the logs that start with the same message as a copy whose own source is gone. A session that both come from can still
-/// have its log, and otherwise the first copy counts, one that ran in a thread of T3 Code before the others.
+/// have its log, and otherwise the first copy counts, one that ran in a thread of T3 Code before the others. A log that goes on
+/// from this copy has nothing that counts here.
 fn Found.pair(mut found: Found) {
     let known = known(found.files)
+    let sources: Map<str, str> = Map.new()
+    for file in found.files { if !file.source.is_empty() { sources.insert(file.id.clone(), file.source.clone()) } }
     let same: Map<str, Vec<u64>> = Map.new()
     for k in 0..found.files.len() {
         let started = found.files[k].started.clone()
@@ -181,12 +186,22 @@ fn Found.pair(mut found: Found) {
     for k in 0..found.files.len() {
         if !found.files[k].is_last_of(known) { continue }
         for other in same.lookup(found.files[k].started) ?? [] {
-            if other == k { continue }
+            if other == k || goes_on(found.files[other], found.files[k].id, sources) { continue }
             let is_apart = found.files[k].thread.is_empty()
             let is_first = if found.files[other].thread.is_empty() == is_apart { other < k } else { is_apart }
             found.files[k].twins.push((other, if is_first { .Counted } else { .Own }))
         }
     }
+}
+
+/// Whether `file` goes on from the session `id`, or from one that does. `sources` has what each log is a copy of.
+fn goes_on(file: File, id: str, sources: Map<str, str>) -> bool {
+    let next = file.source.clone()
+    for _ in 0..sources.len() {
+        if next == id { return true }
+        next = sources.lookup(next) ?? return false
+    }
+    false
 }
 
 /// Titles that T3 Code gives a thread until it has one.
@@ -206,7 +221,7 @@ fn File.belong(mut file: File, t: past.threads.Thread) {
 
 /// Adds the threads of T3 Code whose folder is `home`. T3 Code runs other apps, and most of them keep logs of their own.
 /// So a log gets the ID and the title of its thread, and a thread stands for itself only as far as no log has it.
-fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+fn threads(home: str, app: str, project: str, mut db: past.sqlite.Database, mut found: Found) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let path = std.path.join(home, "statev2.sqlite")
     if !is_there(path) { return }
     found.address = address(home)
@@ -309,8 +324,8 @@ fn threads(home: str, mut db: past.sqlite.Database, mut found: Found) needs { st
         }
     }
     found.threads = threads
-    found.leave_out(path, all, place, mut own, mut db)
-    for file in move own { if !found.copied.contains(file.id) { found.files.push(file) } }
+    found.leave_out(path, app, project, all, place, mut own, mut db)
+    for file in move own { found.files.push(file) }
 }
 
 /// The threads that have what the copy `file` has: that of its source, its own, and `others`, each with those that it was forked
@@ -331,10 +346,10 @@ fn File.kin_in(file: File, all: Vec<past.threads.Thread>, place: Map<str, u64>, 
     out
 }
 
-/// Notes in each of `own`, which are threads of T3 Code, what a copy has whose source has no log any more. A thread of which
-/// nothing is left goes to `found.copied`. `all` has every thread, and `place` where each is there.
+/// Notes in each of `own`, which are threads of T3 Code, what a copy has whose source has no log any more. A copy that doesn't
+/// count for the question stands for nothing. `all` has every thread, and `place` where each is there.
 fn Found.leave_out(
-    mut found: Found, path: str, all: Vec<past.threads.Thread>, place: Map<str, u64>, mut own: Vec<File>, mut db: past.sqlite.Database,
+    mut found: Found, path: str, app: str, project: str, all: Vec<past.threads.Thread>, place: Map<str, u64>, mut own: Vec<File>, mut db: past.sqlite.Database,
 ) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let known = known(found.files)
     let at: Map<str, u64> = Map.new()
@@ -344,7 +359,7 @@ fn Found.leave_out(
     for k in 0..found.files.len() {
         if found.files[k].source.is_empty() { continue }
         found.files[k].kin = found.files[k].kin_in(all, place, found.threads, [])
-        if !found.files[k].is_last_of(known) { continue }
+        if !found.files[k].is_last_of(known) || !found.files[k].is_of(app) || !past.query.is_in(found.files[k].folder, project) { continue }
         copies.push(k)
         paths.push(found.files[k].path.clone())
     }
@@ -356,7 +371,7 @@ fn Found.leave_out(
     for h in 0..copies.len() {
         let k = copies[h]
         let others = try { past.threads.threads_with(path, held[h].sample(), mut db)? } catch { problem => {
-            found.troubles.push(Trouble { path: path.clone(), why: problem.message() })
+            found.note_once(path, problem)
             []
         } }
         let kin = found.files[k].kin_in(all, place, found.threads, others)
@@ -382,7 +397,7 @@ fn Found.leave_out(
     let files: Vec<File> = []
     for n in names { files.push(own[n].clone()) }
     let (all_taken, damaged) = try { past.threads.taken(path, files, by, held, mut db)? } catch { problem => {
-        found.troubles.push(Trouble { path: path.clone(), why: problem.message() })
+        found.note_once(path, problem)
         return
     } }
     let worse: Vec<str> = []
@@ -391,8 +406,15 @@ fn Found.leave_out(
     for j in 0..names.len() {
         own[names[j]].taken = all_taken[j].numbers.clone()
         own[names[j]].asked = all_taken[j].asked.clone()
-        if all_taken[j].is_all { found.copied.insert(files[j].id.clone(), copies[all_taken[j].first]) }
+        own[names[j]].is_copied = all_taken[j].is_all
+        for h in 0..copies.len() { if all_taken[j].copies.contains(h) { own[names[j]].copies.push(copies[h]) } }
     }
+}
+
+/// Notes that the database at `path` can't be read, once for all the questions to it.
+fn Found.note_once(mut found: Found, path: str, problem: past.reader.Problem) {
+    let one = Trouble { path: path.clone(), why: problem.message() }
+    if !found.troubles.any({ t => t.told() == one.told() }) { found.troubles.push(one) }
 }
 
 /// How many of them are named when a database is damaged for many threads.

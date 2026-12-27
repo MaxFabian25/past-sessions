@@ -700,7 +700,7 @@ test "T3 Code: what it puts below a message, and other words above it" {
     assert passed("See [Attached image \"a.png\" is saved at: /a.png]") == "Person: See [Attached image \"a.png\" is saved at: /a.png]"
     assert passed("Hello\n[Audio from /a.wav]") == "Person: Hello"
     assert passed("Hello\n[Audio from C:\\a\\B.M4A]") == "Person: Hello"
-    for own in ["[Audio from the lagoon] Count the nests [twice]", "[Audio from the lagoon]", "Hello\n[Audio from the lagoon]", "[Audio from a.wav]", "[Audio from /a.mp3]"] {
+    for own in ["[Audio from the lagoon] Count the nests [twice]", "[Audio from /a.wav] Count the nests [/b.wav]", "[Audio from the lagoon]", "Hello\n[Audio from the lagoon]", "[Audio from a.wav]", "[Audio from /a.mp3]"] {
         assert passed(own) == "Person: $own"
     }
     assert passed("See [Audio from /a.wav]") == "Person: See [Audio from /a.wav]"
@@ -876,6 +876,16 @@ test "Claude Code: what a line has in common with a copy of it" {
     assert past.claude.named(said.replace("\"t\"", "\"t2\""))?.rest != a.rest && past.claude.named(said.replace("<", ">"))?.rest != a.rest
     let typed = "{\"type\":\"attachment\",\"timestamp\":\"t\",\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"a < b\"}}"
     assert past.claude.named(typed)?.rest == a.rest && past.claude.named(typed.replace("prompt", "other"))?.rest.is_empty()
+    // Thinking doesn't take the answer's ID, and two thinking lines with different words stay apart.
+    let think0 = line.replace("KIND", "assistant").replace("ALL", "{\"type\":\"thinking\",\"thinking\":\"First\"}")
+    let think1 = line.replace("KIND", "assistant").replace("ALL", "{\"type\":\"thinking\",\"thinking\":\"Second\"}")
+    let n0 = past.claude.named(think0)?
+    let n1 = past.claude.named(think1)?
+    assert n0.ids.is_empty() && n1.ids.is_empty() && !n0.rest.is_empty() && !n1.rest.is_empty() && n0.rest != n1.rest
+    // What the person typed beside a tool's result keeps both the tool's ID and its words.
+    let beside = "{\"type\":\"user\",\"timestamp\":\"t\",\"uuid\":\"u\",\"message\":{\"content\":[${result.replace("CONTENT", "\"\"")},$text]}}"
+    let nb = past.claude.named(beside)?
+    assert nb.ids == ["toolu_1"] && !nb.rest.is_empty()
 }
 
 test "T3 Code: what stands above the message of the person" {

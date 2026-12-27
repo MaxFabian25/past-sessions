@@ -100,6 +100,67 @@ export function foundIn(stdout: string) {
 export const keysOf = (stdout: string): Array<string> =>
   foundIn(stdout).map(({ key }) => key);
 
+/**
+ * Opens `thread` with `past show`, and says where that differs from what the simple reader has. `all` has every session as a
+ * search sees it, and `whole` what T3 Code has of the thread as if there were no copies.
+ */
+export function compareShown(
+  home: string,
+  all: ReadonlyArray<Session>,
+  { app, thread, id, messages, commands, touches }: Session,
+): Comparison & { readonly notes: string; readonly expected: string } {
+  const { stdout, stderr } = run(home, ["show", "--json", "--", id], {
+    TZ: "UTC",
+  });
+  const from = { app, thread, session: id };
+  const expected = [
+    ...messages,
+    ...commands.map(({ line, time, command, result, exit }) => ({
+      line,
+      time,
+      command,
+      result,
+      exit,
+    })),
+    ...touches,
+  ].map((one) => keyOf({ ...from, ...one }));
+  const others = all.filter(
+    (session) => session.thread === thread && session.id !== id,
+  );
+  const copies = (all.find((session) => session.id === id)?.copies ?? [])
+    .filter((copy) => !others.some((other) => other.id === copy))
+    .toSorted();
+  const notes = [
+    ...(others.length === 0
+      ? []
+      : [
+          `that is the part from T3 Code's database. This thread also ran in ${others.length === 1 ? "1 session that has" : `${String(others.length)} sessions that have`} a log:`,
+          ...others.map((other) => other.id),
+        ]),
+    ...(copies.length === 0
+      ? []
+      : [
+          `${copies.length === 1 ? "1 copy of its sessions has" : `${String(copies.length)} copies of its sessions have`} a part of this thread, too, maybe with more than T3 Code has: ${copies.join(", ")}`,
+        ]),
+  ];
+  // The order of the logs is that of their folders.
+  const sorted = (text: string) =>
+    text
+      .split("\n")
+      .map((line) =>
+        line.replace(/(?<=: )[^ ]+(, [^ ]+)*$/, (ids) =>
+          ids.split(", ").toSorted().join(", "),
+        ),
+      )
+      .toSorted()
+      .join("\n");
+  return {
+    ...differencesOf(expected, keysOf(stdout)),
+    notes: sorted(stderr),
+    expected: sorted(notes.map((note) => `past: ${note}\n`).join("")),
+  };
+}
+
 /** A text that counts as long. */
 const LONG = "x".repeat(8001);
 
@@ -120,9 +181,16 @@ export function compare(
     PWD: q.here ?? "/",
     ...env,
   });
-  const left = answer(sessions, q).map(keyOf);
+  return differencesOf(answer(sessions, q).map(keyOf), keysOf(stdout));
+}
+
+function differencesOf(
+  expected: ReadonlyArray<string>,
+  found: ReadonlyArray<string>,
+): Comparison {
+  const left = [...expected];
   const matches = left.length;
-  const extra = keysOf(stdout).filter((key) => {
+  const extra = found.filter((key) => {
     const at = left.indexOf(key);
     if (at >= 0) left.splice(at, 1);
     return at < 0;

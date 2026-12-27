@@ -410,7 +410,8 @@ fn made_for_in(mut d: past.sqlite.Database, files: past.sqlite.Files, agents: Ve
 const FROM_ANY: str = "turn-item:provider:"
 const FROM_CLAUDE: str = "turn-item:provider:claudeAgent:native-item:"
 
-/// How many texts of an answer are looked for. Thinking can come before the first one.
+/// How many texts of an answer are looked for. Thinking can come before the first one. What the person sees of that comes
+/// second.
 const TEXTS: u64 = 4
 
 /// The threads that have one of `ids`, which are those of Claude Code's tools and answers.
@@ -427,7 +428,8 @@ fn threads_with_in(mut d: past.sqlite.Database, files: past.sqlite.Files, ids: V
     let (root, _) = past.database.index(d, name, ["turn_item_id"], "")?
     for id in ids {
         let items: Vec<str> = []
-        if id.starts_with(past.claude.ANSWER) { for n in 0..TEXTS { items.push("$FROM_CLAUDE$id%3Atext%3A$n") } } else { items.push("$FROM_CLAUDE$id") }
+        if id.contains(":") { items.push("$FROM_CLAUDE${id.replace(":", "%3A")}%3A1") }
+        else if id.starts_with(past.claude.ANSWER) { for n in 0..TEXTS { items.push("$FROM_CLAUDE$id%3Atext%3A$n") } } else { items.push("$FROM_CLAUDE$id") }
         for item in items {
             for e in d.entries(files, root, [item.clone()])? { if d.named(files, t.root, e.row, AFTER_THREAD)? && !out.contains(d.word(at[0])) { out.push(d.word(at[0])) } }
         }
@@ -443,13 +445,8 @@ pub struct Taken {
     pub asked: Set<i64>
     /// Nothing else of what the thread has counts.
     pub is_all: bool = false
-    /// The first copy that has one of them.
-    pub first: u64 = std.u64.MAX
-}
-
-fn Taken.add(mut taken: Taken, number: i64, h: u64) {
-    taken.numbers.insert(number)
-    taken.first = std.num.min(taken.first, h)
+    /// The copies that have any of them.
+    pub copies: Set<u64>
 }
 
 /// A message that has no ID of the app.
@@ -481,8 +478,9 @@ const APART: i64 = 1_000_000_000
 /// be read there is searched as if there were no copy, and the search says so.
 ///
 /// An entry with an ID of the app is in the copies that have this ID. Any other is a message, and a copy has it when one of its
-/// own messages with the same words belongs to it. Of several with these words, that is the last one before the line, and never
-/// one whose run went on without the copy. A message that was taken over has to have the same time, too.
+/// own messages with the same words belongs to it. Of several with these words, that is the last one before the line, or else
+/// the first one after it, and never one whose run went on without the copy. A message that was taken over has to have the same
+/// time, too.
 pub fn taken(
     path: str, files: Vec<past.logs.File>, by: Vec<Vec<u64>>, held: Vec<past.copies.Held>, mut db: past.sqlite.Database,
 ) -> (Vec<Taken>, Vec<str>) needs { std.sys.Fs, std.sys.Clock } fails { past.reader.Problem } {
@@ -536,7 +534,7 @@ struct Sorted {
     moment: u64
 }
 
-fn Sorted.new() -> Sorted { Sorted { taken: Taken { numbers: Set.new(), asked: Set.new() }, left: [], loose: [], moment: 0 } }
+fn Sorted.new() -> Sorted { Sorted { taken: Taken { numbers: Set.new(), asked: Set.new(), copies: Set.new() }, left: [], loose: [], moment: 0 } }
 
 /// An entry of a thread that can count, as far as the indexes of the table tell.
 struct Known {
@@ -591,12 +589,18 @@ fn known(e: past.sqlite.Entry, kind: str, run: str, item: str) -> Known {
 /// Whether T3 Code's own ID of an entry says that an app other than Claude Code wrote it.
 fn is_foreign(item: str) -> bool { item.starts_with(FROM_ANY) && !item.starts_with(FROM_CLAUDE) }
 
-/// Claude Code's ID in T3 Code's own ID of an entry, when it is the ID of a tool or an answer. An answer can have several
-/// texts, each with a number behind the ID.
+/// Claude Code's ID in T3 Code's own ID of an entry, when it is the ID of a tool or an answer.
 fn claude_id(item: str) -> str {
     if !item.starts_with(FROM_CLAUDE) { return "" }
-    let id = item[FROM_CLAUDE.len()..item.find("%") ?? item.len()]
-    if past.claude.is_id(id) { id.clone() } else { "" }
+    let own = item[FROM_CLAUDE.len()..].clone()
+    let id = without_part(own.replace("%3A", ":"))
+    if past.claude.is_id(id) { id } else { "" }
+}
+
+/// An answer can have several texts, each with a number behind the ID, and thinking that the person sees, too.
+fn without_part(id: str) -> str {
+    let end = id.find(":") ?? return id.clone()
+    if id[end..].starts_with(":thinking:") { past.claude.thinking_in(id[0..end]) } else { id[0..end].clone() }
 }
 
 /// Sorts the entries of the thread that `file` stands for. A long thread can have tens of thousands that other apps wrote. The
@@ -640,19 +644,20 @@ fn sorted(
         }
         order.push((run, id.clone()))
         let (row, number, by_agent, is_exact) = (one.row, one.number, one.kind != MESSAGE, one.run.is_empty())
-        let has: Option<u64> = if id.is_empty() { .None } else { by.find_index { h => held[h].ids.contains(id) } }
-        if one.kind == ASKED && has is .Some(_) {
+        let has = !id.is_empty() && by.any { h => held[h].ids.contains(id) }
+        if has { for h in by { if held[h].ids.contains(id) { out.taken.copies.insert(h) } } }
+        if has && one.kind == ASKED {
             // A copy without the answer has only the question, so the answer still counts.
             let answer = past.claude.answer_to(id)
-            let whole = by.find_index { h => held[h].ids.contains(answer) }
-            if whole is .None && d.named(own, t.root, row, "")? && is_answered(d.text(at[1])) {
+            let is_whole = by.any { h => held[h].ids.contains(answer) }
+            if !is_whole && d.named(own, t.root, row, "")? && is_answered(d.text(at[1])) {
                 out.taken.asked.insert(number)
-                has = .None
+                has = false
             }
         }
         // T3 Code gives some answers an ID that no log has. They go by their words, too, but not what another app has an ID for.
-        let goes_by_words = has is .None && !is_others && one.id.is_empty() && !past.claude.is_id(id) && (!by_agent || one.kind == "assistant_message")
-        if has is .Some(n) { out.taken.add(number, by[n]) } else { out.left.push(one) }
+        let goes_by_words = !has && !is_others && one.id.is_empty() && !past.claude.is_id(id) && (!by_agent || one.kind == "assistant_message")
+        if has { out.taken.numbers.insert(number) } else { out.left.push(one) }
         if !goes_by_words { continue }
         if d.cut && !d.named(own, t.root, row, "")? { continue }
         let sent = (try past.t3.sent(d.text(at[1]))).ok() ?? continue
@@ -683,14 +688,13 @@ fn sorted(
 /// What T3 Code calls Claude Code.
 const CLAUDE: str = "claudeAgent"
 
-/// The app's ID of an entry, of which `payload` is the start, and which app that is. Both can be empty. An answer can have
-/// several texts, each with a number.
+/// The app's ID of an entry, of which `payload` is the start, and which app that is. Both can be empty.
 fn native(payload: [u8]) -> (str, str) fails { std.json.Bad } {
     let rest = std.json.Cursor.new(payload)
     while rest.next_field()? is .Some(f) {
         if !f.key_eq("nativeItemRef") { continue }
         let id = past.json.text_in(f.value, "nativeId")?
-        return (id[0..id.find(":") ?? id.len()].clone(), past.json.text_in(f.value, "driver")?)
+        return (without_part(id), past.json.text_in(f.value, "driver")?)
     }
     ("", "")
 }
@@ -711,7 +715,7 @@ fn belong(mut all: Vec<Loose>, key: str, h: u64, by: Vec<Vec<u64>>, held: past.c
             if all[k].used || (apart > 0 && !(is_soon(time, all[k].time, apart) && is_soon(all[k].time, time, apart))) { continue }
             let is_better = match best {
                 .None => all[k].time <= time || is_soon(time, all[k].time, LATE),
-                .Some(b) => all[k].time <= time && (all[b].time > time || all[k].time > all[b].time),
+                .Some(b) => if all[k].time <= time { all[b].time > time || all[k].time > all[b].time } else { all[b].time > time && all[k].time < all[b].time },
             }
             if is_better { best = .Some(k) }
         }
@@ -722,7 +726,8 @@ fn belong(mut all: Vec<Loose>, key: str, h: u64, by: Vec<Vec<u64>>, held: past.c
             // Two threads can have taken the same session over.
             if k == b || (all[k].time == at && all[k].file != from && !all[k].used) {
                 all[k].used = true
-                out[all[k].file].add(all[k].number, h)
+                out[all[k].file].numbers.insert(all[k].number)
+                out[all[k].file].copies.insert(h)
             }
         }
     }
