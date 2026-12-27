@@ -371,3 +371,19 @@ None of the 11,412 database messages, 25,581 commands, or 27,097 files left out 
 | Every combination of logs and copies    | 165 tests                                      | all pass; 75 of the first 136 failed with a rule for whole sessions |
 | Both readers, random logs and databases | 606 sets, 131,088 questions, 1,103,789 matches | no difference                                                       |
 | Planted mistakes in the rule            | 36 chosen                                      | 36 noticed, several after a test was added or tightened             |
+
+### After the fifth review
+
+**Three faults in the copy rule showed up on review.** `belong` picked the latest database entry after a copy's time instead of the earliest, `past show` with a thread ID opened one copy as if it were complete, and `--app t3` suppressed a thread's database entries in favour of a copy without a T3 Code thread (such as a leftover background-compaction copy or a terminal fork). The previous 606 random sets missed them because made-up database rows always matched the log's timestamp, the random loop never called `past show`, and `tests/oracle.ts` suppressed database entries without checking `--app` or `--project`.
+
+Before changing `past show`, a read-only count over the 10 lost-source copies on the PC (covering 10 T3 Code threads) checked what T3 Code's database lacked: 7 of the 10 copies held messages absent from or differently formatted in the database (30 agent messages, 52 user messages of which 6 were absent and 46 differed in form, and 1 prompt, plus 93 commands and 855 file changes). `past show` with a thread ID now always reads T3 Code's database whole and names any copies outside the thread on one line, without claiming any is complete.
+
+Skipping direct and descendant child copies in `Found.pair` reduced bytes read on the PC's Claude Code logs for `past said the --limit 1` from 5,622,539,724 bytes (5,362 MiB) to 4,159,487,214 bytes (3,967 MiB), saving 1,463,052,510 bytes (26.0%) with the same 26,359 matches across 448 of 452 sessions.
+
+On the PC's live logs, `tests/real-speakers.ts` found 304 copied-from-lost user messages once, 0 twice, and 7 past the 1,000-result cap (across 722 sessions with a log, 680 in T3 Code). Eight counts-only summary searches (`said`, `ran`, `touched`, and `sessions`, with and without `--app t3`) exited 0 with 0 notes on both `ed325b8` and the repaired build.
+
+| Check since that review                 | Size                                                                               | Result                                                                                                          |
+| --------------------------------------- | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Extended random copies (`randomCopies`) | 420 sets (seeds 1–120, 1001–1150, 2001–2150), 1,050 `show` threads, 59,011 matches | no difference on the repaired build; `ed325b8` failed all three faults in seeds 1–93 (3, 90, and 74 mismatches) |
+| Full test suite                         | 125 Blood unit tests, 590 TypeScript tests (185 in `copies.test.ts`)               | all pass; all 15 new regression tests fail on `ed325b8`                                                         |
+| Planted mistakes in the copy rule       | 48 chosen (35 updated, 13 new covering all 3 faults, `--project`, and 6 advice)    | 48 noticed, the 48th after adding a tool/answer-only multi-copy test                                            |

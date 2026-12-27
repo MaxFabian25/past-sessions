@@ -75,10 +75,10 @@ Someone can go on with a session of Claude Code as a new one (`claude --resume �
 **One rule decides where each message, command and changed file comes from.** It is the first of these three that has it:
 
 1. The log of the session that it was written in.
-2. The first log with a copy of it. The logs that belong to a thread come first, and then `past` goes by the names of the folders and the files.
+2. The first log with a copy of it. The logs that belong to a thread come first, and then `past` goes by the names of the folders and the files. A copy only stands in for T3 Code's database when it counts for the search: with `--app t3`, only copies that ran in T3 Code do, and with `--project`, only copies in that project do.
 3. T3 Code's database.
 
-`past` asks this for each message, command and file, and never for a whole session, because a copy can end earlier than the session did. The table has every combination, for a session A with the runs 1 and 2, a copy B that adds run 3, and a copy C that adds run 4. [copies.test.ts](../tests/copies.test.ts) tests each row three times: with the copies in the thread of A, in forked threads, and in a terminal.
+`past` asks this for each message, command and file, and never for a whole session, because a copy can end earlier than the session did. The table has every combination for a search without `--app t3`, for a session A with the runs 1 and 2, a copy B that adds run 3, and a copy C that adds run 4. [copies.test.ts](../tests/copies.test.ts) tests each row three times: with the copies in the thread of A, in forked threads, and in a terminal. With `--app t3`, copies in a terminal don't count, so runs 1 and 2 stay in T3 Code's database when A is gone.
 
 | Logs that are there | What was copied                            | Run 1 | Run 2            | Run 3 | Run 4 |
 | ------------------- | ------------------------------------------ | ----- | ---------------- | ----- | ----- |
@@ -103,7 +103,7 @@ It is the same when T3 Code took A over from a terminal, except that it takes no
 **How `past` knows that two are the same.** A tool and an answer have an ID of the app (`toolu_…`, `msg_…`). Copies keep it, and T3 Code has it in `nativeItemRef`, and at the end of its own ID of the entry (`turn_item_id`). That one is in an index, so `past` compares these without reading the entries. It also names the app, and what Codex, Antigravity, or OpenCode wrote in the thread is in no copy of a session of Claude Code. These three have no ID that both sides know:
 
 - **A message to the agent, in two logs,** has the same time and the same words.
-- **A message to the agent, in a copy and the database,** has the same words. When the thread has several with these words, it is the last one before the line in the copy. It is never one whose run went on with tools or answers that the copy lacks, because then the copy ended before it. A message that T3 Code took over from a terminal also has to have the same time.
+- **A message to the agent, in a copy and the database,** has the same words. When the thread has several with these words, it is the last one before the line in the copy, or else the first one after it within a minute. It is never one whose run went on with tools or answers that the copy lacks, because then the copy ended before it. A message that T3 Code took over from a terminal also has to have the same time.
 - **Some answers of the agent** have an ID in the database that no log has. They go by their words, too, and the two times are at most a minute apart.
 
 **A question and your answer to it share the ID of one tool,** and a copy can end between the two. When the copy has the question only, the answer still comes from the database.
@@ -112,7 +112,7 @@ It is the same when T3 Code took A over from a terminal, except that it takes no
 
 **What the name in `forkedFrom` can't tell:** a copy of a copy names only the last session, and has the messages of all before it. So `past` also looks in the threads that the thread was forked from, and in the threads that T3 Code made for a session from a terminal. It also looks up which threads have 16 of the tools and answers in the copy, from the first to the last one and as far apart. So a thread can still be missed when the copy has only a short piece of it, between the pieces of other sessions whose logs are gone, too. Then the messages in it are found twice.
 
-**When a copy has all of a thread,** the thread isn't a session of its own in the list any more. `past show` with its ID opens the copy. OpenCode has copies, too, with new IDs for everything in them. When the first session is deleted there, and T3 Code still has it, a message can be found twice. Codex can fork a session, too. None of the 136 logs of Codex on the PC was such a fork, so what `past` makes of one wasn't tried.
+**When copies have all of a thread,** the thread isn't a session of its own in the list any more, unless `--app t3` or `--project` leaves those copies out. `past show` with the thread's ID still reads T3 Code's database whole, as if there were no copies, and adds one line naming any copies outside the thread that hold part of it, without saying that any is complete. OpenCode has copies, too, with new IDs for everything in them. When the first session is deleted there, and T3 Code still has it, a message can be found twice. Codex can fork a session, too. None of the 136 logs of Codex on the PC was such a fork, so what `past` makes of one wasn't tried.
 
 **A log of a subagent** belongs to the thread that T3 Code made for it. For Claude Code, the IDs in `subagents` say which one. For the others, `past` takes such a thread as one that has a log when the thread above it has one.
 
