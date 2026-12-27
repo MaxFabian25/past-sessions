@@ -21,8 +21,11 @@
  * there the title of the copy counts. With one of the person that only the log has, the script prints which program wrote
  * the line, and whether the thread has the same words for another line.
  *
- * The exit status is 1 when a message of someone else counts as one of the person, or one of the person as nobody's, or when
- * a session gave no answer.
+ * Last, it searches for each message of the person in a copy of a session whose own log is gone. T3 Code's database and other
+ * copies can have the same one, and `past said` has to find it exactly once.
+ *
+ * The exit status is 1 when a message of someone else counts as one of the person, or one of the person as nobody's, when a
+ * search finds a message twice or not at all, or when a question got no answer.
  */
 import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
@@ -141,6 +144,14 @@ interface Result {
   mistakes: number;
   /** The entries that explain one of its lines. */
   readonly used: Array<string>;
+  /** Its messages of the person that were copied from a session without a log. */
+  readonly last: Array<Copied>;
+}
+/** A message in a copy, and when T3 Code's database has it. */
+interface Copied {
+  readonly text: string;
+  readonly at: number;
+  readonly noted: number | undefined;
 }
 const add = ({ counts }: Result, kind: string, by = 1) => {
   counts.set(kind, (counts.get(kind) ?? 0) + by);
@@ -261,6 +272,7 @@ const COPY = "T3 Code (background compaction)";
 
 /** A message that the program gives to the person. */
 interface Yours {
+  readonly text: string;
   readonly words: string;
   readonly at: number;
   readonly line: number;
@@ -304,7 +316,7 @@ function compare(
   logOf: (session: string) => string,
   used: ReadonlySet<string>,
 ): Result {
-  const result: Result = { counts: new Map(), mistakes: 0, used: [] };
+  const result: Result = { counts: new Map(), mistakes: 0, used: [], last: [] };
   const count = (kind: string) => {
     add(result, kind);
   };
@@ -325,6 +337,7 @@ function compare(
       const line = one.get("line").number ?? 0;
       const json = parsed(lines[line - 1] ?? "");
       return {
+        text: one.get("text").text,
         words: wordsOf(one.get("text").text),
         at: Date.parse(one.get("time").text),
         line,
@@ -376,6 +389,8 @@ function compare(
       continue;
     }
     const held = own.get(one) ?? copied.get(one);
+    if (one.origin !== "" && logOf(one.origin) === "")
+      result.last.push({ text: one.text, at: one.at, noted: held?.at });
     if (held !== undefined) {
       const where = one.origin === "" ? "" : ", copied";
       count(
@@ -434,6 +449,67 @@ function compare(
   return result;
 }
 
+/** What to search for to find a message: its longest line, up to 100 characters. */
+const phraseOf = ({ text }: Copied): string => {
+  const best = text
+    .trim()
+    .split("\n")
+    .reduce(
+      (longest, line) =>
+        line.trim().length > longest.length ? line.trim() : longest,
+      "",
+    );
+  return Array.from(best).slice(0, 100).join("");
+};
+
+/** The most results that a search prints. */
+const LIMIT = 1000;
+
+/**
+ * How many results of a search are each of these messages, which have the same phrase: a line of any log at that time, and
+ * its entry in the database. When there are more results than a search prints, it searches for each message alone; if a single
+ * short phrase still hits the limit and misses the message, it returns `"capped"` instead of `0`.
+ */
+const timesFound = (
+  home: string,
+  phrase: string,
+  all: ReadonlyArray<Copied>,
+): Effect.Effect<ReadonlyArray<number | "capped" | undefined>> => {
+  const start = Math.min(
+    ...all.map(({ at, noted }) => Math.min(at, noted ?? at)),
+  );
+  const since = new Date(start - 86_400_000).toISOString().slice(0, 10);
+  const limit = String(LIMIT);
+  const args = ["said", "--since", since, "--limit", limit, "--", phrase];
+  return ask(home, args).pipe(
+    Effect.flatMap((found) => {
+      if (found !== undefined && found.length >= LIMIT && all.length > 1)
+        return Effect.forEach(
+          all,
+          (one) =>
+            timesFound(home, phrase, [one]).pipe(
+              Effect.map(([times]) => times),
+            ),
+          { concurrency: 1 },
+        );
+      return Effect.succeed(
+        all.map(({ text, at, noted }) => {
+          if (found === undefined) return undefined;
+          const hits = found.filter((one) => {
+            const time = Date.parse(one.get("time").text);
+            const isEntry = one.get("log").text.endsWith(DATABASE);
+            return (
+              time === (isEntry ? noted : at) &&
+              wordsOf(one.get("text").text) === wordsOf(text)
+            );
+          }).length;
+          return hits === 0 && found.length >= LIMIT ? "capped" : hits;
+        }),
+      );
+    }),
+  );
+};
+
 const program = Effect.gen(function* () {
   const [home = homedir()] = process.argv.slice(2);
   // Without its database, the program lists those that have a log.
@@ -470,11 +546,12 @@ const program = Effect.gen(function* () {
     read.set(id, kept);
     return kept;
   };
-  const all: Result = { counts: new Map(), mistakes: 0, used: [] };
+  const all: Result = { counts: new Map(), mistakes: 0, used: [], last: [] };
   const used = new Set<string>();
   const keep = (result: Result) => {
     for (const [kind, n] of result.counts) add(all, kind, n);
     all.mistakes += result.mistakes;
+    all.last.push(...result.last);
     for (const id of result.used) used.add(id);
   };
   const look = (
@@ -516,6 +593,35 @@ const program = Effect.gen(function* () {
     else keep(result);
   }
   db.close();
+  // Several copies can have the same message.
+  const asked = new Map(
+    all.last.map((one) => [`${String(one.at)} ${one.text}`, one]),
+  );
+  yield* Effect.forEach(
+    Map.groupBy(asked.values(), phraseOf),
+    ([phrase, some]) =>
+      timesFound(home, phrase, some).pipe(
+        Effect.map((found) => {
+          for (const times of found) {
+            if (times === undefined) {
+              slow += 1;
+              continue;
+            }
+            if (times === "capped") {
+              add(
+                all,
+                "yours in a copy whose source is gone, past the 1,000-result limit",
+              );
+              continue;
+            }
+            const many = ["never", "once"][times] ?? "twice";
+            add(all, `yours in a copy whose source is gone, found ${many}`);
+            if (times !== 1) all.mistakes += 1;
+          }
+        }),
+      ),
+    { concurrency: AT_ONCE },
+  );
   yield* Console.log(
     `${String(logs.length)} sessions with a log; ${String(sessions.length)} of them ran in T3 Code, in ${String(new Set(sessions.map((s) => threads.get(s))).size)} threads, and ${String(lonely.length)} without a thread; ${String(unsure)} of Antigravity and OpenCode have no thread, and don't say what ran them; ${String(again.length)} were read with T3 Code's database, too; ${String(slow)} gave no answer`,
   );

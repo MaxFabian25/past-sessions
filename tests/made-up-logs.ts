@@ -36,6 +36,8 @@ export type Step =
       readonly asks: string;
       readonly options: ReadonlyArray<readonly [string, string?]>;
       readonly answer?: string;
+      /** T3 Code: the agent didn't wait for the answer, so there is a message with it, too. */
+      readonly live?: boolean;
     }
   | { readonly plans: string }
   | {
@@ -143,9 +145,17 @@ export interface InT3 {
   readonly imported?: {
     readonly by: Importer;
     readonly steps: ReadonlyArray<Step>;
+    /** When each was in the session. A minute apart, up to the start of this one, when it is absent. */
+    readonly times?: ReadonlyArray<string>;
   };
   /** Nobody went on with the thread since then, so nothing of this story is in it. */
   readonly idle?: boolean;
+  /** The next run of the same session begins with the step in this place. */
+  readonly next?: number;
+  /** T3 Code threw away its commands and changed files, as it does some days or weeks later. */
+  readonly cleaned?: boolean;
+  /** Its answers have an ID that no log has. T3 Code gives some of Claude Code's such a one. */
+  readonly strange?: boolean;
 }
 
 /** From its own first version, from another computer, and from a session of an app on this one. */
@@ -318,7 +328,8 @@ export const asInLog = (story: Story): Story => ({
   }),
 });
 
-function claudeLines(story: Story): Array<string> {
+/** `starts` gets how many lines there were before each step. */
+function claudeLines(story: Story, starts: Array<number> = []): Array<string> {
   const next = clock(story);
   const lines: Array<string> = [];
   let count = 0;
@@ -349,7 +360,7 @@ function claudeLines(story: Story): Array<string> {
     envelope({
       message: {
         model: "claude-opus-5-6",
-        id: `msg_${String(id)}`,
+        id: `msg_${story.id.slice(0, 8)}${String(id)}`,
         type: "message",
         role: "assistant",
         content: [block],
@@ -419,6 +430,7 @@ function claudeLines(story: Story): Array<string> {
       sessionId: story.id,
     });
   for (const step of story.steps) {
+    starts.push(lines.length);
     if ("sends" in step || "hears" in step || "sent" in step) continue;
     const now = next();
     if ("raw" in step) lines.push(step.raw);
@@ -1508,4 +1520,84 @@ export function render(story: Story): LogFile {
     path: pathOf(story),
     bytes: story.compressed === true ? zstdCompressSync(text) : text,
   };
+}
+
+/** What Claude Code calls the tool or the answer of each step in its log. T3 Code has these IDs, too. */
+export function claudeIds(story: Story): ReadonlyArray<string | undefined> {
+  return inLines(story).map(
+    (own) =>
+      (/"type":"tool_use","id":"([^"]+)"/.exec(own) ??
+        /"id":"(msg_[^"]+)"/.exec(own))?.[1],
+  );
+}
+
+/** The time of the first line of each step in Claude Code's log. */
+export const claudeTimes = (story: Story): ReadonlyArray<string | undefined> =>
+  inLines(story).map((own) => /"timestamp":"([^"]+)"/.exec(own)?.[1]);
+
+/** The lines of each step in Claude Code's log. */
+function inLines(story: Story): ReadonlyArray<string> {
+  const starts: Array<number> = [];
+  const lines = claudeLines(asInLog(story), starts);
+  return starts.map((start, i) => lines.slice(start, starts[i + 1]).join("\n"));
+}
+
+/** What T3 Code takes over from the log of a session: the messages, each with its time there. */
+export function messagesOf(story: Story): {
+  readonly steps: ReadonlyArray<Step>;
+  readonly times: ReadonlyArray<string>;
+} {
+  const times = claudeTimes(story);
+  const all = story.steps.flatMap((step, i) => {
+    const time = times[i];
+    return time !== undefined && ("you" in step || "agent" in step)
+      ? [{ step, time }]
+      : [];
+  });
+  return {
+    steps: all.map(({ step }) => step),
+    times: all.map(({ time }) => time),
+  };
+}
+
+/**
+ * The log of a session that goes on from another one as a new one, as Claude Code writes it: a copy of the lines of `from`,
+ * which each name the session `source`, and then those of `own`. The copy ends before the first line with `until`.
+ */
+export function copyOf(
+  from: LogFile,
+  source: string,
+  own: Story,
+  until?: string,
+): LogFile {
+  const lines = new TextDecoder().decode(from.bytes).split("\n").slice(0, -1);
+  const end =
+    until === undefined ? -1 : lines.findIndex((l) => l.includes(until));
+  const copies = lines
+    .slice(0, end < 0 ? undefined : end)
+    .flatMap((line, i) => {
+      let record: unknown;
+      try {
+        record = JSON.parse(line);
+      } catch {
+        return [];
+      }
+      if (typeof record !== "object" || record === null || !("uuid" in record))
+        return [];
+      // Each line gets an ID of its own, and keeps only the one that it had in the session just before.
+      const uuid = (n: number) =>
+        `${own.id.slice(0, 8)}-c0b1-4000-8000-${String(n).padStart(12, "0")}`;
+      return [
+        JSON.stringify({
+          ...record,
+          parentUuid: i === 0 ? null : uuid(i - 1),
+          uuid: uuid(i),
+          sessionId: own.id,
+          forkedFrom: { sessionId: source, messageUuid: record.uuid },
+        }),
+      ];
+    });
+  const { path, bytes } = render(own);
+  const head = encoder.encode(copies.map((line) => `${line}\n`).join(""));
+  return { path, bytes: Buffer.concat([head, bytes]) };
 }

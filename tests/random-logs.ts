@@ -1,7 +1,14 @@
 /** Made-up logs with random content, to compare the program with the simple reader in `oracle.ts`. */
 import { databasesOf } from "./made-up-databases.ts";
 import { threadsOf } from "./made-up-threads.ts";
-import { besides, IMPORTERS, render, VERSIONS } from "./made-up-logs.ts";
+import {
+  besides,
+  copyOf,
+  IMPORTERS,
+  messagesOf,
+  render,
+  VERSIONS,
+} from "./made-up-logs.ts";
 import type { LogFile, Step, Story } from "./made-up-logs.ts";
 import type { Question, Session } from "./oracle.ts";
 
@@ -311,16 +318,17 @@ function steps(random: () => number, folder: string): Array<Step> {
         slash: `/${pick(["review", "deploy"], "review")}`,
         ...(random() < 0.8 ? { args: phrase(4) } : {}),
       };
-    if (kind < 0.35)
-      return {
-        asks: phrase(6),
-        options: Array.from(
-          { length: 1 + Math.floor(random() * 3) },
-          (): readonly [string, string?] =>
-            random() < 0.6 ? [phrase(2), phrase(4)] : [phrase(2)],
-        ),
-        ...(random() < 0.7 ? { answer: phrase(3) } : {}),
-      };
+    if (kind < 0.35) {
+      const asks = phrase(6);
+      const options = Array.from(
+        { length: 1 + Math.floor(random() * 3) },
+        (): readonly [string, string?] =>
+          random() < 0.6 ? [phrase(2), phrase(4)] : [phrase(2)],
+      );
+      if (random() >= 0.7) return { asks, options };
+      const answer = phrase(3);
+      return { asks, options, answer, live: answer.length % 3 > 0 };
+    }
     if (kind < 0.42) return { plans: phrase(9) };
     if (kind < 0.55)
       return {
@@ -480,7 +488,7 @@ export function randomLogs(seed: number): Array<LogFile> {
   const known: Array<Story> = [];
   const threads: Array<Story> = [];
   /** Sessions that T3 Code can still make a thread for. */
-  const claudes: Array<string> = [];
+  const claudes: Array<Story> = [];
   /** The thread that `story` ran in, as T3 Code has it. */
   const inT3 = (story: Story): Story => {
     // An app that never ran in a thread started nothing there.
@@ -509,9 +517,13 @@ export function randomLogs(seed: number): Array<LogFile> {
         ? undefined
         : picker(random)(IMPORTERS, "migration:v1");
     const isIdle = by !== undefined && random() < 0.3;
+    const taken =
+      by === "agent-session-import:v2" && random() < 0.8
+        ? claudes.pop()
+        : undefined;
     const from =
       by === "agent-session-import:v2"
-        ? `import:claudeAgent:${(random() < 0.8 ? claudes.pop() : undefined) ?? hex(random, 32)}`
+        ? `import:claudeAgent:${taken?.id ?? hex(random, 32)}`
         : undefined;
     const isAgent = !isNative && story.parent === undefined && random() < 0.1;
     // The app can have gone on with the last session under another ID.
@@ -526,7 +538,12 @@ export function randomLogs(seed: number): Array<LogFile> {
         ...(by === undefined
           ? {}
           : {
-              imported: { by, steps: steps(random, story.folder).slice(0, 9) },
+              imported: {
+                by,
+                ...(taken === undefined
+                  ? { steps: steps(random, story.folder).slice(0, 9) }
+                  : messagesOf(taken)),
+              },
             }),
         idle: isIdle,
         ...(random() < 0.8 ? { title: `Thread ${hex(random, 3)}` } : {}),
@@ -552,6 +569,7 @@ export function randomLogs(seed: number): Array<LogFile> {
           ? {}
           : { unsent: steps(random, story.folder).slice(0, 6) }),
         unnamed: random() < 0.15,
+        strange: /^[0-4]/.test(story.id),
         ...(isNative || last === undefined || random() < 0.85
           ? {}
           : { earlier: last.id }),
@@ -644,7 +662,10 @@ export function randomLogs(seed: number): Array<LogFile> {
     if (app === "antigravity" && !isSubagent) lead = story;
     if (app === "claude" && !isSubagent) {
       last = story.id;
-      if (story.t3 === undefined) claudes.push(story.id);
+      if (story.t3 === undefined) claudes.push(story);
+      if (random() < 0.4) out.push(...continued(story, random, threads));
+      // The log of a session from a terminal can be gone, too.
+      if (story.t3 === undefined && random() < 0.3) continue;
     }
     if (story.t3?.gone === true) continue;
     if (app === "antigravity" && random() < 0.8) known.push(story);
@@ -673,8 +694,6 @@ export function randomLogs(seed: number): Array<LogFile> {
         ? { path: `${plain.path}.zst`, bytes: Bun.zstdCompressSync(bytes) }
         : { path: plain.path, bytes },
     );
-    if (app === "claude" && !isSubagent && random() < 0.3)
-      out.push(continued(plain, id, random));
   }
   const kept = {
     pageSize: picker(random)([512, 1024, 4096, 4096, 8192, 65_536], 4096),
@@ -690,45 +709,60 @@ export function randomLogs(seed: number): Array<LogFile> {
   ];
 }
 
-/** What Claude Code writes when someone continues a session as a new one: a copy of its lines, and then new ones. */
+/**
+ * The logs of sessions that go on from `first` as new ones, from each other, or both. Each is a copy of all lines or of those
+ * up to some place, with new ones below. Some ran in threads of T3 Code, and these come to `threads`. Some logs are gone.
+ */
 function continued(
-  from: LogFile,
-  original: string,
+  first: Story,
   random: () => number,
-): LogFile {
-  const id = `${hex(random, 8)}-aaaa-4aaa-8aaa-${hex(random, 12)}`;
-  const own = render({
-    app: "claude",
-    id,
-    folder: "/home/ada/website",
-    start: "2026-12-20T10:00:00.000Z",
-    steps: steps(random, "/home/ada/website"),
-  });
-  const copies = new TextDecoder()
-    .decode(from.bytes)
-    .split("\n")
-    .flatMap((line) => {
-      try {
-        const record: unknown = JSON.parse(line);
-        return typeof record === "object" && record !== null && "uuid" in record
-          ? [
-              JSON.stringify({
-                ...record,
-                sessionId: id,
-                forkedFrom: { sessionId: original, messageUuid: record.uuid },
-              }),
-            ]
-          : [];
-      } catch {
-        return [];
-      }
-    });
-  const head = new TextEncoder().encode(
-    copies.map((line) => `${line}\n`).join(""),
-  );
-  // Half of the originals are gone, and then the copy is all there is.
-  return {
-    path: from.path.replace(original, id),
-    bytes: Buffer.concat([head, own.bytes]),
-  };
+  threads: Array<Story>,
+): Array<LogFile> {
+  const all = [{ story: first, log: render(first) }];
+  const out: Array<LogFile> = [];
+  const count = 1 + Math.floor(random() * 3);
+  for (let i = 0; i < count; i++) {
+    const from = picker(random)(all, all[0]);
+    if (from === undefined) break;
+    const folder = random() < 0.8 ? first.folder : "/home/ada/website";
+    const own: Story = {
+      app: "claude",
+      id: `${hex(random, 8)}-aaaa-4aaa-8aaa-${hex(random, 12)}`,
+      folder,
+      start: new Date(
+        Date.parse(first.start) + (i + 1) * 86_400_000,
+      ).toISOString(),
+      pace: first.pace ?? 20,
+      steps: steps(random, folder),
+    };
+    const { thread, agent } = from.story.t3 ?? {};
+    const isGone = random() < 0.4;
+    const where = random();
+    const story: Story =
+      thread === undefined || agent !== undefined || where < 0.3
+        ? own
+        : {
+            ...own,
+            t3: {
+              gone: isGone,
+              ...(where < 0.6
+                ? { thread }
+                : {
+                    thread: hex(random, 20),
+                    parent: thread,
+                    relation: "fork",
+                  }),
+            },
+          };
+    const ids = new TextDecoder()
+      .decode(from.log.bytes)
+      .match(/"uuid":"[^"]+"/g);
+    const until =
+      random() < 0.5 && ids !== null ? picker(random)(ids, "none") : undefined;
+    const log = copyOf(from.log, from.story.id, story, until);
+    all.push({ story, log });
+    if (story.t3 !== undefined) threads.push(story);
+    if (!isGone) out.push(log);
+  }
+  return out;
 }

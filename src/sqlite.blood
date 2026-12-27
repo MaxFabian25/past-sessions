@@ -617,6 +617,14 @@ fn Database.at_cell(mut db: Database, files: Files, wanted: u64, s: Shape, k: u6
 /// isn't smaller than `key`, a sound index has no smaller one.
 pub fn Database.entries(mut db: Database, files: Files, root: u64, key: Vec<str>) -> Vec<Entry> needs { std.sys.Fs } fails { past.reader.Problem } {
     let out: Vec<Entry> = []
+    db.each_entry(files, root, key) { _, e => out.push(e) }?
+    out
+}
+
+/// Calls `each` with one after the other of these. The other columns of the index are in the row then.
+pub fn Database.each_entry(
+    mut db: Database, files: Files, root: u64, key: Vec<str>, each: (mut Database, Entry) -> () from { each },
+) needs { std.sys.Fs } fails { past.reader.Problem } {
     // The pages from the root to the current one. The second number is twice the current cell, and one more once the page
     // below it is done.
     let way: Vec<(u64, u64)> = [(root, NEW)]
@@ -647,13 +655,12 @@ pub fn Database.entries(mut db: Database, files: Files, root: u64, key: Vec<str>
             way.truncate(top)
             continue
         }
-        match db.at_cell(files, wanted, s, k, key)? { .Equal => (), .Greater => return out, .Less => fail .BadDatabase }
+        match db.at_cell(files, wanted, s, k, key)? { .Equal => (), .Greater => return, .Less => fail .BadDatabase }
         let row = db.whole(db.values.len() - 1)
         if row < 0 { fail .BadDatabase }
-        out.push(Entry { row: row.to_u64(), order: db.whole(key.len()) })
+        each(mut db, Entry { row: row.to_u64(), order: db.whole(key.len()) })
         way[top] = (wanted, 2 * (k + 1))
     }
-    out
 }
 
 /// For a page of an index where no cell was chosen yet.

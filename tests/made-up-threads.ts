@@ -4,7 +4,13 @@
  */
 import { database } from "./made-up-databases.ts";
 import type { Kept, Put } from "./made-up-databases.ts";
-import { asInLog, below, oneText } from "./made-up-logs.ts";
+import {
+  asInLog,
+  below,
+  claudeIds,
+  claudeTimes,
+  oneText,
+} from "./made-up-logs.ts";
 import type { InT3, LogFile, Step, Story } from "./made-up-logs.ts";
 
 type Json = Readonly<Record<string, unknown>>;
@@ -100,6 +106,7 @@ const LATER = [
   `CREATE INDEX ${name("turn_items_stop_request_idx")} ON ${name("turn_items")}(thread_id, type, status) WHERE type = 'run_interrupt_request'`,
   `CREATE INDEX ${name("turn_items_user_message_idx")} ON ${name("turn_items")}(thread_id, ordinal, turn_item_id) WHERE type = 'user_message'`,
   `CREATE INDEX ${name("turn_items_thread_type_idx")} ON ${name("turn_items")}(thread_id, type, status)`,
+  `CREATE INDEX ${name("turn_items_thread_run_idx")} ON ${name("turn_items")}(thread_id, run_id)`,
 ];
 
 /** What T3 Code calls the apps. */
@@ -240,6 +247,21 @@ const linked = (
     })
     .join("") + text;
 
+/** The message that T3 Code makes of an answer for which the agent didn't wait. */
+const answerOf = (asks: string, answer: string, request: string): Item => {
+  const messageId = `async-answer:${request}`;
+  return {
+    ...by("user", "web", `${asks}\n${answersTo(answer).join(", ")}`, {
+      messageId,
+    }),
+    id: `turn-item:message:${encodeURIComponent(messageId)}`,
+  };
+};
+
+/** Some questions let the person choose several answers. */
+const answersTo = (answer: string) =>
+  answer.length % 2 === 0 ? [answer] : [answer, "deploy"];
+
 /** One step as T3 Code keeps it, or nothing when it has no such thing. */
 function itemOf(step: Step, driver: string, folder: string): Item | undefined {
   const isCodex = driver === "codex";
@@ -315,7 +337,6 @@ function itemOf(step: Step, driver: string, folder: string): Item | undefined {
       type: "user_input_request",
       status: step.answer === undefined ? "cancelled" : "completed",
       more: {
-        requestId: "r",
         questions: [
           {
             id: "q",
@@ -331,7 +352,6 @@ function itemOf(step: Step, driver: string, folder: string): Item | undefined {
           ? {}
           : {
               questionAnswer: {
-                requestId: "r",
                 questionTextById: { q: step.asks },
                 answers: {
                   q:
@@ -493,6 +513,7 @@ export function threadsOf(
           if (end > (ends.get(t3.thread) ?? "")) ends.set(t3.thread, end);
         }
         const parts = new Set<string>();
+        const names = new Set<string>();
         for (const { story, t3 } of all) {
           const run = (seen.get(t3.thread) ?? 0) + 1;
           if (run === 1) putThread(put, story, t3, ends.get(t3.thread) ?? "");
@@ -508,7 +529,7 @@ export function threadsOf(
             parts.add(part);
             putAttempts(put, story, t3, run, part);
           }
-          putEntries(put, story, t3, run);
+          putEntries(put, story, t3, run, names);
         }
       },
       kept,
@@ -524,6 +545,9 @@ const partOf = (story: Story, t3: InT3) =>
 /** The run of the session with this number in the thread. */
 const runOf = (t3: InT3, number: number) =>
   `run:${t3.thread}:ordinal:${String(t3.goesOn === true ? number - 1 : number)}`;
+/** The one after it in the same session. */
+const nextOf = (t3: InT3, number: number) =>
+  `run:${t3.thread}:ordinal:${String(number)}:next`;
 /** The one after it, for which the app never started. */
 const unsentOf = (t3: InT3, number: number) =>
   `run:${t3.thread}:ordinal:${String(number)}:unsent`;
@@ -588,7 +612,11 @@ function putThread(put: Put, story: Story, t3: InT3, end: string): void {
 
 /** The messages that an importer wrote. They name no run and no session. */
 function putImported(put: Put, story: Story, t3: InT3, own: Set<string>): void {
-  const { by: importer, steps } = t3.imported ?? { by: "", steps: [] };
+  const {
+    by: importer,
+    steps,
+    times = [],
+  } = t3.imported ?? { by: "", steps: [] };
   const [, agent = "", session = story.id] =
     /^import:([^:]+):(.+)$/.exec(t3.thread) ?? [];
   if (agent !== "" && (session !== story.id || t3.idle === true)) {
@@ -620,9 +648,11 @@ function putImported(put: Put, story: Story, t3: InT3, own: Set<string>): void {
       { type: "system_notice", more: { text: "deploy the pool" } },
     ]);
   for (const [id, ordinal, item] of entries) {
-    const time = new Date(
-      Date.parse(story.start) - (steps.length - ordinal) * 60_000,
-    ).toISOString();
+    const time =
+      times[ordinal - 1] ??
+      new Date(
+        Date.parse(story.start) - (steps.length - ordinal) * 60_000,
+      ).toISOString();
     put(name("turn_items"), {
       turn_item_id: `${importer}:${id}`,
       thread_id: t3.thread,
@@ -764,11 +794,22 @@ function putAttempts(
     ...(isNamed ? { nativeThreadId: story.id } : {}),
     startedAt: story.start,
   });
+  if (t3.next !== undefined)
+    attempt(nextOf(t3, run), 1, {
+      nativeThreadId: story.id,
+      startedAt: story.start,
+    });
   if (t3.unsent !== undefined) attempt(unsentOf(t3, run), 1, {});
 }
 
-/** What was said and done in a session. */
-function putEntries(put: Put, story: Story, t3: InT3, run: number): void {
+/** What was said and done in a session. `names` has the IDs of the app that other entries have. */
+function putEntries(
+  put: Put,
+  story: Story,
+  t3: InT3,
+  run: number,
+  names: Set<string>,
+): void {
   const driver = driverOf(story, t3);
   const isInner = t3.native === true && driver !== "codex";
   const part = isInner ? null : partOf(story, t3);
@@ -778,19 +819,65 @@ function putEntries(put: Put, story: Story, t3: InT3, run: number): void {
     readonly item: Item;
     readonly number: number;
     readonly time: string;
+    readonly end: string;
     readonly of: string | null;
+    readonly native: string | undefined;
   }> = [];
   const own = isInner ? null : runOf(t3, run);
-  const add = (item: Item, of = own) => {
+  const add = (item: Item, of = own, native?: string, start?: string) => {
     ordinal += 1;
-    const time = new Date(at).toISOString();
-    entries.push({ item, number: ordinal, time, of });
+    const end = new Date(at).toISOString();
+    entries.push({
+      item,
+      number: ordinal,
+      time: start ?? end,
+      end,
+      of,
+      native,
+    });
   };
+  // With Claude Code, an entry has the ID that the log has. A message to the agent has none.
+  const isClaude = driver === "claudeAgent" && story.app === "claude";
+  const natives = isClaude ? claudeIds(story) : [];
+  const times = isClaude ? claudeTimes(story) : [];
   for (const [i, step] of story.steps.entries()) {
+    const of =
+      own !== null && t3.next !== undefined && i >= t3.next
+        ? nextOf(t3, run)
+        : own;
     const noise = NOISE[(i + story.id.length) % (NOISE.length * 2)];
-    if (noise !== undefined) add(noise);
+    if (noise !== undefined) add(noise, of);
     const item = itemOf(step, driver, story.folder);
-    if (item !== undefined) add(item);
+    const isTool = /^(command_execution|file_change|dynamic_tool)$/;
+    if (item !== undefined && "asks" in step) {
+      // The ID of the request is in the entry, and in that of the message with the answer.
+      const requestId = `runtime-request:${t3.thread}:${story.id}:${String(i)}`;
+      const start = at;
+      at += step.answer === undefined ? 0 : 5000;
+      add(
+        { ...item, more: { requestId, ...item.more } },
+        of,
+        natives[i],
+        new Date(start).toISOString(),
+      );
+      if (step.live === true && step.answer !== undefined)
+        add(answerOf(step.asks, step.answer, requestId), of);
+      at = start;
+    } else if (
+      item !== undefined &&
+      !(t3.cleaned === true && isTool.test(item.type))
+    ) {
+      const isStrange = t3.strange === true && "agent" in step;
+      add(
+        item,
+        of,
+        isStrange
+          ? `${story.id.slice(0, 8)}-1111-4111-8111-${String(i).padStart(12, "0")}`
+          : natives[i],
+        // It has the time that the log has.
+        isStrange ? times[i] : undefined,
+      );
+    }
     at += (story.pace ?? 20) * 1000;
   }
   for (const step of t3.unsent ?? []) {
@@ -798,11 +885,27 @@ function putEntries(put: Put, story: Story, t3: InT3, run: number): void {
     if (item !== undefined) add(item, unsentOf(t3, run));
   }
   // The rows don't stand in the order of the thread.
-  for (const { item, number, time, of } of entries.length % 2 === 0
+  for (const { item, number, time, end, of, native } of entries.length % 2 === 0
     ? entries
     : entries.toReversed()) {
-    const id = item.id ?? `item:${t3.thread}:${String(number)}`;
     const status = item.status ?? "completed";
+    // The words of an answer are one of its parts.
+    const nativeId = isClaude
+      ? native?.replace(/^msg_.*/, `$&:text:${String(number % 3)}`)
+      : `call_${String(number)}`;
+    const derived = `turn-item:provider:${driver}:native-item:${encodeURIComponent(nativeId ?? "")}`;
+    // The app says which entry it is, but not for a message to the agent.
+    const isNamed =
+      (isClaude ||
+        (driver !== "claudeAgent" && item.type !== "user_message")) &&
+      nativeId !== undefined &&
+      !names.has(derived);
+    if (isNamed) names.add(derived);
+    const id =
+      item.id ??
+      (isNamed && item.type !== "user_input_request"
+        ? derived
+        : `item:${t3.thread}:${String(number)}`);
     put(name("turn_items"), {
       turn_item_id: id,
       thread_id: t3.thread,
@@ -822,13 +925,9 @@ function putEntries(put: Put, story: Story, t3: InT3, run: number): void {
           providerThreadId: part,
           providerTurnId: part === null ? null : "turn:1",
           nativeItemRef:
-            part === null
+            part === null || nativeId === undefined
               ? null
-              : {
-                  driver,
-                  nativeId: `call_${String(number)}`,
-                  strength: "strong",
-                },
+              : { driver, nativeId, strength: "strong" },
           parentItemId: null,
           ordinal: number,
           status,
@@ -837,7 +936,7 @@ function putEntries(put: Put, story: Story, t3: InT3, run: number): void {
             ? { startedAt: null, completedAt: time }
             : {
                 startedAt: time,
-                completedAt: status === "running" ? null : time,
+                completedAt: status === "running" ? null : end,
               }),
           updatedAt: number % 5 === 0 ? endOf(story) : time,
           type: item.type,

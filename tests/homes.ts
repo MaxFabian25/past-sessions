@@ -148,10 +148,15 @@ export function misnumbered(file: string, table: string): void {
   fs.writeFileSync(file, bytes);
 }
 
-/** Puts zeros into the last page of a table, as when a disk lost it. */
-export function emptied(file: string, table: string): void {
-  const { bytes, start, size } = lastPage(file, table);
-  bytes.fill(0, start, start + size);
+/** Puts zeros into the last page of a table, as when a disk lost it. Without the first one, nothing leads to any row. */
+export function emptied(
+  file: string,
+  table: string,
+  which: "first" | "last" = "last",
+): void {
+  const { bytes, start, first, size } = lastPage(file, table);
+  const from = which === "first" ? first : start;
+  bytes.fill(0, from, from + size);
   fs.writeFileSync(file, bytes);
 }
 
@@ -183,7 +188,7 @@ export function mistyped(file: string, table: string, where: string): void {
   fs.writeFileSync(file, bytes);
 }
 
-/** The file of a database, and where in it the last page of a table starts. */
+/** The file of a database, and where in it the first and the last page of a table start. */
 function lastPage(file: string, table: string) {
   const db = new Database(file);
   const numberIn = (sql: string, ...of: ReadonlyArray<string>) =>
@@ -197,9 +202,10 @@ function lastPage(file: string, table: string) {
   db.close();
   const bytes = fs.readFileSync(file);
   const start = () => (page - 1) * size;
+  const first = start();
   // An inner page of a table has the number of the last page below it in its head.
   while (bytes[start()] === 5) page = bytes.readUInt32BE(start() + 8);
-  return { bytes, start: start(), size };
+  return { bytes, start: start(), first, size };
 }
 
 /** How many bytes a value has in a row, by its type. */

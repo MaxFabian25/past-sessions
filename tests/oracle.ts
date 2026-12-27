@@ -250,7 +250,10 @@ function withoutBelow(text: string): string {
   if (info >= 0 && RUNS_IN.test(text.slice(info)))
     return withoutBelow(text.slice(0, info).trimEnd());
   // A sound for an app that hears it, when there are several files.
-  const sound = /(?:^|\n)\[Audio from [^\n]*\]\s*$/.exec(text);
+  const sound =
+    /(?:^|\n)\[Audio from [^\n]*[/\\][^\n]*\.(?:[Ww][Aa][Vv]|[Mm]4[Aa])\]\s*$/.exec(
+      text,
+    );
   if (sound !== null) return withoutBelow(text.slice(0, sound.index).trimEnd());
   const last = text.lastIndexOf("\n\n");
   const paragraph = text.slice(last < 0 ? 0 : last + 2).trimEnd();
@@ -438,13 +441,11 @@ function claude(
   id: string,
   isSubagent: boolean,
   all: ReadonlyArray<Row>,
-  others: ReadonlySet<string>,
+  countsHere: (row: Row) => boolean = () => true,
 ): Session {
   const folder =
     all.map((r) => r.json.get("cwd").text).find((cwd) => cwd !== "") ?? "";
-  const own = all.filter(
-    (r) => !others.has(r.json.get("forkedFrom").get("sessionId").text),
-  );
+  const own = all.filter(countsHere);
   const messages: Array<Message> = [];
   const commands: Array<Command> = [];
   const touches: Array<Touch> = [];
@@ -1922,6 +1923,8 @@ export interface Thread {
   readonly folder: string;
   /** The app made it for a subagent of its own, and this one is above it. */
   readonly above?: string | undefined;
+  /** Someone went on from that thread in this one, with a copy of its session. */
+  readonly forked?: string | undefined;
   /** The subagent that it is, and the app that made it. */
   readonly agent?: { readonly id: string; readonly app: string } | undefined;
   readonly sessions: ReadonlyArray<{
@@ -2021,6 +2024,10 @@ function threadsIn(db: Database): Map<string, Thread> {
             about.get("worktreePath").text ||
             (roots.get(row.get("project_id").text) ?? ""),
           above: isNative ? from.get("parentThreadId").text : undefined,
+          forked:
+            from.get("relationshipToParent").text === "fork"
+              ? from.get("parentThreadId").text
+              : undefined,
           agent: agents.get(id),
           sessions: own,
           source:
@@ -2064,11 +2071,14 @@ function writtenIn(item: Any): { role: string; text: string } | undefined {
 const core = (text: string) =>
   text.replaceAll(/[\0- ]+/g, "").replaceAll("$", "/");
 
-/** What T3 Code has of a message that a log only points to, or who wrote one that looks like the person's there. */
+/**
+ * What T3 Code has of a message that a log only points to, or who wrote one that looks like the person's there. A copied one
+ * can be in any of `its` threads.
+ */
 function entryIn(
   db: Database,
   { item, text = "", time, isT3s = false }: Pointer,
-  thread: string | undefined,
+  its: ReadonlyArray<string>,
 ): ReturnType<typeof writtenIn> {
   if (item !== undefined)
     return select(
@@ -2079,13 +2089,16 @@ function entryIn(
       .map((row) => writtenIn(parsed(row.get("payload_json").text)))
       .at(0);
   const own = isT3s ? undefined : { role: "you", text };
-  if (thread === undefined) return own;
+  if (its.length === 0) return own;
   const isCompact = text.trim() === COMPACT;
-  const all = select(
-    db,
-    `SELECT payload_json FROM ${T3}turn_items WHERE thread_id = ? AND type = 'user_message' ORDER BY ordinal`,
-    thread,
-  )
+  const all = its
+    .flatMap((thread) =>
+      select(
+        db,
+        `SELECT payload_json FROM ${T3}turn_items WHERE thread_id = ? AND type = 'user_message' ORDER BY ordinal`,
+        thread,
+      ),
+    )
     .map((row) => parsed(row.get("payload_json").text))
     .filter(
       (one) =>
@@ -2106,6 +2119,10 @@ function entryIn(
   return role === undefined ? undefined : { role, text };
 }
 
+/** The answers in an entry about questions. */
+const answersOf = (item: Any) =>
+  item.get("questionAnswer").get("answers").fields;
+
 const timeOf = (item: Any) =>
   ["startedAt", "completedAt", "updatedAt"]
     .map((key) => item.get(key).text)
@@ -2117,6 +2134,7 @@ function threadIn(
   thread: Thread,
   app: string,
   isLogged: (part: string, run: string, item: string) => boolean,
+  isAsked: (item: string) => boolean,
 ): Session {
   const messages: Array<Message> = [];
   const commands: Array<Command> = [];
@@ -2126,6 +2144,14 @@ function threadIn(
     `SELECT turn_item_id, provider_thread_id, run_id, ordinal, payload_json FROM ${T3}turn_items WHERE thread_id = ? AND type NOT IN ('reasoning', 'checkpoint') ORDER BY ordinal`,
     thread.id,
   );
+  /** The answers in entries about questions. T3 Code can have made a message of them, too. */
+  const answered = new Set(
+    all
+      .map((row) => parsed(row.get("payload_json").text))
+      .filter((item) => item.get("type").text === "user_input_request")
+      .filter((item) => answersOf(item).length > 0)
+      .map((item) => `async-answer:${item.get("requestId").text}`),
+  );
   for (const row of all) {
     const id = row.get("turn_item_id").text;
     if (
@@ -2134,6 +2160,7 @@ function threadIn(
       continue;
     const line = Math.max(1, row.get("ordinal").number ?? 0);
     const item = parsed(row.get("payload_json").text);
+    if (answered.has(item.get("messageId").text)) continue;
     const time = timeOf(item);
     const status = item.get("status").text;
     const say = (role: string, text: string) => {
@@ -2148,7 +2175,7 @@ function threadIn(
         for (const said of id.startsWith(OF_SESSION)
           ? heard(item.get("text").text, "you").map((one) =>
               "item" in one
-                ? entryIn(db, { line, time, item: one.item }, undefined)
+                ? entryIn(db, { line, time, item: one.item }, [])
                 : one.role === "T3 Code"
                   ? undefined
                   : one,
@@ -2168,7 +2195,7 @@ function threadIn(
         say("agent", item.get("result").text);
         break;
       case "user_input_request":
-        for (const q of item.get("questions").list)
+        for (const q of isAsked(id) ? [] : item.get("questions").list)
           say(
             "agent",
             joined("\n- ", [
@@ -2183,16 +2210,23 @@ function threadIn(
                 ),
             ]),
           );
-        for (const [, words] of item.get("questionAnswer").get("answers")
-          .fields)
-          say(
-            item.get("answeredBy").value === undefined ? "you" : "lead agent",
+        for (const [, words] of answersOf(item)) {
+          const text =
             words.text ||
-              joined(
-                "\n",
-                words.list.map((w) => w.text),
-              ),
-          );
+            joined(
+              "\n",
+              words.list.map((w) => w.text),
+            );
+          const isYou = item.get("answeredBy").value === undefined;
+          if (text.trim() !== "")
+            messages.push({
+              line,
+              // The entry begins with the question and ends with the answer.
+              time: item.get("completedAt").text || time,
+              role: isYou ? "you" : "lead agent",
+              text,
+            });
+        }
         break;
       case "command_execution": {
         const command = scriptIn(item.get("input").text);
@@ -2290,15 +2324,204 @@ function scriptIn(line: string): string {
   return out;
 }
 
-/** What T3 Code has of a message that the log of a session in this thread points to. */
+/** What T3 Code has of a message that the log of a session in this thread points to. The log can be a copy. */
 type EntryOf = (
   pointer: Pointer,
   thread: string | undefined,
+  copy?: Copy,
 ) => ReturnType<typeof writtenIn>;
 
-/** The threads of a database, kept for the next time, because a real one takes long to list. */
+/** The threads of a database, kept for the next time, because a real one takes long to list. The copies take long, too. */
 export interface Listed {
   threads?: Map<string, Thread>;
+  copies?: ReadonlyArray<Copy>;
+}
+
+/** What a log has from a session whose own log is gone. */
+interface Copy {
+  readonly id: string;
+  /** The session that its first line comes from. */
+  readonly source: string;
+  /** The app's IDs in these lines, and those that the lines themselves had before. */
+  readonly ids: ReadonlySet<string>;
+  readonly said: ReadonlyArray<{
+    readonly time: string;
+    readonly isAgent: boolean;
+    readonly words: string;
+  }>;
+}
+
+/** The entries of T3 Code that count here, by their type. */
+const COUNTED =
+  /^(user_message|assistant_message|proposed_plan|user_input_request|subagent|command_execution|file_change|dynamic_tool)$/;
+const isNear = (a: string, b: string, most: number) =>
+  Math.abs(Date.parse(a) - Date.parse(b)) <= most;
+
+/** The threads that can have what is in a copy. All that have one of its IDs, and all that lead to the copy. */
+function threadsBehind(
+  db: Database,
+  threads: ReadonlyMap<string, Thread>,
+  byId: ReadonlyMap<string, string>,
+  { id, source, ids }: Copy,
+): ReadonlyArray<string> {
+  const find = db.query(
+    `SELECT thread_id id FROM ${T3}turn_items WHERE turn_item_id = ?`,
+  );
+  const out = new Set<string>();
+  const add = (thread: string | undefined) => {
+    if (thread === undefined || !threads.has(thread) || out.has(thread)) return;
+    out.add(thread);
+    add(threads.get(thread)?.forked);
+  };
+  add(byId.get(source));
+  add(byId.get(id));
+  for (const one of ids)
+    for (const end of one.startsWith("msg_")
+      ? [0, 1, 2, 3].map((n) => `%3Atext%3A${String(n)}`)
+      : [""])
+      for (const [thread] of find.values(
+        `turn-item:provider:claudeAgent:native-item:${one}${end}`,
+      ))
+        add(String(thread));
+  return [...out];
+}
+
+/** The threads whose first messages T3 Code took over from elsewhere. Any copy can have these, too. */
+const takenOver = (threads: ReadonlyMap<string, Thread>) =>
+  [...threads.values()].flatMap(({ id, source }) =>
+    source === undefined ? [] : [id],
+  );
+
+/**
+ * The entries of T3 Code that a copy has, too, so that they don't count. One with an ID of the app is in the copies with that
+ * ID. A message has none, or one that no log has. It is in a copy when a message there has its words and belongs to it. Of
+ * several entries with these words that is the last one before the message, and one entry has one message. A copy ends at the
+ * end of a run, so an entry isn't in it when the app went on after that entry and the copy has none of what it did. T3 Code
+ * takes a message over from a log with its time, so that has to be the same, and one of the agent is at most a minute off.
+ */
+function copiedIn(
+  db: Database,
+  copies: ReadonlyArray<Copy>,
+  behind: (copy: Copy) => ReadonlyArray<string>,
+  fromElsewhere: ReadonlyArray<string>,
+): ReadonlySet<string> {
+  const out = new Set<string>();
+  const entries = new Map<string, ReturnType<typeof entriesOf>>();
+  const all = (thread: string) => {
+    const own = entries.get(thread) ?? entriesOf(db, thread);
+    entries.set(thread, own);
+    return own;
+  };
+  for (const copy of copies) {
+    const its = behind(copy);
+    const pool = [
+      ...its.flatMap(all),
+      ...fromElsewhere
+        .filter((thread) => !its.includes(thread))
+        .flatMap(all)
+        .filter((entry) => entry.isTakenOver),
+    ];
+    for (const { id, native, isAnswered } of pool) {
+      if (native === "" || !copy.ids.has(native)) continue;
+      // A copy can end between a question and its answer.
+      if (!isAnswered || copy.ids.has(`answer to ${native}`)) out.add(id);
+      else out.add(`question in ${id}`);
+    }
+    const free = new Set(
+      pool.filter(({ after, words }) => {
+        const known = after.filter((one) => /^(toolu|msg)_/.test(one));
+        return (
+          words !== undefined &&
+          (known.length === 0 || known.some((one) => copy.ids.has(one)))
+        );
+      }),
+    );
+    for (const m of copy.said.toSorted((a, b) =>
+      a.time < b.time ? 1 : a.time > b.time ? -1 : 0,
+    )) {
+      const fits = [...free]
+        .filter(
+          (e) =>
+            e.words === m.words &&
+            e.isAgent === m.isAgent &&
+            (e.isTakenOver
+              ? isNear(e.time, m.time, 1000)
+              : !e.isAgent || isNear(e.time, m.time, 60_000)),
+        )
+        .toSorted((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
+      const one =
+        fits.findLast((e) => e.time <= m.time) ??
+        fits.find((e) => isNear(e.time, m.time, 60_000));
+      if (one === undefined) continue;
+      for (const same of fits)
+        if (
+          same === one ||
+          (same.time === one.time && same.thread !== one.thread)
+        ) {
+          free.delete(same);
+          out.add(same.id);
+        }
+    }
+  }
+  return out;
+}
+
+/** Whether an entry of Claude Code has an ID that isn't of the kind that its logs have. */
+function isStrange(item: Any): boolean {
+  const from = item.get("nativeItemRef");
+  return (
+    from.get("driver").text === "claudeAgent" &&
+    !/^(toolu|msg)_/.test(from.get("nativeId").text)
+  );
+}
+
+/** The entries of a thread that count, with what the app did after each in the same run. */
+function entriesOf(db: Database, thread: string) {
+  const all = select(
+    db,
+    `SELECT turn_item_id, run_id, provider_thread_id, type, payload_json FROM ${T3}turn_items WHERE thread_id = ? ORDER BY ordinal`,
+    thread,
+  )
+    .filter((row) => COUNTED.test(row.get("type").text))
+    .map((row) => {
+      const item = parsed(row.get("payload_json").text);
+      const run = row.get("run_id").text;
+      const type = row.get("type").text;
+      const native = item.get("nativeItemRef").get("nativeId").text;
+      const text = item.get("text").text;
+      // One that was taken over from a log has the form that it has there.
+      const [first] =
+        run === "" && type === "user_message" ? heard(text, "you") : [];
+      const plain =
+        first !== undefined && "text" in first
+          ? first.text
+          : quotesInThread(text.replace(DEEPEST, ""));
+      return {
+        id: row.get("turn_item_id").text,
+        thread,
+        run,
+        of: `${run}\n${row.get("provider_thread_id").text}`,
+        native: native.split(":")[0] ?? "",
+        time: timeOf(item),
+        isTakenOver: run === "",
+        isAgent: type === "assistant_message",
+        isAnswered: answersOf(item).length > 0,
+        words:
+          type.endsWith("_message") && (native === "" || isStrange(item))
+            ? core(plain)
+            : undefined,
+      };
+    });
+  return all.map((one, i) => ({
+    ...one,
+    after:
+      one.run === ""
+        ? []
+        : all
+            .slice(i + 1)
+            .filter((other) => other.of === one.of && other.native !== "")
+            .map((other) => other.native),
+  }));
 }
 
 /**
@@ -2312,7 +2535,7 @@ function threadsOf(
   read: (
     thread: (id: string, above: ReadonlyArray<string>) => string | undefined,
     entry: EntryOf,
-  ) => void,
+  ) => ReadonlyArray<Copy>,
   f: (session: Session) => void,
   wanted: (thread: Thread) => boolean = () => true,
   listed: Listed = {},
@@ -2345,16 +2568,40 @@ function threadsOf(
       ])
         if (session !== "" && !byId.has(session)) byId.set(session, id);
     const known = new Set<string>();
-    read(
+    const found = new Map<Copy, ReadonlyArray<string>>();
+    const behind = (copy: Copy) => {
+      const its = found.get(copy) ?? threadsBehind(db, threads, byId, copy);
+      found.set(copy, its);
+      return its;
+    };
+    const copies = read(
       (id, above) => {
         known.add(id);
         return [id, ...above]
           .map((one) => byId.get(one))
           .find((t) => t !== undefined);
       },
-      (pointer, thread) =>
-        entryIn(db, pointer, byId.get(pointer.origin ?? "") ?? thread),
+      (pointer, thread, copy) => {
+        const { origin = "" } = pointer;
+        const none = { source: origin, ids: new Set<string>(), said: [] };
+        const its = origin === "" ? [] : behind(copy ?? { id: "", ...none });
+        const own = thread === undefined ? [] : [thread];
+        return entryIn(
+          db,
+          pointer,
+          origin === "" ? own : [...new Set([...its, ...ups(own)])],
+        );
+      },
     );
+    /** These threads and those that they were forked from. */
+    function ups(all: ReadonlyArray<string>): ReadonlyArray<string> {
+      return all.flatMap((id) => {
+        const from = threads.get(id)?.forked;
+        const isThere = from !== undefined && threads.has(from);
+        return [id, ...(isThere ? ups([from]) : [])];
+      });
+    }
+    const isCopied = copiedIn(db, copies, behind, takenOver(threads));
     for (const thread of threads.values()) {
       let top = thread;
       for (let i = 0; i < 16; i++) {
@@ -2414,6 +2661,7 @@ function threadsOf(
           app === "" ? "t3" : appOf(app),
           (part, id, item) => {
             const run = thread.runs.get(id);
+            if (isCopied.has(item)) return true;
             if (thread.source !== undefined && part === "" && id === "")
               return isFromLog(item);
             return run === undefined
@@ -2423,6 +2671,7 @@ function threadsOf(
                   )
               : hasLog(run, part);
           },
+          (item) => isCopied.has(`question in ${item}`),
         ),
       );
     }
@@ -2446,14 +2695,17 @@ export function readEach(home: string, f: (session: Session) => void): void {
     home,
     false,
     (threadOf, entryOf) => {
-      readLogs(home, (session, above) => {
+      const { copies, countsIn } = copiesIn(home, threadOf);
+      readLogs(home, countsIn, (session, above) => {
         const thread = threadOf(ownId(session.id), above);
+        const copy = copies.find(({ id }) => id === session.id);
         const messages = [
           ...session.messages,
-          ...textsOf(session, thread, entryOf),
+          ...textsOf(session, thread, entryOf, copy),
         ];
         f({ ...session, messages, thread });
       });
+      return copies;
     },
     f,
   );
@@ -2461,7 +2713,7 @@ export function readEach(home: string, f: (session: Session) => void): void {
 
 /**
  * Calls `f` with what T3 Code alone has of the `wanted` threads in a real home folder, and answers with the thread of each
- * log. It knows the logs by their names, and doesn't open them.
+ * log. It knows the logs by their names, and reads only the copies of sessions without a log.
  */
 export function readThreads(
   home: string,
@@ -2504,6 +2756,7 @@ export function readThreads(
         copied(file, (db) => {
           for (const { id, above } of opencodeIn(db)) add(id, above);
         });
+    return (listed.copies ??= copiesIn(home, threadOf).copies);
   };
   threadsOf(home, true, read, f, wanted, listed);
   return out;
@@ -2572,9 +2825,10 @@ const textsOf = (
   { pointers = [] }: Session,
   thread: string | undefined,
   entryOf: EntryOf,
+  copy?: Copy,
 ): Array<Message> =>
   pointers.flatMap((pointer) => {
-    const said = entryOf(pointer, thread);
+    const said = entryOf(pointer, thread, copy);
     const { line, time } = pointer;
     return said === undefined || said.text.trim() === ""
       ? []
@@ -2595,7 +2849,7 @@ export function pointedTo(home: string): Array<Session> {
       if (!bytes.includes("Read the message with t3_thread_read ")) return;
       const session = codex(id, rows(bytes));
       const messages = textsOf(session, undefined, (one) =>
-        one.item === undefined ? undefined : entryIn(db, one, undefined),
+        one.item === undefined ? undefined : entryIn(db, one, []),
       );
       if (messages.length > 0)
         out.push({ ...session, messages, commands: [], touches: [] });
@@ -2606,19 +2860,143 @@ export function pointedTo(home: string): Array<Session> {
   return out;
 }
 
-function readLogs(home: string, f: Each): void {
-  const claudes = logsIn(home, ".claude/projects").filter((f) =>
-    f.endsWith(".jsonl"),
+const claudesIn = (home: string) =>
+  logsIn(home, ".claude/projects").filter((f) => f.endsWith(".jsonl"));
+
+/** The app's IDs of the tools and the answer in a line, and when it has none, its time and content instead. */
+function namesOf({ json }: Row): {
+  readonly ids: ReadonlyArray<string>;
+  readonly line?: string;
+} {
+  const ids = json
+    .get("message")
+    .get("content")
+    .list.map((block) => {
+      const type = block.get("type").text;
+      if (type === "tool_use") return block.get("id").text;
+      if (type === "tool_result") return block.get("tool_use_id").text;
+      return json.get("message").get("id").text;
+    })
+    .filter((id) => id !== "");
+  // A copy can end between a question and its answer.
+  if (json.get("toolUseResult").get("answers").fields.length > 0)
+    ids.push(...ids.map((id) => `answer to ${id}`));
+  const content = json.get("message").value ?? json.get("attachment").value;
+  return content === undefined || ids.length > 0
+    ? { ids }
+    : { ids, line: `${json.get("timestamp").text} ${JSON.stringify(content)}` };
+}
+
+/** Where each line counts that was copied into a log of Claude Code, and what the copies have from sessions without a log. */
+function copiesIn(
+  home: string,
+  threadOf: (id: string, above: ReadonlyArray<string>) => string | undefined,
+): {
+  readonly copies: ReadonlyArray<Copy>;
+  readonly countsIn: (file: string) => (row: Row) => boolean;
+} {
+  const claudes = claudesIn(home);
+  const known = new Set(claudes.map((file) => path.basename(file, ".jsonl")));
+  const originOf = ({ json }: Row) =>
+    json.get("forkedFrom").get("sessionId").text;
+  /** A line that was copied from a session whose log is gone. */
+  const isLast = (row: Row) =>
+    originOf(row) !== "" && !known.has(originOf(row));
+  const copies = claudes.flatMap((file) => {
+    const bytes = fs.readFileSync(file);
+    if (!bytes.includes('"forkedFrom"')) return [];
+    const all = rows(bytes);
+    const lines = all.filter(isLast);
+    const [first] = lines;
+    if (first === undefined) return [];
+    const id = path.basename(file, ".jsonl");
+    const { messages, pointers = [] } = claude(id, false, lines);
+    const copy: Copy = {
+      id,
+      source: originOf(first),
+      ids: new Set(
+        lines.flatMap((row) => [
+          ...namesOf(row).ids,
+          row.json.get("forkedFrom").get("messageUuid").text,
+        ]),
+      ),
+      said: [...messages, ...pointers].map(({ time, text = "", ...one }) => ({
+        time,
+        isAgent: "role" in one && one.role === "agent",
+        words: core(text),
+      })),
+    };
+    const start = first.json.get("timestamp").text;
+    return [{ file, copy, start, hasThread: threadOf(id, []) !== undefined }];
+  });
+  // Those of a thread come first, then in the order of the folders and of the names in each.
+  const place = (file: string) => `${path.dirname(file)}\0${file}`;
+  copies.sort((a, b) =>
+    a.hasThread === b.hasThread
+      ? Buffer.compare(Buffer.from(place(a.file)), Buffer.from(place(b.file)))
+      : a.hasThread
+        ? -1
+        : 1,
   );
-  const ids = new Set(claudes.map((f) => path.basename(f, ".jsonl")));
+  /** The lines of each log that has the start of one of these copies, too. */
+  const others = new Map<
+    string,
+    { readonly own: ReadonlySet<string>; readonly copied: ReadonlySet<string> }
+  >();
   for (const file of claudes) {
+    const bytes = fs.readFileSync(file);
+    if (!copies.some((c) => c.file !== file && bytes.includes(c.start)))
+      continue;
+    const all = rows(bytes);
+    const names = (lines: ReadonlyArray<Row>) =>
+      new Set(
+        lines.flatMap((row) => {
+          const { ids, line } = namesOf(row);
+          return line === undefined ? ids : [line];
+        }),
+      );
+    others.set(file, {
+      own: names(all.filter((row) => originOf(row) === "")),
+      copied: names(all.filter(isLast)),
+    });
+  }
+  return {
+    copies: copies.map(({ copy }) => copy),
+    countsIn: (file) => {
+      const at = copies.findIndex((c) => c.file === file);
+      const before = new Set(
+        copies.slice(0, Math.max(at, 0)).map((c) => c.file),
+      );
+      return (row) => {
+        if (originOf(row) === "") return true;
+        if (!isLast(row)) return false;
+        const { ids, line } = namesOf(row);
+        const all = line === undefined ? ids : [line];
+        const isIn = (names: ReadonlySet<string> | undefined) =>
+          all.length > 0 && all.every((name) => names?.has(name) === true);
+        return ![...others].some(
+          ([other, { own, copied }]) =>
+            other !== file &&
+            (isIn(own) || (before.has(other) && isIn(copied))),
+        );
+      };
+    },
+  };
+}
+
+function readLogs(
+  home: string,
+  countsIn: (file: string) => (row: Row) => boolean,
+  f: Each,
+): void {
+  for (const file of claudesIn(home)) {
     const isSubagent = file.includes("/subagents/");
     f(
       claude(
         path.basename(file, ".jsonl"),
         isSubagent,
         rows(fs.readFileSync(file)),
-        ids,
+        countsIn(file),
       ),
       aboveIn(file),
     );

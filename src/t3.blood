@@ -83,15 +83,52 @@ fn Item.asked(i: Item, top: std.json.Cursor, mut log: past.entry.Log) fails { st
     if past.json.field(top, "questions")? is .Some(questions) {
         past.json.each(questions) { q => i.said(.Agent, past.claude.asked(q)?, mut log) }?
     }
-    let answer = past.json.field(top, "questionAnswer")? ?? return
-    let rest = past.json.field(answer, "answers")? ?? return
-    if rest.kind()? != .Object { return }
+    let rest = answers(top)? ?? return
     let role: past.entry.Role = if past.json.field(top, "answeredBy")? is .Some(_) { .LeadAgent } else { .You }
+    // An answer can come hours after its question. It ends the entry.
+    let end = past.json.text_in(top, "completedAt")?
+    let answer = Item { number: i.number, time: if end.is_empty() { i.time.clone() } else { end } }
     while rest.next_field()? is .Some(f) {
         let text = past.json.text(f.value)?
         for word in past.json.texts(f.value)? { past.text.Seam.Line.add(mut text, word) }
-        i.said(role, text, mut log)
+        answer.said(role, text, mut log)
     }
+}
+
+/// The answers in an entry about questions, or nothing when nobody answered.
+fn answers(top: std.json.Cursor) -> Option<std.json.Cursor> fails { std.json.Bad } {
+    let answer = past.json.field(top, "questionAnswer")? ?? return .None
+    let all = past.json.field(answer, "answers")? ?? return .None
+    if all.kind()? == .Object { .Some(all) } else { .None }
+}
+
+/// The field with the questions. No text has these bytes, because a quote inside a text is written in another way.
+const QUESTIONS: str = "\"questions\":"
+
+/// Gives that field another name in the entry that starts at `from`, so that only the answers count.
+pub fn hide_questions(mut lines: std.bytes.Bytes, from: u64) {
+    let at = std.bytes.find(lines.view_of(), from, lines.len(), QUESTIONS)
+    while at < lines.len() {
+        lines.set(at + 1, '_')
+        at = std.bytes.find(lines.view_of(), at, lines.len(), QUESTIONS)
+    }
+}
+
+/// The request that `line`, an entry about questions, has the answers to, or empty when nobody answered.
+pub fn answered(line: [u8]) -> str fails { std.json.Bad } {
+    let top = std.json.Cursor.new(line)
+    if answers(top)? is .Some(_) { past.json.text_in(top, "requestId")? } else { "" }
+}
+
+/// How the ID of a message starts that T3 Code made of the answers to a request. The ID of the request comes after that.
+const TO_REQUEST: str = "async-answer:"
+
+/// The request that `line`, an entry about a message, has the answers to, or empty. When the agent didn't wait for them, T3
+/// Code notes them twice: in the entry about the questions, and as such a message.
+pub fn answer_to(line: [u8]) -> str fails { std.json.Bad } {
+    if std.bytes.find(line, 0, line.len(), TO_REQUEST) == line.len() { return "" }
+    let id = past.json.text_in(std.json.Cursor.new(line), "messageId")?
+    if id.starts_with(TO_REQUEST) { id[TO_REQUEST.len()..].clone() } else { "" }
 }
 
 /// What T3 Code has in place of a command while it makes a worktree for a thread.
@@ -312,6 +349,12 @@ pub fn words(text: str) -> str {
     out.to_str() ?? ""
 }
 
+/// The words of a message that T3 Code took over from the log of an app. It has the form that the log has.
+pub fn words_taken_over(line: [u8]) -> str {
+    for m in passed_on((try past.json.text_in(std.json.Cursor.new(line), "text")).ok() ?? "") { return words(m.text) }
+    ""
+}
+
 fn without_effort(text: str) -> str { if text.starts_with(EFFORT) { text[EFFORT.len()..].clone() } else { text.clone() } }
 
 /// Adds the message that `p` points to. `line` is its entry in the database.
@@ -444,7 +487,7 @@ fn unwrapped(text: str) -> str {
         // This one can have a line above it with no blank one between them.
         let bare = own.trim_end()
         let line = match (try bare.rfind("\n")).ok() { .Some(at) => at + 1, .None => 0 }
-        if bare[line..].starts_with(SOUND) && bare.ends_with("]") {
+        if is_sound(bare[line..]) {
             own = bare[0..line].trim_end()
             continue
         }
@@ -464,6 +507,13 @@ const SKILL: str = " [The user invoked this skill. Follow the instructions at: "
 
 /// How the line starts that names a sound for an app that hears it, when the message has several files.
 const SOUND: str = "[Audio from "
+
+/// Whether this is such a line. The person can write one like it, but hardly with a path to a sound.
+fn is_sound(line: str) -> bool {
+    if !line.starts_with(SOUND) || !line.ends_with("]") { return false }
+    let path = std.text.lower(line[SOUND.len()..line.len() - 1])
+    (path.contains("/") || path.contains("\\")) && (path.ends_with(".wav") || path.ends_with(".m4a"))
+}
 
 /// How the block starts that tells an app where it runs.
 const RUNTIME: str = "<runtime_info>In case you're asked: you are running in T3 Code"

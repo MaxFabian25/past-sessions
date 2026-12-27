@@ -136,7 +136,7 @@ fn style(json: bool) -> past.print.Style needs { std.sys.Env, std.sys.Stdio } {
 }
 
 /// Looks for the logs, and says so when there are none.
-fn logs() -> past.logs.Found needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+fn logs() -> past.logs.Found needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
     let found = past.logs.all()
     for t in found.troubles { past.out.note(t.told()) }
     if found.files.is_empty() && found.troubles.is_empty() { past.out.note("there are no logs in ${past.out.either(found.roots)}") }
@@ -219,7 +219,8 @@ fn summary(tally: past.scan.Tally, files: Vec<past.logs.File>, matches: u64) -> 
         let file = files[s.file]
         let up = if !file.lead.is_empty() { file.lead.clone() } else if !file.parent.is_empty() { file.parent.clone() } else { s.parent.clone() }
         let whole = wholes.lookup(up) ?? up
-        if whole != file.whole() { parents.insert(file.whole(), whole) }
+        // Several logs can be of one session, and not each of them names what started it. The first one that does counts.
+        if !whole.is_empty() && whole != file.whole() && !parents.contains(file.whole()) { parents.insert(file.whole(), whole) }
     }
     let all: Set<str> = Set.new()
     let with: Set<str> = Set.new()
@@ -240,7 +241,7 @@ fn summary(tally: past.scan.Tally, files: Vec<past.logs.File>, matches: u64) -> 
 }
 
 fn sessions(which: Which) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { cli.Usage } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { cli.Usage } {
     let since = start(which)?
     let found = logs()
     let app = asked_app(which, found)?
@@ -333,6 +334,25 @@ fn beside(files: Vec<past.logs.File>, k: u64) -> Vec<u64> {
     out
 }
 
+/// The logs elsewhere that are copies of sessions of the thread that `files[k]` stands for, and have a part of it.
+fn copies_of(files: Vec<past.logs.File>, k: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if files[k].taken.is_empty() { return out }
+    let known = past.logs.known(files)
+    for i in 0..files.len() {
+        if files[i].thread != files[k].thread && files[i].kin.contains(files[k].thread) && files[i].is_last_of(known) { out.push(i) }
+    }
+    out
+}
+
+/// The one thread whose ID is `wanted` or starts with it and that isn't in the list, because a copy has all of it, and that copy.
+fn copy_of(found: past.logs.Found, wanted: str) -> Option<(str, u64)> {
+    if found.copied.lookup(wanted) is .Some(k) { return .Some((wanted.clone(), k)) }
+    let all: Vec<(str, u64)> = []
+    found.copied.for_each { thread, k => if thread.starts_with(wanted) { all.push((thread.clone(), k)) } }
+    if all.len() == 1 { .Some(all[0].clone()) } else { .None }
+}
+
 /// A session and the line of it that `text` names, such as `7c1e52d0:28`. The line is 0 when it names none.
 fn split(text: str) -> (str, u64) {
     let at = (try text.rfind(":")).ok() ?? return (text.clone(), 0)
@@ -342,7 +362,7 @@ fn split(text: str) -> (str, u64) {
 }
 
 fn show(of: Show) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { cli.Usage } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { cli.Usage } {
     let wanted = of.session.clone()
     let line: u64 = 0
     let (before, number) = split(of.session)
@@ -350,13 +370,20 @@ fn show(of: Show) -> u8
     let found = logs()
     let (name, all) = fitting(found.files, wanted)
     // The ID of a thread can have colons too.
-    if all.is_empty() && before != wanted {
+    if all.is_empty() && before != wanted && copy_of(found, wanted) is .None {
         if number == 0 { fail cli.refuse("past: '${of.session}' isn't a SESSION:LINE, such as 7c1e52d0:28") }
         wanted = before
         line = number
         let again = fitting(found.files, wanted)
         name = again.0
         all = again.1
+    }
+    if all.is_empty() && copy_of(found, wanted) is .Some((thread, copy)) {
+        past.out.note("the logs of thread $thread are gone. This copy has all of it:")
+        past.out.note(found.files[copy].id.clone())
+        all.push(copy)
+        // A line of the thread is another one in the copy.
+        line = 0
     }
     if all.is_empty() {
         past.out.note("no session starts with '$wanted'")
@@ -380,6 +407,11 @@ fn show(of: Show) -> u8
         if !others.is_empty() {
             past.out.note("that is what no log has. This thread also ran in ${past.out.counted(others.len(), "session that has", "sessions that have")} one:")
             for k in 0..std.num.min(others.len(), 10) { past.out.note(found.files[others[k]].id.clone()) }
+        }
+        let copies = if line == 0 { copies_of(found.files, all[0]) } else { [] }
+        if !copies.is_empty() {
+            past.out.note("more of this thread is in ${past.out.counted(copies.len(), "copy", "copies")} of its sessions:")
+            for k in 0..std.num.min(copies.len(), 10) { past.out.note(found.files[copies[k]].id.clone()) }
         }
         out.end(status(outcome.shown, outcome.skipped > 0))
     } catch { problem => {

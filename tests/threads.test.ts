@@ -163,6 +163,60 @@ describe("a thread whose app has no log of it", () => {
     expect(run(home, ["touched", "other.ts"]).exitCode).toBe(1);
   });
 
+  test("an answer counts once, when the agent went on before it", () => {
+    // T3 Code has the answer in the entry about the question, and in a message with both. The question came two seconds
+    // before midnight, and the answer three after it.
+    const home = homeOf(
+      inT3(
+        [
+          { you: "Look at the lagoon" },
+          { asks: "Which heron?", options: [["Grey"]], answer: "Blue heron" },
+          {
+            asks: "Which nest?",
+            options: [["Low"]],
+            answer: "High",
+            live: true,
+          },
+          { agent: "I looked" },
+        ],
+        { gone: true },
+        { start: "2026-12-01T23:59:18.000Z" },
+      ),
+    );
+    const said = (...more: ReadonlyArray<string>) => {
+      const { stdout, stderr } = run(home, ["said", ...more, "--json"], {
+        TZ: "UTC",
+      });
+      expect(stderr).toBe("");
+      return answersIn(stdout).map(
+        ({ role = "", text = "", time = "" }) =>
+          `${time.slice(8, 19)} ${role}: ${text.split("\n").join(" | ")}`,
+      );
+    };
+    const question = "01T23:59:58 agent: Which nest? | - Low: A choice";
+    const answer = "02T00:00:03 you: High";
+    expect(said("nest")).toEqual([question]);
+    expect(said("high")).toEqual([answer]);
+    expect(said("high", "--since", "2026-12-02")).toEqual([answer]);
+    expect(said("nest", "--since", "2026-12-02")).toEqual([]);
+    expect(said("heron")).toEqual([
+      "01T23:59:43 you: Blue heron",
+      "01T23:59:38 agent: Which heron? | - Grey: A choice",
+    ]);
+    expect(shown(home, THREAD)).toHaveLength(6);
+    // Without that entry, or without the answer in it, the message is all that there is.
+    const message = "02T00:00:03 you: Which nest? | High";
+    const about = `type = 'user_input_request' AND payload_json LIKE '%Which nest%'`;
+    change(
+      home,
+      `UPDATE ${P}turn_items SET payload_json = json_set(payload_json, '$.questionAnswer', NULL) WHERE ${about}`,
+    );
+    expect(said("nest")).toEqual([message, question]);
+    change(home, `DELETE FROM ${P}turn_items WHERE ${about}`);
+    expect(said("nest")).toEqual([message]);
+    expect(said("high")).toEqual([message]);
+  });
+
   test("the first message is the title until T3 Code has one", () => {
     for (const title of ["New thread", "Untitled thread"])
       expect(
@@ -832,6 +886,57 @@ const saidIn = (home: string, ...words: ReadonlyArray<string>) => {
     thread,
   }));
 };
+
+test("the number of sessions doesn't depend on which log a search reads first", () => {
+  // The log of a subagent names the session that started it. The entries that only its thread has name none.
+  const first = story([{ you: "Count the herons" }], {
+    app: "codex",
+    id: apart(1),
+  });
+  const others = [2, 3, 4, 5, 6, 7].map((n) => {
+    const more = { app: "codex", id: apart(n), parent: first.id } as const;
+    const unsent = [{ you: "Another heron" }];
+    const thread = `thread:${String(n)}`;
+    // Its log takes longer to read than its entries, so these are mostly read first.
+    const steps = [{ you: "One heron" }, { agent: "x".repeat(2_000_000) }];
+    return inT3(steps, { thread, unsent }, more);
+  });
+  const home = homeOf(first, ...others);
+  const lines = Array.from({ length: 20 }, () =>
+    last(run(home, ["said", "heron"]).stdout),
+  );
+  // Six subagents have two messages each, and all of that is one session.
+  expect([...new Set(lines)]).toEqual(["13 matches in 1 of 1 session."]);
+});
+
+test("a thread whose logs name two sessions above it is a part of the one that its first log names", () => {
+  const app = "codex";
+  const day = (n: number) => `2026-12-0${String(n)}T10:00:00.000Z`;
+  const above = (n: number, you: string) =>
+    story([{ you }], { app, id: apart(n), start: day(n) });
+  const below = (n: number, parent: number, length: number) =>
+    inT3(
+      [{ you: "One heron" }, { agent: "x".repeat(length) }],
+      { thread: "thread:shared" },
+      { app, id: apart(n), start: day(n), parent: apart(parent) },
+    );
+  // A search reads the longest log first, and here that is one or the other.
+  for (const [first = 0, second = 0] of [
+    [10, 2_000_000],
+    [2_000_000, 10],
+  ]) {
+    const home = homeOf(
+      above(1, "Count the herons"),
+      above(2, "Feed the geese"),
+      below(3, 1, first),
+      below(4, 2, second),
+    );
+    const lines = Array.from({ length: 5 }, () =>
+      last(run(home, ["said", "heron"]).stdout),
+    );
+    expect([...new Set(lines)]).toEqual(["3 matches in 1 of 2 sessions."]);
+  }
+});
 
 describe("messages that T3 Code took over from elsewhere", () => {
   const OLD: ReadonlyArray<Step> = [
@@ -2233,7 +2338,8 @@ describe("the database", () => {
       if (notes === "") return found;
       // On a busy computer, the writer can be faster than each try to read, and the answer says so.
       expect(notes).toContain(CHANGING);
-      expect(await child.exited).toBe(2);
+      // It can still have found something in the other thread.
+      expect(await child.exited).toBe(found === "" ? 2 : 0);
       return undefined;
     };
     let newest = -1;

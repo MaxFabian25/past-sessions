@@ -1106,6 +1106,8 @@ export function database(
     const db = new Database(file, { create: true });
     db.run(`PRAGMA page_size = ${String(pageSize)}`);
     db.run("PRAGMA journal_mode = WAL");
+    // Nothing here has to outlive a power cut, and on a busy disk each wait for it takes seconds.
+    db.run("PRAGMA synchronous = OFF");
     db.run("PRAGMA wal_autocheckpoint = 0");
     for (const sql of tables) db.run(sql);
     const half = Math.floor(inserts.length / 2);

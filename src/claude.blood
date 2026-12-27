@@ -69,6 +69,78 @@ pub fn copied_from(line: [u8]) -> str fails { std.json.Bad } {
     match past.json.field(std.json.Cursor.new(line), "forkedFrom")? { .Some(from) => past.json.text_in(from, "sessionId")?, .None => "" }
 }
 
+/// What a line has in common with a copy of it.
+pub struct Named {
+    /// The app's IDs of its tools and its answer.
+    pub ids: Vec<str>
+    /// Its time and words when it has a message without such an ID, or else empty.
+    pub rest: str = ""
+    /// The session that it was copied from, and its ID there, or empty.
+    pub origin: str = ""
+    pub there: str = ""
+}
+
+/// Reads that from `line` in one go, because the copies of long sessions have hundreds of thousands of them.
+pub fn named(line: [u8]) -> Named fails { std.json.Bad } {
+    let out = Named { ids: [] }
+    let time = ""
+    let words: Option<str> = .None
+    let is_answered = false
+    let rest = std.json.Cursor.new(line)
+    while rest.next_field()? is .Some(f) {
+        if f.key_eq("timestamp") { time = past.json.text(f.value)? }
+        else if f.key_eq("message") { words = .Some(words_beside(f.value, mut out.ids)?) }
+        else if f.key_eq("toolUseResult") { is_answered = has_answers(f.value)? }
+        else if f.key_eq("attachment") {
+            if past.json.field(f.value, "prompt")? is .Some(prompt) { words = .Some(past.json.message(prompt)?) }
+        } else if f.key_eq("forkedFrom") {
+            out.origin = past.json.text_in(f.value, "sessionId")?
+            out.there = past.json.text_in(f.value, "messageUuid")?
+        }
+    }
+    if out.ids.is_empty() && words is .Some(text) { out.rest = "$time ${std.hash.xxh64(text, 0)}" }
+    if is_answered { for k in 0..out.ids.len() { out.ids.push(answer_to(out.ids[k])) } }
+    out
+}
+
+/// What stands for the person's answer to the questions of a tool. A copy can end between the two, and has only the tool then.
+pub fn answer_to(tool: str) -> str { "answer to $tool" }
+
+/// Whether the person answered a question in `result`, which a tool gave back.
+fn has_answers(result: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let answers = past.json.field(result, "answers")? ?? return false
+    answers.kind()? == .Object && answers.next_field()? is .Some(_)
+}
+
+/// Adds the app's IDs of what is in `message` to `ids`. Gives its words when it has none.
+fn words_beside(message: std.json.Cursor, mut ids: Vec<str>) -> str fails { std.json.Bad } {
+    let .Some(content) = past.json.field(message, "content")? else { return "" }
+    past.json.each(content) { block =>
+        let id = match past.json.text_in(block, "type")? {
+            "tool_use" => past.json.text_in(block, "id")?,
+            "tool_result" => past.json.text_in(block, "tool_use_id")?,
+            _ => past.json.text_in(message, "id")?,
+        }
+        if !id.is_empty() && !ids.contains(id) { ids.push(id) }
+    }?
+    if ids.is_empty() { past.json.message(content)? } else { "" }
+}
+
+/// Whether `line` has only what a tool gave back, and no answer of the person. The line that started it has the same ID.
+pub fn is_result(line: [u8]) -> bool {
+    std.bytes.find(line, 0, line.len(), "\"type\":\"tool_result\"") < line.len()
+        && std.bytes.find(line, 0, line.len(), "\"answers\":{\"") == line.len()
+        && std.bytes.find(line, 0, line.len(), "\"type\":\"text\"") == line.len()
+        && std.bytes.find(line, 0, line.len(), "\"type\":\"assistant\"") == line.len()
+}
+
+/// How the app's IDs of answers and tools start.
+pub const ANSWER: str = "msg_"
+pub const TOOL: str = "toolu_"
+
+/// Whether `id` is the app's ID of a tool or an answer.
+pub fn is_id(id: str) -> bool { id.starts_with(TOOL) || id.starts_with(ANSWER) }
+
 /// Adds what `line` says to `log`.
 pub fn read(line: [u8], number: u64, want: past.entry.Want, mut log: past.entry.Log) fails { std.json.Bad } {
     let top = std.json.Cursor.new(line)

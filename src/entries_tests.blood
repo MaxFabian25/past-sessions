@@ -699,6 +699,10 @@ test "T3 Code: what it puts below a message, and other words above it" {
     }
     assert passed("See [Attached image \"a.png\" is saved at: /a.png]") == "Person: See [Attached image \"a.png\" is saved at: /a.png]"
     assert passed("Hello\n[Audio from /a.wav]") == "Person: Hello"
+    assert passed("Hello\n[Audio from C:\\a\\B.M4A]") == "Person: Hello"
+    for own in ["[Audio from the lagoon] Count the nests [twice]", "[Audio from the lagoon]", "Hello\n[Audio from the lagoon]", "[Audio from a.wav]", "[Audio from /a.mp3]"] {
+        assert passed(own) == "Person: $own"
+    }
     assert passed("See [Audio from /a.wav]") == "Person: See [Audio from /a.wav]"
     assert passed("Hello\n\n[Audio from /a.wav] is loud") == "Person: Hello\n\n[Audio from /a.wav] is loud"
     assert passed("Hello\n\n[Attached is the plan]") =="Person: Hello\n\n[Attached is the plan]"
@@ -843,6 +847,35 @@ test "Claude Code: a copy that T3 Code shortens" {
         for k in 0..lines.len() { past.claude.read(lines[k], k + 1, .All, mut log)? }
         assert log.pointers.len() == left && log.strange.is_empty()
     }
+}
+
+test "Claude Code: what a line has in common with a copy of it" {
+    let line = "{\"type\":\"KIND\",\"timestamp\":\"t\",\"uuid\":\"u\",\"message\":{\"id\":\"msg_1\",\"content\":[ALL]}}"
+    let use = "{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"input\":{\"a\":{\"type\":\"tool_result\"}}}"
+    let result = "{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\",\"content\":CONTENT}"
+    let text = "{\"type\":\"text\",\"text\":\"Hello\"}"
+    let ways: Vec<(str, str, Vec<str>, bool)> = [
+        ("assistant", text.clone(), ["msg_1"], false), ("assistant", use.clone(), ["toolu_1"], false), ("assistant", "$text,$use", ["msg_1", "toolu_1"], false),
+        ("user", result.replace("CONTENT", "\"a \\\"type\\\":\\\"text\\\" b\""), ["toolu_1"], true),
+        // The person can have written something beside it, so these have to be read.
+        ("user", result.replace("CONTENT", "[$text]"), ["toolu_1"], false), ("user", "${result.replace("CONTENT", "\"\"")},$text", ["toolu_1", "msg_1"], false),
+        // The person answered a question there, and a copy can end before that.
+        ("user\",\"toolUseResult\":{\"answers\":{\"Which?\":\"Grey\"}},\"a\":\"", result.replace("CONTENT", "\"\""), ["toolu_1", "answer to toolu_1"], false),
+        ("user\",\"toolUseResult\":{\"answers\":{}},\"a\":\"", result.replace("CONTENT", "\"\""), ["toolu_1"], true),
+    ]
+    for (kind, all, ids, is_result) in ways {
+        let one = line.replace("KIND", kind).replace("ALL", all)
+        assert past.claude.named(one)?.ids == ids && past.claude.is_result(one) == is_result
+    }
+    // A message to the agent has no ID. The app can write the same words in another way, and a copy has the same time.
+    let said = "{\"type\":\"user\",\"message\":{\"content\":\"a < b\"},\"timestamp\":\"t\"}"
+    let copy = "{\"forkedFrom\":{\"sessionId\":\"s\",\"messageUuid\":\"u\"},\"timestamp\":\"t\",\"message\":{\"content\":\"a \\u003c b\"}}"
+    let a = past.claude.named(said)?
+    let b = past.claude.named(copy)?
+    assert a.ids.is_empty() && !a.rest.is_empty() && a.rest == b.rest && a.origin.is_empty() && b.origin == "s" && b.there == "u"
+    assert past.claude.named(said.replace("\"t\"", "\"t2\""))?.rest != a.rest && past.claude.named(said.replace("<", ">"))?.rest != a.rest
+    let typed = "{\"type\":\"attachment\",\"timestamp\":\"t\",\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"a < b\"}}"
+    assert past.claude.named(typed)?.rest == a.rest && past.claude.named(typed.replace("prompt", "other"))?.rest.is_empty()
 }
 
 test "T3 Code: what stands above the message of the person" {
