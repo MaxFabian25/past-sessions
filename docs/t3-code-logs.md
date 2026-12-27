@@ -68,6 +68,52 @@ When an app goes on with such a thread, it gets the old messages as history, and
 
 **An app can go on under a new ID,** for example when it shortens a long session. T3 Code then has the new ID in `provider_threads`, and the older ones only in `run_attempts`. The logs of both belong to the thread.
 
+### Copies of a session
+
+Someone can go on with a session of Claude Code as a new one (`claude --resume … --fork-session`). T3 Code does the same when you fork a thread, and when it shortens a long session in the background. The new log starts with a copy of the old lines, and each copied line names the session just before it (`forkedFrom`). So the same message can be in several logs and in the database.
+
+**One rule decides where each message, command and changed file comes from.** It is the first of these three that has it:
+
+1. The log of the session that it was written in.
+2. The first log with a copy of it. The logs that belong to a thread come first, and then `past` goes by the names of the folders and the files.
+3. T3 Code's database.
+
+`past` asks this for each message, command and file, and never for a whole session, because a copy can end earlier than the session did. The table has every combination, for a session A with the runs 1 and 2, a copy B that adds run 3, and a copy C that adds run 4. [copies.test.ts](../tests/copies.test.ts) tests each row three times: with the copies in the thread of A, in forked threads, and in a terminal.
+
+| Logs that are there | What was copied                            | Run 1 | Run 2            | Run 3 | Run 4 |
+| ------------------- | ------------------------------------------ | ----- | ---------------- | ----- | ----- |
+| A                   |                                            | A     | A                |       |       |
+| none                |                                            | T3    | T3               |       |       |
+| A and B             | all of A, or run 1 only                    | A     | A                | B     |       |
+| B                   | all of A                                   | B     | B                | B     |       |
+| B                   | run 1 only                                 | B     | T3               | B     |       |
+| B                   | run 1 only, and the database can't be read | B     | missing, a note  | B     |       |
+| B                   | run 1 only, and T3 Code isn't there        | B     | missing, no note | B     |       |
+| A, B and C          | B copies A, C copies B                     | A     | A                | B     | C     |
+| A and C             | the same                                   | A     | A                | C     | C     |
+| B and C             | the same                                   | B     | B                | B     | C     |
+| C                   | the same                                   | C     | C                | C     | C     |
+| C                   | B copies run 1 only, C copies B            | C     | T3               | C     | C     |
+| B and C             | the same                                   | B     | T3               | B     | C     |
+| B and C             | both copy A                                | B     | B                | B     | C     |
+| B and C             | B copies run 1 only, C copies all of A     | B     | C                | B     | C     |
+
+It is the same when T3 Code took A over from a terminal, except that it takes no commands and files over. It also deletes most commands and changed files of old runs. When a copy has them, they come from there, and otherwise nothing has them any more.
+
+**How `past` knows that two are the same.** A tool and an answer have an ID of the app (`toolu_…`, `msg_…`). Copies keep it, and T3 Code has it in `nativeItemRef`, and at the end of its own ID of the entry (`turn_item_id`). That one is in an index, so `past` compares these without reading the entries. It also names the app, and what Codex, Antigravity, or OpenCode wrote in the thread is in no copy of a session of Claude Code. These three have no ID that both sides know:
+
+- **A message to the agent, in two logs,** has the same time and the same words.
+- **A message to the agent, in a copy and the database,** has the same words. When the thread has several with these words, it is the last one before the line in the copy. It is never one whose run went on with tools or answers that the copy lacks, because then the copy ended before it. A message that T3 Code took over from a terminal also has to have the same time.
+- **Some answers of the agent** have an ID in the database that no log has. They go by their words, too, and the two times are at most a minute apart.
+
+**A question and your answer to it share the ID of one tool,** and a copy can end between the two. When the copy has the question only, the answer still comes from the database.
+
+**T3 Code notes some answers twice.** When the agent didn't wait for your answer, that is in the entry about the question, and also in a message with the question above it (`messageId` starts with `async-answer:`). `past` takes the entry about the question, which has the ID that a log has. It takes the message only when that entry is gone or has no answer.
+
+**What the name in `forkedFrom` can't tell:** a copy of a copy names only the last session, and has the messages of all before it. So `past` also looks in the threads that the thread was forked from, and in the threads that T3 Code made for a session from a terminal. It also looks up which threads have 16 of the tools and answers in the copy, from the first to the last one and as far apart. So a thread can still be missed when the copy has only a short piece of it, between the pieces of other sessions whose logs are gone, too. Then the messages in it are found twice.
+
+**When a copy has all of a thread,** the thread isn't a session of its own in the list any more. `past show` with its ID opens the copy. OpenCode has copies, too, with new IDs for everything in them. When the first session is deleted there, and T3 Code still has it, a message can be found twice. Codex can fork a session, too. None of the 136 logs of Codex on the PC was such a fork, so what `past` makes of one wasn't tried.
+
 **A log of a subagent** belongs to the thread that T3 Code made for it. For Claude Code, the IDs in `subagents` say which one. For the others, `past` takes such a thread as one that has a log when the thread above it has one.
 
 ## What the results show
@@ -83,16 +129,16 @@ A deleted thread is left out, and the log of its app is still found. Archived th
 
 ## Entries
 
-| `type`               | What it holds                                                                                                             | What `past` makes of it                                                                                                     |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `user_message`       | A message to the agent, with who wrote it in `createdBy`                                                                  | See the next section                                                                                                        |
-| `assistant_message`  | What the agent said                                                                                                       | A message of the agent                                                                                                      |
-| `proposed_plan`      | A plan of the agent                                                                                                       | A message of the agent                                                                                                      |
-| `user_input_request` | Questions of the agent, and the answers                                                                                   | A message of the agent, and one of yours, or of the `lead agent` that answered for you                                      |
-| `command_execution`  | A command, how it ended, and what it printed                                                                              | A command                                                                                                                   |
-| `file_change`        | A file that the agent changed, or several in `changes`                                                                    | Files                                                                                                                       |
-| `dynamic_tool`       | Another tool. Those that read a file are called `read`, `read_file`, `view`, or `view_image`, in capital or small letters | A file that was read, and otherwise nothing                                                                                 |
-| `subagent`           | A task for another agent, and its result                                                                                  | Nothing, because that agent has a thread of its own. Both count as messages of the agent when it worked on another computer |
+| `type`               | What it holds                                                                                                             | What `past` makes of it                                                                                                            |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `user_message`       | A message to the agent, with who wrote it in `createdBy`                                                                  | See the next section                                                                                                               |
+| `assistant_message`  | What the agent said                                                                                                       | A message of the agent                                                                                                             |
+| `proposed_plan`      | A plan of the agent                                                                                                       | A message of the agent                                                                                                             |
+| `user_input_request` | Questions of the agent, and the answers                                                                                   | A message of the agent, and one of yours with the time of the answer (`completedAt`), or of the `lead agent` that answered for you |
+| `command_execution`  | A command, how it ended, and what it printed                                                                              | A command                                                                                                                          |
+| `file_change`        | A file that the agent changed, or several in `changes`                                                                    | Files                                                                                                                              |
+| `dynamic_tool`       | Another tool. Those that read a file are called `read`, `read_file`, `view`, or `view_image`, in capital or small letters | A file that was read, and otherwise nothing                                                                                        |
+| `subagent`           | A task for another agent, and its result                                                                                  | Nothing, because that agent has a thread of its own. Both count as messages of the agent when it worked on another computer        |
 
 `reasoning`, `checkpoint`, `notification`, and the others are left out, and so are types that come later: `past` doesn't name them.
 

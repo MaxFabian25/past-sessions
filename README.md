@@ -62,7 +62,7 @@ payments-api · Claude Code · Keep the connection pool small
 
 `past show 7c1e52d0` prints a whole session, and `past show 7c1e52d0:20` prints the ten entries around line 20 of its log. OpenCode has no log with lines, so there the number is the message's place in the session.
 
-**What about T3 Code?** It runs the other apps, and it keeps what happened in a database of its own. `past` finds a message once, wherever it is: in the log of the app, or in T3 Code's database when that log is gone or the app is one that `past` doesn't know, such as Cursor. The results have the thread's title and the address that opens it.
+**What about T3 Code?** It runs the other apps, and it keeps what happened in a database of its own. `past` finds a message once, wherever it is: in the log of the app, or in T3 Code's database when that log is gone or the app is one that `past` doesn't know, such as Cursor. When you went on with a session as a copy, or forked a thread, the old messages are in several logs, and `past` still finds each once: see [which one it takes](docs/t3-code-logs.md#copies-of-a-session). The results have the thread's title and the address that opens it.
 
 ## Install
 
@@ -175,6 +175,7 @@ An older Codex log can also say `refused` about a command that had started, and 
 - **Codex's logs from before version 0.62 weren't tried.** That is November 2025. [docs/codex-logs.md](docs/codex-logs.md) lists the forms since then, and what the older ones can't tell. The oldest logs of Antigravity that were tried are from November 2026: see [docs/antigravity-logs.md](docs/antigravity-logs.md).
 - **OpenCode's sessions from before version 1.2 are found only when a later version has taken them over.** That was February 2026. The forms of version 1 were tried only on sessions that five of its releases wrote for a test, and on made-up ones: see [docs/opencode-logs.md](docs/opencode-logs.md).
 - **T3 Code's database says less than a log.** A refused command counts as failed there, unless Claude Code or Codex ran it, and a file that Claude Code or Antigravity created mostly counts as changed: see [docs/t3-code-logs.md](docs/t3-code-logs.md). The messages that T3 Code itself writes to an agent are left out. `past` knows them by [their words](docs/t3-code-messages.md), and a new version can have others.
+- **What an agent asks another one in a command counts as yours.** When an agent runs `claude -p "…"`, the new session's first message looks as if you had typed it. The log doesn't say who ran the command, and T3 Code doesn't know the session.
 - **Only these apps on this computer are searched.** For other agents that you don't run in T3 Code, look at the tools in the [comparison](docs/comparison.md).
 - **A line or message of more than 16 MiB is skipped,** with a note.
 

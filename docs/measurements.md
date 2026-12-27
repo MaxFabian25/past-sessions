@@ -333,7 +333,7 @@ The one that wasn't noticed matters only when a run was in several sessions, and
 
 **It found one more of this kind:** a copy of such a copy has the old `/compact` without the title that tells whose it is. Now `past` asks the thread that the line was copied from.
 
-**Of the 1,174, four have nothing that tells who wrote them.** They are the first messages of four sessions that T3 Code started and that its database doesn't have. They count as yours. A fifth was in a session that had just started, and had its entry a few minutes later.
+**Of the 1,174, four have nothing that tells who wrote them.** They are the first messages of four sessions that no thread has. An agent in T3 Code started each of these with a command such as `claude -p`, and wrote the message. Claude Code took the name of the program from the agent's shell, so the log says `t3-code`, and nothing says that an agent wrote it. They count as yours, which is wrong, and [the README](../README.md#limits) names it as a limit. A fifth was in a session that had just started, and had its entry a few minutes later.
 
 | Check since that review                    | Size                                        | Result                                                      |
 | ------------------------------------------ | ------------------------------------------- | ----------------------------------------------------------- |
@@ -342,3 +342,32 @@ The one that wasn't noticed matters only when a run was in several sessions, and
 | Damaged databases of T3 Code               | 714 runs                                    | each ended with an exit status                              |
 | The same, beside SQLite                    | 359 databases, 1,077 questions              | nothing missing without a note                              |
 | Planted mistakes, chosen for the new rules | 18                                          | 18 noticed, two of them after a test was added or corrected |
+
+### After the fourth review
+
+**A message was found twice when its first log was gone and a copy of the session was there.** T3 Code goes on in a copy of a long session, Claude Code deletes the old log, and then the old messages were found in the copy and once more in T3 Code's database. Now [one rule](t3-code-logs.md#copies-of-a-session) says for each message, command and file where it comes from.
+
+This is what the program before and the new one found on 27 December 2026 in the real logs of Claude Code on the PC, and in the 15 threads of T3 Code that share something with a copy. Both were asked at the same time, and for everything.
+
+| What                            | Before the fourth review | Now     |
+| ------------------------------- | ------------------------ | ------- |
+| Messages                        | 47,369                   | 35,957  |
+| Of these, twice                 | 11,260                   | 1       |
+| Commands                        | 123,244                  | 97,663  |
+| Of these, twice                 | 25,387                   | 0       |
+| Files that were changed or read | 162,049                  | 134,952 |
+| Of these, twice                 | 26,902                   | 0       |
+
+"Twice" is an entry of the database with the same words as a line of a log, at most a minute apart. The one pair left in messages is from two unrelated subagent threads in different projects whose agents wrote the same 117-character text 0.02 seconds apart, so no real duplicate remains.
+
+None of the 11,412 database messages, 25,581 commands, or 27,097 files left out by the new program is lost. Every command and every file is still there once. Of the 11,412 messages, 11,312 have the same words in the new output, 21 are split across two messages, 62 stand inside a longer message in a log, 15 are T3 Code's duplicate `async-answer:` rows whose underlying answers are all still there, and 2 are multi-select answers to questions whose individual options are all still there (joined with a line break in the database and with a comma in the log).
+
+`tests/real-speakers.ts` ran on the PC's real logs for both programs on 27 December 2026. Before the fourth review, in 791 sessions with a log (745 in T3 Code), 227 of your copied messages whose first log was gone were found twice, 72 once, and 10 never. With the new program, in 848 sessions with a log (798 in T3 Code), 0 of 274 were found twice, 266 once, and 8 never because their 1-to-5-character phrases hit the 1,000-result cap of `past said`; an uncapped search confirmed all 8 once each in their copy log. One scheduled prompt appeared less often in the answer than in the database in both runs, because its failed run never wrote the prompt to the log.
+
+**The new rule makes `past` read more.** Of the 45 copies there, 10 come from a session whose log is gone, and `past` reads these 926 MB before each search. It also opens 3,809 entries of the database to compare them. The first try opened 23,129, because it also looked at what other apps wrote. No times are given, because the PC was too busy for them.
+
+| Check since that review                 | Size                                           | Result                                                              |
+| --------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------- |
+| Every combination of logs and copies    | 165 tests                                      | all pass; 75 of the first 136 failed with a rule for whole sessions |
+| Both readers, random logs and databases | 606 sets, 131,088 questions, 1,103,789 matches | no difference                                                       |
+| Planted mistakes in the rule            | 36 chosen                                      | 36 noticed, several after a test was added or tightened             |
