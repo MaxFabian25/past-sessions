@@ -19,6 +19,6 @@
   },
   "devDependencies": {
     "@types/bun": "1.5.0",
-    "effect-config": "github:MaxFabian25/effect-config#e0dca31eb44467ae6f8caaaf3961374c6d322614"
+    "effect-config": "github:MaxFabian25/effect-config#2a4d750ab0195e2b89c7cbcd73928cebcd0e55de"
   }
 }
