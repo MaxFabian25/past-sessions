@@ -46,7 +46,7 @@ The version is in `package.blood` and in `src/main.blood`. After a release it go
 
 ## What the compiler doesn't tell you
 
-Small programs showed the wrong answer, the two ends of a program, and the missing runtime libraries again with Blood 0.0.25 on a Mac. The other notes were last checked with 0.0.22. Check them all again when you update the version and the checksums in `scripts/blood.ts`.
+Small programs showed the wrong answer and the two ends of a program again with Blood 0.0.26 on a Mac, and the missing runtime libraries with 0.0.25. The other notes were last checked with 0.0.22. Check them all again when you update the version and the checksums in `scripts/blood.ts`.
 
 - **It accepts some unsafe programs.** Test long, empty, and malformed input wherever the program reads a log.
 - **It can give a wrong answer without a word.** In `f(p, g(mut p))`, `f` can receive `p` after `g` changed it. Copy `p` with `.clone()` before the call.
