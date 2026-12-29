@@ -55,3 +55,7 @@ Small programs showed the wrong answer, the two ends of a program, and the missi
 - **A normal build runs only on new systems.** It needs AVX2 and glibc 2.36 or later. `scripts/build.ts` builds for every x86-64 processor and glibc 2.17.
 - **Two builds at once need separate stores,** and only an empty one is sure to repeat the bytes. `scripts/build.ts` uses a new store each time.
 - **`--asan`, `--tsan`, and `--ubsan` need Clang's runtime libraries,** which Zig lacks. `BLOOD_CC` can name a Clang that has them.
+
+## Goal
+
+[GOALS.md](GOALS.md) says what success is for this project. Read it before you choose between two ways or propose new work.
