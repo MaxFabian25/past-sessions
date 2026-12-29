@@ -907,7 +907,8 @@ test("the number of sessions doesn't depend on which log a search reads first", 
   );
   // Six subagents have two messages each, and all of that is one session.
   expect([...new Set(lines)]).toEqual(["13 matches in 1 of 1 session."]);
-});
+  // GitHub's Mac needs up to 5 seconds for the 20 searches, which is Bun's usual limit.
+}, 30_000);
 
 test("a thread whose logs name two sessions above it is a part of the one that its first log names", () => {
   const app = "codex";
