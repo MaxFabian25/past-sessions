@@ -3,4 +3,5 @@ Package {
     name: "past"
     version: "0.2.0"
     entry: "past.main.main"
+    caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]
 }
