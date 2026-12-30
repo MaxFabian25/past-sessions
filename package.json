@@ -9,7 +9,7 @@
     "build": "bun scripts/build.ts",
     "test": "bun run blood test && bun run build && bun test",
     "ratchet": "effect-config ratchet",
-    "check": "bun run blood check && bun run blood lint && effect-tsgo oxlint --type-aware --type-check",
+    "check": "bun scripts/caps.ts && bun run blood check && bun run blood lint --dead && effect-tsgo oxlint --type-aware --type-check",
     "format": "bun fmt",
     "format:check": "bun fmt --check",
     "verify": "bun run check && bun run format:check && bun run test"
