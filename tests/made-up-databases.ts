@@ -7,7 +7,7 @@ import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { ANTIGRAVITY, asInLog, oneText } from "./made-up-logs.ts";
+import { ANTIGRAVITY, asInLog, below, clock, oneText } from "./made-up-logs.ts";
 import type { LogFile, Step, Story } from "./made-up-logs.ts";
 import { OPENCODE } from "./oracle.ts";
 
@@ -170,18 +170,10 @@ const wrong = (error: Json, input: Json, metadata?: Json): Json => ({
 const texts = (...all: ReadonlyArray<string>) =>
   all.map((text) => ({ type: "text", text }));
 
-function clock(story: Story) {
-  let at = Date.parse(story.start);
-  return () => {
-    const now = at;
-    at += (story.pace ?? 20) * 1000;
-    return now;
-  };
-}
-
 /** The messages of a session as version 2 has them. */
 function secondRows(story: Story): Array<Row> {
-  const next = clock(story);
+  const time = clock(story);
+  const next = () => Date.parse(time());
   const rows: Array<Row> = [];
   let calls = 0;
   /** The message of the agent that more parts can come into. */
@@ -308,9 +300,7 @@ function secondRows(story: Story): Array<Row> {
   const runs = (at: number, step: Shell) => {
     const { run, exit, refused } = step;
     const input = { command: run };
-    const prints = [step.prints, step.complains ?? ""]
-      .filter((text) => text !== "")
-      .join("\n");
+    const prints = below(step.prints, step.complains ?? "");
     const printed = prints === "" ? "(no output)" : prints;
     if (refused !== undefined) {
       // A person can say why, and then their words are the whole message.
@@ -447,9 +437,7 @@ function secondRows(story: Story): Array<Row> {
         metadata: { sessionOrigin: { sessionID: "ses_other" } },
       });
     else if ("byHand" in step) {
-      const text = [step.prints ?? "", step.complains ?? ""]
-        .filter((t) => t !== "")
-        .join("\n");
+      const text = below(step.prints ?? "", step.complains ?? "");
       put(at, "shell", {
         shellID: "sh_2",
         command: step.byHand,
@@ -589,7 +577,8 @@ function typeOf(raw: string): string {
 
 /** The messages of a session as version 1 has them. The data of its parts have the type. */
 function firstRows(story: Story): Array<Row> {
-  const next = clock(story);
+  const time = clock(story);
+  const next = () => Date.parse(time());
   const rows: Array<Row> = [];
   let calls = 0;
   let open: { readonly at: number; readonly parts: Array<Json> } | undefined;
@@ -656,9 +645,7 @@ function firstRows(story: Story): Array<Row> {
   const runs = (at: number, step: Shell) => {
     const { run, exit, refused } = step;
     const input = { command: run, description: "Run it" };
-    const prints = [step.prints, step.complains ?? ""]
-      .filter((text) => text !== "")
-      .join("\n");
+    const prints = below(step.prints, step.complains ?? "");
     const printed = prints === "" ? "(no output)" : prints;
     const name = calls % 2 === 0 ? "bash" : "shell";
     if (refused !== undefined)

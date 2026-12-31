@@ -164,6 +164,17 @@ function rows(bytes: Uint8Array): Array<Row> {
 const joined = (between: string, texts: ReadonlyArray<string>) =>
   texts.filter((text) => text !== "").join(between);
 
+/** A question with its choices below. */
+const asked = (q: Any) =>
+  joined("\n- ", [
+    q.get("question").text,
+    ...q
+      .get("options")
+      .list.map((o) =>
+        joined(": ", [o.get("label").text, o.get("description").text]),
+      ),
+  ]);
+
 /** What a tool says about a command that never ran. */
 const REFUSED =
   /^(The user doesn't want to (proceed with this tool use|take this action right now)|PreToolUse:|Permission to use |Permission for this (action|tool use was denied)|<tool_use_error>)/;
@@ -645,21 +656,7 @@ function claude(
       if (name === "ExitPlanMode") say(row, "agent", input.get("plan").text);
       if (name === "AskUserQuestion")
         for (const q of input.get("questions").list)
-          say(
-            row,
-            "agent",
-            joined("\n- ", [
-              q.get("question").text,
-              ...q
-                .get("options")
-                .list.map((o) =>
-                  joined(": ", [
-                    o.get("label").text,
-                    o.get("description").text,
-                  ]),
-                ),
-            ]),
-          );
+          say(row, "agent", asked(q));
       const command = input.get("command").text;
       if (["Bash", "PowerShell", "Monitor"].includes(name) && command !== "") {
         const printed = end?.block.get("content").message ?? "";
@@ -1582,22 +1579,7 @@ function opencode(
       if ((name === "shell" || name === "bash") && command !== "")
         run(command, state, at);
       if (name === "question") {
-        for (const q of input.get("questions").list)
-          say(
-            "agent",
-            joined("\n- ", [
-              q.get("question").text,
-              ...q
-                .get("options")
-                .list.map((o) =>
-                  joined(": ", [
-                    o.get("label").text,
-                    o.get("description").text,
-                  ]),
-                ),
-            ]),
-            at,
-          );
+        for (const q of input.get("questions").list) say("agent", asked(q), at);
         for (const answer of notes.get("answers").list)
           say(
             "you",
@@ -2203,20 +2185,7 @@ function threadIn(
         break;
       case "user_input_request":
         for (const q of isAsked(id) ? [] : item.get("questions").list)
-          say(
-            "agent",
-            joined("\n- ", [
-              q.get("question").text,
-              ...q
-                .get("options")
-                .list.map((o) =>
-                  joined(": ", [
-                    o.get("label").text,
-                    o.get("description").text,
-                  ]),
-                ),
-            ]),
-          );
+          say("agent", asked(q));
         for (const [, words] of answersOf(item)) {
           const text =
             words.text ||
@@ -2779,7 +2748,7 @@ export function readEach(
 
 /**
  * Calls `f` with what T3 Code alone has of the `wanted` threads in a real home folder, and answers with the thread of each
- * log. It knows the logs by their names, and reads only the copies of sessions without a log.
+ * log. It knows the logs by their names, and reads only the databases of OpenCode and the copies of sessions without a log.
  */
 export function readThreads(
   home: string,
