@@ -75,7 +75,7 @@ Someone can go on with a session of Claude Code as a new one (`claude --resume â
 **One rule decides where each message, command and changed file comes from.** It is the first of these three that has it:
 
 1. The log of the session that it was written in.
-2. The first log with a copy of it. The logs that belong to a thread come first, and then `past` goes by the names of the folders and the files. A copy only stands in for T3 Code's database, or for another copy, when it counts for the search: with `--app t3`, only copies that ran in T3 Code do, and with `--project`, only copies in that project do.
+2. The first log with a copy of it. The logs that belong to a thread come first, and then `past` goes by the names of the folders and the files. A copy only stands in for T3 Code's database, or for another copy, when it counts for the search: with `--app t3`, only copies that ran in T3 Code do, and with `--project`, only copies in that project do. A copy of a copy whose own source has a log always counts in that log, also when the search leaves it out.
 3. T3 Code's database.
 
 `past` asks this for each message, command and file, and never for a whole session, because a copy can end earlier than the session did. The table has every combination for a search without `--app t3`, for a session A with the runs 1 and 2, a copy B that adds run 3, and a copy C that adds run 4. [copies.test.ts](../tests/copies.test.ts) tests each row three times: with the copies in the thread of A, in forked threads, and in a terminal. With `--app t3`, copies in a terminal don't count, so runs 1 and 2 stay in T3 Code's database when A is gone.
