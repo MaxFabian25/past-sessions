@@ -2579,32 +2579,15 @@ function threadsOf(
           .find((t) => t !== undefined);
       },
       (pointer, thread, copy) => {
-        const { origin = "" } = pointer;
-        const none: Copy = {
-          id: "",
-          source: origin,
-          isInT3: false,
-          folder: "",
-          ids: new Set(),
-          said: [],
-        };
-        const its = origin === "" ? [] : behind(copy ?? none);
         const own = thread === undefined ? [] : [thread];
+        const isCopied = (pointer.origin ?? "") !== "";
         return entryIn(
           db,
           pointer,
-          origin === "" ? own : [...new Set([...its, ...ups(own)])],
+          isCopied && copy !== undefined ? behind(copy) : own,
         );
       },
     );
-    /** These threads and those that they were forked from. */
-    function ups(all: ReadonlyArray<string>): ReadonlyArray<string> {
-      return all.flatMap((id) => {
-        const from = threads.get(id)?.forked;
-        const isThere = from !== undefined && threads.has(from);
-        return [id, ...(isThere ? ups([from]) : [])];
-      });
-    }
     type Run = ReadonlyArray<{ readonly part: string; readonly id: string }>;
     const own: Array<{
       readonly thread: Thread;
@@ -2727,7 +2710,7 @@ export function readEach(
     home,
     false,
     (threadOf, entryOf) => {
-      const { copies, countsIn } = copiesIn(home, threadOf);
+      const { copies, countsIn } = copiesIn(home, threadOf, standsIn);
       readLogs(home, countsIn, (session, above) => {
         const thread = threadOf(ownId(session.id), above);
         const copy = copies.find(({ id }) => id === session.id);
@@ -2929,10 +2912,14 @@ function namesOf({ json }: Row): {
     : { ids, line: `${json.get("timestamp").text} ${JSON.stringify(content)}` };
 }
 
-/** Where each line counts that was copied into a log of Claude Code, and what the copies have from sessions without a log. */
+/**
+ * Where each line counts that was copied into a log of Claude Code, and what the copies have from sessions without a log. A
+ * copy that `standsIn` leaves out counts for no other one.
+ */
 function copiesIn(
   home: string,
   threadOf: (id: string, above: ReadonlyArray<string>) => string | undefined,
+  standsIn: StandsIn = () => true,
 ): {
   readonly copies: ReadonlyArray<Copy>;
   readonly countsIn: (file: string) => (row: Row) => boolean;
@@ -3018,7 +3005,10 @@ function copiesIn(
     countsIn: (file) => {
       const at = copies.findIndex((c) => c.file === file);
       const before = new Set(
-        copies.slice(0, Math.max(at, 0)).map((c) => c.file),
+        copies
+          .slice(0, Math.max(at, 0))
+          .filter((c) => standsIn(c.copy))
+          .map((c) => c.file),
       );
       return (row) => {
         if (originOf(row) === "") return true;

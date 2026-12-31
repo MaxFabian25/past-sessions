@@ -2,13 +2,20 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { argumentsOf, compare, keysOf, PROGRAM, run } from "./compare.ts";
+import {
+  argumentsOf,
+  compare,
+  keysOf,
+  PROGRAM,
+  readerOf,
+  run,
+} from "./compare.ts";
 import { example, writeFiles } from "./example.ts";
 import { homes, ID, last, shown, story } from "./homes.ts";
 import { render, VERSIONS } from "./made-up-logs.ts";
 import type { LogFile, Step, Story } from "./made-up-logs.ts";
-import { readAll, standsInFor } from "./oracle.ts";
-import type { Question, Session } from "./oracle.ts";
+import { readAll } from "./oracle.ts";
+import type { Question } from "./oracle.ts";
 import {
   phrases,
   placeQuestions,
@@ -58,15 +65,7 @@ describe("the answers are those of a simple reader", () => {
     "random logs %i",
     (seed) => {
       const home = homeWith(randomLogs(seed));
-      const kept = new Map<string, Array<Session>>();
-      const sessionsOf = (q: Question) => {
-        const key = `${q.app ?? ""}\0${q.project ?? ""}`;
-        const cached = kept.get(key);
-        if (cached !== undefined) return cached;
-        const found = readAll(home, standsInFor(q));
-        kept.set(key, found);
-        return found;
-      };
+      const sessionsOf = readerOf(home);
       const sessions = sessionsOf({});
       let matches = 0;
       for (const q of [...questions, ...phrases(sessions, seed, 40)]) {

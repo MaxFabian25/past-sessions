@@ -47,10 +47,10 @@ pub fn newer(a: Hit, b: Hit) -> bool {
 }
 
 /// More threads than this read no faster, because the memory is the limit then.
-const MOST_WORKERS: u64 = 8
+pub const MOST_WORKERS: u64 = 8
 
 /// Searches those of `files` whose places are in `wanted`, and answers with the newest `limit` matches, newest first. A
-/// message that a session has from another one counts in that one, whether that one is wanted or not. `database` is one of
+/// message that a session has from another one counts in that one, whether that one is wanted or not. Of several copies, only a wanted one counts. `database` is one of
 /// them as it was a moment ago. Its app can have written hundreds of megabytes that each worker would go through otherwise.
 /// `threads` has the thread of T3 Code for each session.
 pub fn all(

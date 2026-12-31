@@ -148,14 +148,11 @@ pub fn Held.has(held: Held, line: [u8]) -> bool fails { std.json.Bad } {
     named.ids.all({ id => held.ids.contains(id) }) && (named.rest.is_empty() || held.lines.contains(named.rest))
 }
 
-/// The largest number of logs that are read at the same time.
-const MOST_WORKERS: u64 = 8
-
 /// What the lines have that were copied from sessions without a log into each of the logs at `paths`. A log that can't be read
 /// to its end has here what a search finds in it, and the search says so.
 pub fn of_lost(paths: Vec<str>, known: Set<str>) -> Vec<Held> needs { std.sys.Fs, std.tasks.Tasks } {
     let next: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
-    let workers = std.num.max(1, std.num.min(std.num.min(MOST_WORKERS, std.tasks.Tasks.width()), paths.len()))
+    let workers = std.num.max(1, std.num.min(std.num.min(past.scan.MOST_WORKERS, std.tasks.Tasks.width()), paths.len()))
     let parts = std.tasks.run_workers(workers) { _ =>
         let room = past.reader.Room.new()
         let mine: Vec<(u64, Held)> = []

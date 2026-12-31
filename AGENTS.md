@@ -18,6 +18,7 @@ Verify changes with `bun run verify`. The first run downloads the pinned compile
 | `src/opencode.blood`                                           | The same for a message of OpenCode                                                                         |
 | `src/sqlite.blood`                                             | Reads a SQLite database that an app writes to, without a lock and without changing it                      |
 | `src/database.blood`                                           | Takes OpenCode's sessions, and the folders of Antigravity's, out of their databases                        |
+| `src/copies.blood`                                             | Finds what is there twice because Claude Code or T3 Code went on with a copy of a session                  |
 | `src/threads.blood`, `src/t3.blood`                            | Take the threads of T3 Code out of its database, and turn their entries into messages, commands, and files |
 | `src/patch.blood`                                              | Reads the files in a patch, for older logs of Codex and for files that OpenCode renamed                    |
 | `src/text.blood`                                               | Finds and folds text, and makes it safe to print and to paste                                              |
@@ -26,6 +27,7 @@ Verify changes with `bun run verify`. The first run downloads the pinned compile
 | `src/out.blood`                                                | Writes it, and the notes, and gives the exit status when that fails                                        |
 | `tests/oracle.ts`                                              | A second, simple reader. Its answers have to be the same as the program's                                  |
 | `scripts/mistakes.ts`                                          | Plants mistakes in copies of the source and names those that the tests miss                                |
+| `scripts/caps.ts`                                              | Checks that every package names what it may use                                                            |
 | `scripts/record-opencode.ts`                                   | Lets OpenCode itself write `tests/opencode-rows.json`, with a stand-in for the model                       |
 | `scripts/record-takeover.ts`                                   | Does that for each state in which its version 2 can take a session over from version 1                     |
 | `scripts/record-threads.ts`                                    | Notes in `tests/t3-forms.json` which forms of the made-up threads the real database of T3 Code has, too    |
