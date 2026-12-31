@@ -39,7 +39,8 @@ jobs:
         with:
           bun-version-file: package.json
       - run: bun install --frozen-lockfile
-      - run: bun audit --audit-level=high
+      # It fails only for a notice that the change brings in, because new ones about old packages come at any hour.
+      - run: bunx --no-install --bun effect-config audit
       # Zig's server can take ten minutes for the 55 MB.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
