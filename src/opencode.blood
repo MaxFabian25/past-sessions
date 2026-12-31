@@ -82,8 +82,7 @@ fn has_emptied(top: std.json.Cursor) -> bool fails { std.json.Bad } {
 }
 
 fn Message.said(m: Message, role: past.entry.Role, text: str, mut log: past.entry.Log) {
-    if !m.want.said() || text.trim_view().is_empty() { return }
-    log.found.push(past.entry.Entry { line: m.number, time: m.time.clone(), what: .Said { role, text: text.clone() } })
+    if m.want.said() { log.said(role, text.clone(), m.number, m.time) }
 }
 
 /// A message to the agent.

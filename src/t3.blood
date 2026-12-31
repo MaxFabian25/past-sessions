@@ -75,7 +75,7 @@ fn Item.add(i: Item, move what: past.entry.What, mut log: past.entry.Log) {
 }
 
 fn Item.said(i: Item, role: past.entry.Role, move text: str, mut log: past.entry.Log) {
-    if !text.trim_view().is_empty() { i.add(.Said { role, text }, mut log) }
+    log.said(role, text, i.number, i.time)
 }
 
 /// The agent's questions, and the answers in the order in which the app has them.
@@ -423,12 +423,7 @@ pub fn is_own(text: str) -> bool {
         let computer = text[DECLINED.len()..].trim()
         return computer.ends_with(".") && !computer.contains(" ") && !computer.contains("\n") && (computer.contains("/") || computer.contains("-"))
     }
-    starts_with_one(first, SUBAGENTS)
-}
-
-fn starts_with_one(text: str, starts: [str]) -> bool {
-    for start in starts { if text.starts_with(start) { return true } }
-    false
+    past.entry.starts_with_one(first, SUBAGENTS)
 }
 
 /// `text` without what T3 Code put above the message. Where that doesn't end as it should, all of `text` stays.
@@ -448,7 +443,7 @@ fn without_context(text: str) -> str {
 fn end_of_context(text: str) -> Option<u64> {
     if text.starts_with(HISTORY) { return end_of_history(text) }
     if text.starts_with(SIDE_CHAT) { return match (try text.find(SIDE_CHAT_END)).ok() { .Some(at) => .Some(at + SIDE_CHAT_END.len()), .None => .None } }
-    if starts_with_one(text, NOTES) { return .Some(text.find("\n\n") ?? text.len()) }
+    if past.entry.starts_with_one(text, NOTES) { return .Some(text.find("\n\n") ?? text.len()) }
     .None
 }
 
@@ -530,7 +525,7 @@ fn is_runtime(text: str) -> bool {
             if rest.starts_with("<$tag>") { skip = (rest.find("</$tag>") ?? return false) + "</$tag>".len() }
         }
         // A line about the tool that sends feedback.
-        if starts_with_one(rest, ["Use `t3_feedback` only ", "`t3_feedback` reports are "]) { skip = rest.find("\n") ?? rest.len() }
+        if past.entry.starts_with_one(rest, ["Use `t3_feedback` only ", "`t3_feedback` reports are "]) { skip = rest.find("\n") ?? rest.len() }
         if skip == 0 { return false }
         rest = rest[skip..].trim_start()
     }

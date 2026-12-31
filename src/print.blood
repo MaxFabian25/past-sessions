@@ -27,14 +27,11 @@ pub struct Card {
     pub gone: bool
 }
 
-/// Subagents can have subagents. This also ends a circle in damaged logs.
-const MOST_PARENTS: u64 = 16
-
 pub fn card(found: past.logs.Found, index: u64, mut room: past.reader.Room) -> Card needs { std.sys.Fs, std.sys.Clock } {
     let about = past.logs.about(found.files[index], found.names, mut room)
     let top = about.clone()
     let file = found.files[index].clone()
-    for _ in 0..MOST_PARENTS {
+    for _ in 0..past.logs.MOST_PARENTS {
         if top.parent.is_empty() { break }
         let wanted = top.parent.clone()
         let .Some(k) = found.files.find_index { f => f.session() == wanted && (f.parent.is_empty() || !(f.app is .Claude)) } else { break }

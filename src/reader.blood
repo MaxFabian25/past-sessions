@@ -4,8 +4,8 @@ namespace past.reader
 /// How much is read or unpacked at a time.
 pub const STEP: u64 = 256 * 1024
 
-/// The longest line that is read. Both apps keep pictures and long outputs in one line. The longest line in 2.9 GB of
-/// real logs had 4.8 million bytes.
+/// The longest line that is read. Claude Code and Codex keep pictures and long outputs in one line. The longest line in
+/// 2.9 GB of real logs had 4.8 million bytes.
 pub const LONGEST: u64 = 16 * 1024 * 1024
 
 /// The largest window of a compressed log. Codex uses 2 MiB, and 8 MiB is what every decoder should accept.
