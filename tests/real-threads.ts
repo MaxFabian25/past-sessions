@@ -15,7 +15,7 @@ import { homedir, tmpdir } from "node:os";
 import * as path from "node:path";
 import { Clock, Console, DateTime, Effect, Random } from "effect";
 import { argumentsOf, foundIn, run, typedOf } from "./compare.ts";
-import { answer, keyOf, pointedTo, readThreads } from "./oracle.ts";
+import { answer, hasFolder, keyOf, pointedTo, readThreads } from "./oracle.ts";
 import type { Listed, Question, Session, Thread } from "./oracle.ts";
 
 const QUESTIONS: ReadonlyArray<Question> = [
@@ -53,10 +53,6 @@ function lacking(from: ReadonlyArray<Match>, other: ReadonlyArray<Match>) {
   });
 }
 
-/** Whether `--project folder` keeps what is at this place. */
-const isIn = (at: string, folder: string) =>
-  at.toLowerCase().includes(folder.toLowerCase());
-
 /** What the reader finds in the settled threads below each folder, for each question. */
 function read(
   home: string,
@@ -71,7 +67,7 @@ function read(
   const threads = readThreads(
     home,
     ({ id, changed, folder }) => {
-      const names = folders.filter((name) => isIn(folder, name));
+      const names = folders.filter((name) => hasFolder(folder, name));
       if (changed >= before) for (const name of names) busy.add(name);
       const isWanted = changed < before && names.length > 0;
       if (isWanted) settled.add(id);
@@ -79,7 +75,7 @@ function read(
     },
     (session) => {
       for (const [f, folder] of folders.entries())
-        if (isIn(session.folder, folder))
+        if (hasFolder(session.folder, folder))
           for (const [k, q] of QUESTIONS.entries())
             for (const match of answer([session], q))
               found[f]?.[k]?.push({
@@ -209,7 +205,7 @@ const program = Effect.gen(function* () {
   const small = new Set(
     [...new Set(all.map((t) => t.folder))].filter(
       (folder) =>
-        all.filter((t) => isIn(t.folder, folder)).length <= Number(most),
+        all.filter((t) => hasFolder(t.folder, folder)).length <= Number(most),
     ),
   );
   const few = all.filter(({ folder }) => small.has(folder));

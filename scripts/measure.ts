@@ -44,6 +44,9 @@ const logs = Effect.try({
           ),
       )
       .filter((file) => fs.existsSync(file));
+    // Without a place, `rg` would search the working directory.
+    if (roots.length + transcripts.length === 0)
+      throw new Error(`There are no logs for \`rg\` in ${homedir()}`);
     const files = [
       ...roots.flatMap((folder) =>
         fs

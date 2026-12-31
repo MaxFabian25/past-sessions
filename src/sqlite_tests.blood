@@ -20,6 +20,7 @@ test "comments in a table's definition name no column" {
 
 test "a column that no row has isn't counted" {
     assert columns("CREATE TABLE t (a, b text GENERATED ALWAYS AS (a || 'x') VIRTUAL, c AS (1), d AS (2) STORED, as_e)") == ["a", "d", "as_e"]
+    assert columns("CREATE TABLE t (a AS (1) STORED NOT NULL, b AS (c || ' stored'), d AS (' stored ') NOT NULL, e)") == ["a", "e"]
 }
 
 test "what comes after the columns names none" {
@@ -181,11 +182,13 @@ fn change(what: str) needs { std.sys.Fs } fails { std.sys.IoError } {
 fn asked(what: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let db = Database.new()
     let n: u64 = 0
+    let changed: Result<(), std.sys.IoError> = .Ok(())
     let out: Result<(), past.reader.Problem> = try ask("/d.db", mut db) { _, _ =>
         n += 1
-        if n == 1 { (try change(what)).ok() ?? () }
+        if n == 1 { changed = try change(what) }
         .Ok(())
     }
+    changed?
     match out { .Ok(_) => n, .Err(.Changing) => 0, .Err(_) => 99 }
 }
 
