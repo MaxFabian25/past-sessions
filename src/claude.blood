@@ -264,7 +264,8 @@ fn by_hand(text: str, number: u64, time: str, want: past.entry.Want, mut log: pa
         log.start(BY_HAND, tagged(start, "bash-input"), number, time, want)
     }
     // The command itself can have these tags in it.
-    let printed = start[start.find("</bash-input>") ?? 0..]
+    let from: u64 = if start.starts_with("<bash-input>") { start.find("</bash-input>") ?? 0 } else { 0 }
+    let printed = start[from..]
     if !printed.contains("<bash-stdout>") && !printed.contains("<bash-stderr>") { return }
     let .Some(p) = log.end(BY_HAND) else { return }
     let output = tagged(printed, "bash-stdout")

@@ -153,6 +153,7 @@ test "Claude Code: a command that the person ran" {
     let input = "<bash-input>git status</bash-input>"
     assert typed(["<bash-input>rg '<bash-stdout>'</bash-input>", "<bash-stdout>a.ts</bash-stdout><bash-stderr></bash-stderr>"])? == typed(["<bash-input>rg '<bash-stdout>'</bash-input><bash-stdout>a.ts</bash-stdout>"])?
     assert typed(["<bash-input>rg '<bash-stdout>'</bash-input>", "<bash-stdout>a.ts</bash-stdout>"])?.any { e => e.ends_with("Ended, -, a.ts") }
+    assert typed(["<bash-input>rg bash-input</bash-input>", "<bash-stdout>x </bash-input> y</bash-stdout><bash-stderr></bash-stderr>"])? == ["InCommand rg bash-input", "ran rg bash-input, Ended, -, x </bash-input> y"]
     let output = "<bash-stdout>clean</bash-stdout><bash-stderr>oh</bash-stderr>"
     let both = ["InCommand git status", "ran git status, Ended, -, clean\noh"]
     assert typed([input.clone(), output.clone()])? == both
