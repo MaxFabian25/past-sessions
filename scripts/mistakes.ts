@@ -5,7 +5,7 @@
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { Console, Effect } from "effect";
+import { Console, Effect, Schema } from "effect";
 import { randomFrom } from "../tests/random-logs.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -40,16 +40,34 @@ interface Mistake {
   readonly after: string;
 }
 
-/** The lines of each file in `src` that are new since `commit`, counted from 1. */
-function newLines(commit: string): ReadonlyMap<string, ReadonlySet<number>> {
-  const out = new Map<string, Set<number>>();
-  const { exitCode, stdout, stderr } = Bun.spawnSync(
-    ["git", "diff", "--unified=0", commit, "--", "src"],
-    { cwd: ROOT },
+class NoChanges extends Schema.TaggedError<
+  NoChanges,
+  { readonly brand: unique symbol }
+>()("NoChanges", {
+  message: Schema.String,
+}) {}
+
+/** What `git` says about the changes in `src` since `commit`. */
+const changesSince = (commit: string) =>
+  Effect.try({
+    try: () =>
+      Bun.spawnSync(["git", "diff", "--unified=0", commit, "--", "src"], {
+        cwd: ROOT,
+      }),
+    catch: (cause) => new NoChanges({ message: String(cause) }),
+  }).pipe(
+    Effect.flatMap(({ exitCode, stdout, stderr }) =>
+      exitCode === 0
+        ? Effect.succeed(stdout.toString())
+        : Effect.fail(new NoChanges({ message: stderr.toString().trim() })),
+    ),
   );
-  if (exitCode !== 0) throw new Error(stderr.toString().trim());
+
+/** The lines of each file in `src` that are new in these changes, counted from 1. */
+function newLines(changes: string): ReadonlyMap<string, ReadonlySet<number>> {
+  const out = new Map<string, Set<number>>();
   let lines = new Set<number>();
-  for (const row of stdout.toString().split("\n")) {
+  for (const row of changes.split("\n")) {
     const file = /^\+\+\+ b\/src\/(.*)$/.exec(row)?.[1];
     if (file !== undefined) {
       lines = new Set();
@@ -63,9 +81,10 @@ function newLines(commit: string): ReadonlyMap<string, ReadonlySet<number>> {
   return out;
 }
 
-function places(commit: string | undefined): Array<Mistake> {
+/** Where a mistake can go. With `changes`, only in their new lines. */
+function places(changes: string | undefined): Array<Mistake> {
   const out: Array<Mistake> = [];
-  const changed = commit === undefined ? undefined : newLines(commit);
+  const changed = changes === undefined ? undefined : newLines(changes);
   const files = fs
     .readdirSync(path.join(ROOT, "src"))
     .filter((f) => f.endsWith(".blood") && !f.endsWith("_tests.blood"))
@@ -142,7 +161,9 @@ const program = Effect.gen(function* () {
   const [count = "40", seed = "1", workers = "4", commit] =
     process.argv.slice(2);
   const random = randomFrom(Number(seed));
-  const all = places(commit);
+  const all = places(
+    commit === undefined ? undefined : yield* changesSince(commit),
+  );
   const chosen = all
     .map((m) => [random(), m] as const)
     .toSorted(([a], [b]) => a - b)
