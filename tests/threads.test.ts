@@ -1928,6 +1928,7 @@ describe("/compact in the log of Claude Code", () => {
       const bytes = fs.readFileSync(path.join(noted, first.path));
       const lines = below(copied({ path: first.path, bytes }));
       fs.writeFileSync(path.join(noted, second.path), lines.bytes);
+      expect(said(noted, apart(1))).not.toEqual([]);
       expect(said(noted, apart(1)).filter(([, t]) => t === "/compact")).toEqual(
         [],
       );
