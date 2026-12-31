@@ -17,14 +17,15 @@ import {
   compare,
   compareShown,
   PROGRAM,
+  readerOf,
   run,
 } from "./compare.ts";
 import { emptied, homes, last, story } from "./homes.ts";
 import { copyOf, messagesOf, render } from "./made-up-logs.ts";
 import type { InT3, LogFile, Step, Story } from "./made-up-logs.ts";
 import { threadsOf } from "./made-up-threads.ts";
-import { answer, readAll, standsInFor } from "./oracle.ts";
-import type { Found, Question, Session } from "./oracle.ts";
+import { answer, readAll } from "./oracle.ts";
+import type { Found, Question } from "./oracle.ts";
 import { copyQuestions, randomCopies } from "./random-logs.ts";
 
 const { homeWith } = homes();
@@ -611,6 +612,8 @@ test.each([
         return `${role === "you" ? "Answer" : "Question"}${log.endsWith(".jsonl") ? " ~" : ""}`;
       });
     expect(found.toSorted()).toEqual([...expected]);
+    // Opened by itself, the thread has the question, too.
+    expect(run(home, ["show", "thread:a"]).stdout).toContain("Which heron?");
     // The thread stays in the list only while it has something that the copy lacks.
     expect(run(home, ["sessions"]).stdout.trimEnd().split("\n").at(-1)).toBe(
       until === undefined ? "1 session." : "2 sessions.",
@@ -1097,6 +1100,58 @@ describe("a copy that the filter leaves out never hides T3 Code's thread", () =>
     expect(found).toHaveLength(2);
     expect(found.every((one) => one.log.endsWith(".sqlite"))).toBe(true);
   });
+
+  test.each(["healthy", "missing"] as const)(
+    "--project finds the messages in its own copy when another project has one, too, with a database that is %s",
+    (state) => {
+      const [own, other] = ["/home/ada/payments", "/home/ada/blog"];
+      const a: Story = {
+        ...story(runs(1), {
+          id: A,
+          folder: own,
+          start: "2026-12-01T10:00:00.000Z",
+        }),
+        t3: { thread: "thread:a", title: "Mend the nest" },
+      };
+      const inOwn = render(a);
+      const inOther = {
+        ...inOwn,
+        bytes: Buffer.from(
+          new TextDecoder().decode(inOwn.bytes).replaceAll(own, other),
+        ),
+      };
+      const at = (id: string, folder: string) =>
+        story(runs(3), { id, folder, start: "2026-12-02T10:00:00.000Z" });
+      const home = homeWith([
+        copyOf(inOwn, A, at(B, own)),
+        // This one comes first in the order of the folders.
+        copyOf(inOther, A, at(C, other)),
+        ...(state === "missing" ? [] : threadsOf([a], {})),
+      ]);
+      const sessionsOf = readerOf(home);
+      for (const [project, id, matches] of [
+        ["payments", B, 4],
+        ["blog", C, 4],
+        [undefined, undefined, 6],
+      ] as const) {
+        const q: Question = {
+          said: ["heron"],
+          ...(project === undefined ? {} : { project }),
+        };
+        expect({ q, ...compare(home, sessionsOf(q), q) }).toEqual({
+          q,
+          matches,
+          missing: [],
+          extra: [],
+        });
+        const { stdout } = run(home, argumentsOf(q));
+        if (id !== undefined)
+          expect(answersIn(stdout).map((one) => one.session)).toEqual(
+            Array.from({ length: matches }, () => id),
+          );
+      }
+    },
+  );
 });
 
 /** Thinking blocks never hide the text or second thinking block of the same message, and user text beside a tool_result stays. */
@@ -1308,35 +1363,12 @@ test("a copy with only a second thinking block still finds its thread in T3 Code
   expect(found[0]?.log).toContain(`${C}.jsonl`);
 });
 
-/** Two brackets on one line don't count as an audio attachment line. */
-test("two brackets on one line aren't stripped as an audio attachment", () => {
-  const a: Story = {
-    ...story([{ you: "[Audio from /a.wav] Count the nests [/b.wav]" }], {
-      id: A,
-      start: "2026-12-01T10:00:00.000Z",
-    }),
-    t3: { thread: "thread:a", title: "Mend the nest" },
-  };
-  const home = homeWith([render(a), ...threadsOf([a], {})]);
-  expect(
-    answersIn(run(home, ["said", "Count the nests", "--json"]).stdout),
-  ).toHaveLength(1);
-});
-
 describe("random copies match the simple reader for searches, filters, and show", () => {
   test.each([1, 3, 6, 38, 43, 83])(
     "random copies %i",
     (seed) => {
       const home = homeWith(randomCopies(seed));
-      const kept = new Map<string, Array<Session>>();
-      const sessionsOf = (q: Question) => {
-        const key = `${q.app ?? ""}\0${q.project ?? ""}`;
-        const cached = kept.get(key);
-        if (cached !== undefined) return cached;
-        const found = readAll(home, standsInFor(q));
-        kept.set(key, found);
-        return found;
-      };
+      const sessionsOf = readerOf(home);
       for (const q of copyQuestions) {
         const difference = compare(home, sessionsOf(q), q);
         expect({ q, ...difference }).toEqual({

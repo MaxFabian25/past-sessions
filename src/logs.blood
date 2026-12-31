@@ -115,7 +115,7 @@ fn names_in(path: str, mut troubles: Vec<Trouble>) -> Vec<str> needs { std.sys.F
     out
 }
 
-/// Every log of all apps, in no particular order. `app` and `project` say which of them count for the question.
+/// Every log of all apps. Those of Claude Code are in the order of their folders and names, and `pair` relies on that. `app` and `project` say which of them count for the question.
 pub fn all(app: str, project: str) -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let claude = home_of("CLAUDE_CONFIG_DIR", ".claude")
     let codex = home_of("CODEX_HOME", ".codex")
@@ -164,7 +164,7 @@ pub fn all(app: str, project: str) -> Found needs { std.sys.Env, std.sys.Fs, std
     found.files.append_move(without_copies(move sessions))
     threads(std.path.join(t3, "userdata"), app, project, mut db, mut found)
     found.database = move db
-    found.pair()
+    found.pair(app, project)
     found
 }
 
@@ -172,9 +172,9 @@ pub fn all(app: str, project: str) -> Found needs { std.sys.Env, std.sys.Fs, std
 pub fn File.is_last_of(file: File, known: Set<str>) -> bool { !file.source.is_empty() && !known.contains(file.source) }
 
 /// Finds the logs that start with the same message as a copy whose own source is gone. A session that both come from can still
-/// have its log, and otherwise the first copy counts, one that ran in a thread of T3 Code before the others. A log that goes on
-/// from this copy has nothing that counts here.
-fn Found.pair(mut found: Found) {
+/// have its log, and otherwise the first copy counts, one that ran in a thread of T3 Code before the others. A copy that
+/// `app` or `project` leaves out counts for nothing. A log that goes on from this copy has nothing that counts here.
+fn Found.pair(mut found: Found, app: str, project: str) {
     let known = known(found.files)
     let sources: Map<str, str> = Map.new()
     for file in found.files { if !file.source.is_empty() { sources.insert(file.id.clone(), file.source.clone()) } }
@@ -192,7 +192,8 @@ fn Found.pair(mut found: Found) {
             if other == k || goes_on(found.files[other], found.files[k].id, sources) { continue }
             let is_apart = found.files[k].thread.is_empty()
             let is_first = if found.files[other].thread.is_empty() == is_apart { other < k } else { is_apart }
-            found.files[k].twins.push((other, if is_first { .Counted } else { .Own }))
+            let counts = found.files[other].is_of(app) && past.query.is_in(found.files[other].folder, project)
+            found.files[k].twins.push((other, if is_first && counts { .Counted } else { .Own }))
         }
     }
 }

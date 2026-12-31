@@ -1,7 +1,7 @@
 /** Asks the program and the simple reader in `oracle.ts` the same question, and says where they differ. */
 import * as path from "node:path";
 import { Schema } from "effect";
-import { answer, keyOf } from "./oracle.ts";
+import { answer, keyOf, readAll, standsInFor } from "./oracle.ts";
 import type { Question, Session } from "./oracle.ts";
 
 export const PROGRAM =
@@ -163,6 +163,17 @@ export function compareShown(
 
 /** A text that counts as long. */
 const LONG = "x".repeat(8001);
+
+/** Reads what the simple reader has in `home` for a question. Questions with the same app and project share it. */
+export function readerOf(home: string): (q: Question) => Array<Session> {
+  const kept = new Map<string, Array<Session>>();
+  return (q) => {
+    const key = `${q.app ?? ""}\0${q.project ?? ""}`;
+    const found = kept.get(key) ?? readAll(home, standsInFor(q));
+    kept.set(key, found);
+    return found;
+  };
+}
 
 export interface Comparison {
   readonly matches: number;
