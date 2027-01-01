@@ -58,6 +58,6 @@ Small programs showed the wrong answer and the two ends of a program again with 
 - **Two builds at once need separate stores,** and only an empty one is sure to repeat the bytes. `scripts/build.ts` uses a new store each time.
 - **`--asan`, `--tsan`, and `--ubsan` need Clang's runtime libraries,** which Zig lacks. `BLOOD_CC` can name a Clang that has them, when you call the compiler in `~/.cache/blood-toolchain` directly: `bun run blood` sets its own.
 
-## Goal
+## Design principles
 
-[GOALS.md](GOALS.md) has the aim of this project. Where you have the command `agent ops goals`, read what it prints before you choose between two ways or propose new work.
+Where you have the command `agent ops goals`, read the design principles that it prints before you choose between two ways or propose new work.
