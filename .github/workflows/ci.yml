@@ -107,3 +107,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" --generate-notes past-*.tar.gz SHA256SUMS
+
+  # Keeps one issue open while `main` fails on any machine, and moves `tested` to the commit that passed on all of them.
+  main:
+    needs: [program, checksums]
+    if: always() && github.ref == 'refs/heads/main' && !startsWith(github.event_name, 'pull_request')
+    permissions:
+      actions: read
+      contents: write
+      issues: write
+    uses: MaxFabian25/effect-config/.github/workflows/main-status.yml@c9092d2db5167a1315ac89b92ba1384397ce2fdc
+    with:
+      runs-on: ubuntu-24.04
+      results: ${{ toJSON(needs) }}
